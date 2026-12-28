@@ -23,6 +23,7 @@ pub enum ErrorCode {
     VaultUnavailable,
     CredentialNotFound,
     CredentialScopeMismatch,
+    CredentialUnreadable,
 
     PermissionDenied,
     NotGranted,
@@ -45,6 +46,8 @@ pub enum ErrorCode {
     PartialFailure,
     OutcomeUnknown,
     Cancelled,
+
+    StorageFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,6 +62,8 @@ pub enum ErrorCategory {
     Input,
     Remote,
     Outcome,
+    /// WPKeep's own data on this computer.
+    Local,
 }
 
 impl ErrorCode {
@@ -78,7 +83,8 @@ impl ErrorCode {
             Self::VaultLocked
             | Self::VaultUnavailable
             | Self::CredentialNotFound
-            | Self::CredentialScopeMismatch => ErrorCategory::Credential,
+            | Self::CredentialScopeMismatch
+            | Self::CredentialUnreadable => ErrorCategory::Credential,
             Self::PermissionDenied
             | Self::NotGranted
             | Self::PolicyBlocked
@@ -93,6 +99,7 @@ impl ErrorCode {
             | Self::InvalidResponse
             | Self::RateLimited => ErrorCategory::Remote,
             Self::PartialFailure | Self::OutcomeUnknown | Self::Cancelled => ErrorCategory::Outcome,
+            Self::StorageFailed => ErrorCategory::Local,
         }
     }
 

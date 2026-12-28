@@ -11,6 +11,7 @@ mod installer;
 mod model;
 mod operation;
 mod secret;
+mod storage;
 mod vault;
 
 pub use adapter::*;
@@ -23,4 +24,5 @@ pub use installer::*;
 pub use model::*;
 pub use operation::*;
 pub use secret::*;
+pub use storage::*;
 pub use vault::*;

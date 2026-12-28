@@ -1,0 +1,353 @@
+#![allow(clippy::unwrap_used)]
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use rusqlite::Connection;
+use wpkeep_core::contracts::{
+    AdapterKind, Authentication, ConnectionProfile, CredentialKind, CredentialRef, CredentialStore,
+    CredentialVault, Environment, ErrorCode, IdentityStrength, InstallationIdentity, ProfileId,
+    ProfileState, Purpose, SecretBytes, Site, SiteId, SitePolicy, SiteStore, VaultStatus,
+};
+use wpkeep_infra::{Database, EncryptedCredentials, PassphraseVault};
+use wpkeep_testkit::{FakeVault, SECRET_MARKER};
+
+fn site(name: &str) -> Site {
+    Site {
+        id: SiteId::random(),
+        name: name.to_owned(),
+        url: "https://example.com".to_owned(),
+        environment: Environment::Production,
+        linked_site: None,
+        identity: Some(InstallationIdentity {
+            home_url: "https://example.com".to_owned(),
+            database_hash: None,
+            agent_id: None,
+            strength: IdentityStrength::PathOnly,
+        }),
+        adapter_order: vec![AdapterKind::SSH, AdapterKind::SFTP],
+        policy: SitePolicy::default_for(Environment::Production),
+        paused: false,
+    }
+}
+
+fn profile(site: &Site, credential: Option<CredentialRef>) -> ConnectionProfile {
+    ConnectionProfile {
+        id: ProfileId::random(),
+        site_id: site.id,
+        kind: AdapterKind::SSH,
+        enabled: true,
+        credential,
+        settings: BTreeMap::from([("host".to_owned(), "example.com".to_owned())]),
+        state: ProfileState::Offline,
+        last_error: Some(ErrorCode::ConnectTimeout),
+        last_checked_at: Some(time::OffsetDateTime::now_utc()),
+    }
+}
+
+fn purpose(site: SiteId) -> Purpose {
+    Purpose {
+        site_id: site,
+        profile_id: ProfileId::random(),
+        adapter: AdapterKind::SSH,
+    }
+}
+
+fn secret(text: &str) -> SecretBytes {
+    SecretBytes::new(format!("{SECRET_MARKER}-{text}").into_bytes())
+}
+
+struct Fixture {
+    database: Database,
+    vault: Arc<FakeVault>,
+    credentials: EncryptedCredentials,
+}
+
+fn fixture() -> Fixture {
+    let database = Database::in_memory().unwrap();
+    let vault = Arc::new(FakeVault::default());
+    Fixture {
+        credentials: EncryptedCredentials::new(database.clone(), vault.clone()),
+        database,
+        vault,
+    }
+}
+
+#[tokio::test]
+async fn everything_survives_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("wpkeep.db");
+    let vault = Arc::new(FakeVault::default());
+    let mut staging = site("Staging");
+    let production = site("Production");
+    staging.linked_site = Some(production.id);
+
+    let saved = {
+        let database = Database::open(&path).unwrap();
+        let credentials = EncryptedCredentials::new(database.clone(), vault.clone());
+        database.save_site(&production).await.unwrap();
+        database.save_site(&staging).await.unwrap();
+        let credential = credentials
+            .add(production.id, CredentialKind::Password, secret("one"))
+            .await
+            .unwrap();
+        let saved = profile(&production, Some(credential));
+        database.save_profile(&saved).await.unwrap();
+        saved
+    };
+
+    let database = Database::open(&path).unwrap();
+    let credentials = EncryptedCredentials::new(database.clone(), vault);
+    assert_eq!(
+        database.sites().await.unwrap(),
+        [production.clone(), staging]
+    );
+    assert_eq!(
+        database.profiles(production.id).await.unwrap(),
+        std::slice::from_ref(&saved)
+    );
+    let lease = credentials
+        .lease(saved.credential.unwrap(), &purpose(production.id))
+        .await
+        .unwrap();
+    assert_eq!(lease.expose(), secret("one").expose());
+}
+
+#[tokio::test]
+async fn saving_again_updates_without_losing_profiles_or_credentials() {
+    let f = fixture();
+    let mut site = site("Before");
+    f.database.save_site(&site).await.unwrap();
+    let credential = f
+        .credentials
+        .add(site.id, CredentialKind::Password, secret("one"))
+        .await
+        .unwrap();
+    f.database
+        .save_profile(&profile(&site, Some(credential)))
+        .await
+        .unwrap();
+
+    site.name = "After".to_owned();
+    f.database.save_site(&site).await.unwrap();
+
+    assert_eq!(f.database.sites().await.unwrap()[0].name, "After");
+    assert_eq!(f.database.profiles(site.id).await.unwrap().len(), 1);
+    assert!(
+        f.credentials
+            .lease(credential, &purpose(site.id))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn one_site_cannot_use_or_change_another_sites_credential() {
+    let f = fixture();
+    let (a, b) = (site("A"), site("B"));
+    f.database.save_site(&a).await.unwrap();
+    f.database.save_site(&b).await.unwrap();
+    let credential = f
+        .credentials
+        .add(a.id, CredentialKind::Password, secret("a"))
+        .await
+        .unwrap();
+
+    let refused = [
+        f.credentials
+            .lease(credential, &purpose(b.id))
+            .await
+            .map(drop),
+        f.credentials.replace(b.id, credential, secret("b")).await,
+        f.credentials.remove(b.id, credential).await,
+    ];
+    for result in refused {
+        assert_eq!(result.unwrap_err().code, ErrorCode::CredentialScopeMismatch);
+    }
+    assert!(
+        f.credentials
+            .lease(credential, &purpose(a.id))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn an_encrypted_record_copied_to_another_place_is_unreadable() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("wpkeep.db");
+    let database = Database::open(&path).unwrap();
+    let credentials = EncryptedCredentials::new(database.clone(), Arc::new(FakeVault::default()));
+    let (a, b) = (site("A"), site("B"));
+    database.save_site(&a).await.unwrap();
+    database.save_site(&b).await.unwrap();
+    let mut references = Vec::new();
+    for id in [a.id, a.id, b.id] {
+        references.push(
+            credentials
+                .add(id, CredentialKind::Password, secret("x"))
+                .await
+                .unwrap(),
+        );
+    }
+
+    // Someone edits the file: the first record overwrites the other two, one
+    // on the same site and one on a different site.
+    let sql = Connection::open(&path).unwrap();
+    for target in &references[1..] {
+        sql.execute(
+            "UPDATE credentials SET (nonce, value) =
+                 (SELECT nonce, value FROM credentials WHERE id = ?1) WHERE id = ?2",
+            [references[0].to_string(), target.to_string()],
+        )
+        .unwrap();
+    }
+
+    for (site, reference) in [(a.id, references[1]), (b.id, references[2])] {
+        let error = credentials
+            .lease(reference, &purpose(site))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::CredentialUnreadable);
+    }
+    assert!(
+        credentials
+            .lease(references[0], &purpose(a.id))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn removing_a_site_removes_its_key_and_leaves_others_alone() {
+    let f = fixture();
+    let (a, b) = (site("A"), site("B"));
+    let mut references = Vec::new();
+    for site in [&a, &b] {
+        f.database.save_site(site).await.unwrap();
+        let credential = f
+            .credentials
+            .add(site.id, CredentialKind::Password, secret("x"))
+            .await
+            .unwrap();
+        f.database
+            .save_profile(&profile(site, Some(credential)))
+            .await
+            .unwrap();
+        references.push(credential);
+    }
+
+    f.credentials.remove_site(a.id).await.unwrap();
+    f.database.delete_site(a.id).await.unwrap();
+
+    assert!(!f.vault.contains(a.id));
+    assert_eq!(f.database.profiles(a.id).await.unwrap(), []);
+    let error = f
+        .credentials
+        .lease(references[0], &purpose(a.id))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::CredentialNotFound);
+    assert_eq!(f.database.sites().await.unwrap(), std::slice::from_ref(&b));
+    assert!(
+        f.credentials
+            .lease(references[1], &purpose(b.id))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_replaced_credential_keeps_its_reference() {
+    let f = fixture();
+    let site = site("A");
+    f.database.save_site(&site).await.unwrap();
+    let credential = f
+        .credentials
+        .add(site.id, CredentialKind::Password, secret("old"))
+        .await
+        .unwrap();
+    f.credentials
+        .replace(site.id, credential, secret("new"))
+        .await
+        .unwrap();
+    let lease = f
+        .credentials
+        .lease(credential, &purpose(site.id))
+        .await
+        .unwrap();
+    assert_eq!(lease.expose(), secret("new").expose());
+}
+
+#[tokio::test]
+async fn nothing_is_stored_when_the_vault_cannot_be_used() {
+    let f = fixture();
+    let site = site("A");
+    f.database.save_site(&site).await.unwrap();
+    for (status, code) in [
+        (VaultStatus::Locked, ErrorCode::VaultLocked),
+        (VaultStatus::Absent, ErrorCode::VaultUnavailable),
+    ] {
+        f.vault.set_status(status);
+        let error = f
+            .credentials
+            .add(site.id, CredentialKind::Password, secret("x"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code);
+    }
+    f.vault.set_status(VaultStatus::Ready);
+    assert!(!f.vault.contains(site.id));
+}
+
+#[tokio::test]
+async fn credentials_added_at_once_share_one_key() {
+    let f = fixture();
+    let site = site("A");
+    f.database.save_site(&site).await.unwrap();
+    let add = |text| {
+        f.credentials
+            .add(site.id, CredentialKind::Password, secret(text))
+    };
+    let (one, two, three) = tokio::join!(add("1"), add("2"), add("3"));
+    for reference in [one, two, three] {
+        assert!(
+            f.credentials
+                .lease(reference.unwrap(), &purpose(site.id))
+                .await
+                .is_ok()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_passphrase_protects_keys_where_there_is_no_vault() {
+    let database = Database::in_memory().unwrap();
+    let vault = PassphraseVault::new(database.clone());
+    let site = SiteId::random();
+    assert!(!vault.is_set_up().await.unwrap());
+    assert_eq!(vault.status().await, VaultStatus::Locked);
+    assert_eq!(
+        vault.put(site, secret("key")).await.unwrap_err().code,
+        ErrorCode::VaultLocked
+    );
+
+    vault.unlock(secret("passphrase")).await.unwrap();
+    vault.put(site, secret("key")).await.unwrap();
+
+    let reopened = PassphraseVault::new(database);
+    assert!(reopened.is_set_up().await.unwrap());
+    let error = reopened.unlock(secret("wrong")).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    assert_eq!(reopened.status().await, VaultStatus::Locked);
+
+    reopened.unlock(secret("passphrase")).await.unwrap();
+    assert_eq!(
+        reopened.get(site).await.unwrap().expose(),
+        secret("key").expose()
+    );
+    reopened.lock();
+    assert_eq!(
+        reopened.get(site).await.unwrap_err().code,
+        ErrorCode::VaultLocked
+    );
+}
