@@ -49,6 +49,7 @@ pub enum ErrorCode {
     Cancelled,
 
     StorageFailed,
+    UpdateFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,7 +101,7 @@ impl ErrorCode {
             | Self::InvalidResponse
             | Self::RateLimited => ErrorCategory::Remote,
             Self::PartialFailure | Self::OutcomeUnknown | Self::Cancelled => ErrorCategory::Outcome,
-            Self::StorageFailed => ErrorCategory::Local,
+            Self::StorageFailed | Self::UpdateFailed => ErrorCategory::Local,
         }
     }
 

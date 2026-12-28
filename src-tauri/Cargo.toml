@@ -10,6 +10,8 @@ publish.workspace = true
 # Makes the app exit with 0 once the interface has reached the core, or with 1
 # after a minute. Used by the automated checks and never by a release build.
 smoke-test = ["dep:tempfile"]
+# Like `smoke-test`, but installs an update by itself. See .github/test-update.sh.
+update-test = ["smoke-test"]
 # Adds two pretend connections that contact nothing, for trying the app before
 # real ones exist. The password is "demo". Refused in a release build.
 fake-adapters = ["dep:wpkeep-testkit"]
@@ -21,6 +23,7 @@ tauri-build = { version = "2.8", features = [] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.13", features = [] }
+tauri-plugin-updater = "2.14"
 tempfile = { version = "3", optional = true }
 time.workspace = true
 tokio.workspace = true

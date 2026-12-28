@@ -1,7 +1,7 @@
 //! One function per command. Each only translates, and the work happens in
 //! the core. A credential can come in here, and none ever goes out.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use serde_json::Value;
 use tauri::{AppHandle, State};
@@ -12,17 +12,22 @@ use wpkeep_core::contracts::{
 
 use crate::{
     backend::{self, Backend},
-    views::{AppInfo, ErrorView, RunView, SiteForm, SiteView, VaultView},
+    updates::{self, Updates},
+    views::{AppInfo, ErrorView, RunView, SiteForm, SiteView, UpdateView, VaultView},
 };
 
-/// The backend, or why it could not start.
-pub struct Started(pub Result<Arc<Backend>, WpKeepError>);
+pub struct Started {
+    /// The backend, or why it could not start.
+    pub backend: Result<Arc<Backend>, WpKeepError>,
+    /// Where the app keeps its data.
+    pub folder: PathBuf,
+}
 
 type Answer<T = ()> = Result<T, ErrorView>;
 
 impl Started {
     fn backend(&self) -> Answer<&Backend> {
-        match &self.0 {
+        match &self.backend {
             Ok(backend) => Ok(backend),
             Err(error) => Err(error.clone().into()),
         }
@@ -38,6 +43,7 @@ pub fn app_info(app: AppHandle) -> AppInfo {
             .iter()
             .map(|adapter| adapter.kind().to_string())
             .collect(),
+        updates: updates::are_set_up(&app),
     }
 }
 
@@ -174,4 +180,22 @@ pub async fn operation_run(
 pub fn operation_cancel(app: State<'_, Started>, request: String) -> Answer {
     app.backend()?.cancel(&request);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn update_check(
+    app: AppHandle,
+    updates: State<'_, Updates>,
+) -> Answer<Option<UpdateView>> {
+    Ok(updates.check(&app).await?)
+}
+
+/// Restarts the app when it succeeds, so only a failure ever returns.
+#[tauri::command]
+pub async fn update_install(
+    app: AppHandle,
+    updates: State<'_, Updates>,
+    started: State<'_, Started>,
+) -> Answer {
+    Ok(updates.install(&app, &started).await?)
 }

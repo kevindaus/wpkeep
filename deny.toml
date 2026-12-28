@@ -14,6 +14,9 @@ allow = [
   "Zlib",
 ]
 
+# Mozilla's list of certificate authorities, which is data and not code.
+exceptions = [{ allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" }]
+
 [licenses.private]
 # WPKeep's own crates are unpublished and have no licence yet.
 ignore = true

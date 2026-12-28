@@ -4,4 +4,8 @@ export type AppInfo = { name: string, version: string,
 /**
  * The kinds of connection that this build offers.
  */
-connection_kinds: Array<string>, };
+connection_kinds: Array<string>, 
+/**
+ * Whether this build can update itself.
+ */
+updates: boolean, };

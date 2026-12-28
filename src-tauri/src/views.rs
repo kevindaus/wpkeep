@@ -20,6 +20,16 @@ pub struct AppInfo {
     pub version: String,
     /// The kinds of connection that this build offers.
     pub connection_kinds: Vec<String>,
+    /// Whether this build can update itself.
+    pub updates: bool,
+}
+
+/// A newer version that the user can install.
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct UpdateView {
+    pub version: String,
+    /// The text of the GitHub release. It is not signed, so it is only text.
+    pub notes: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]

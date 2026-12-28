@@ -6,6 +6,7 @@ import type { SiteView } from "./generated/SiteView";
 import type { VaultView } from "./generated/VaultView";
 import { SiteCard } from "./SiteCard";
 import { SiteEditor } from "./SiteEditor";
+import { Updates } from "./Updates";
 import { VaultGate } from "./VaultGate";
 
 export function App() {
@@ -39,6 +40,7 @@ export function App() {
       <main>
         <h1>WPKeep</h1>
         <p role="alert">{failure}</p>
+        {info?.updates && <Updates />}
       </main>
     );
   }
@@ -72,6 +74,7 @@ export function App() {
         ))}
       </ul>
       {info && <footer>WPKeep {info.version}</footer>}
+      {info?.updates && <Updates />}
     </main>
   );
 }
