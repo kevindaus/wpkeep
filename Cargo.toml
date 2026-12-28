@@ -18,3 +18,15 @@ expect_used = "warn"
 dbg_macro = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
+
+[workspace.dependencies]
+async-trait = "0.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
+tokio = { version = "1.55", features = ["macros", "rt", "sync", "time"] }
+tokio-util = "0.7"
+uuid = { version = "1.30", features = ["serde", "v4"] }
+wpkeep-core = { path = "crates/wpkeep-core" }
+zeroize = "1.9"
