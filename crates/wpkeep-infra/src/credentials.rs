@@ -135,18 +135,22 @@ impl CredentialStore for EncryptedCredentials {
         &self,
         site: SiteId,
         credential: CredentialRef,
+        kind: CredentialKind,
         secret: SecretBytes,
     ) -> Result<()> {
-        let row = self.row(site, credential).await?;
+        self.row(site, credential).await?;
+        let kind = kind_name(kind)?;
         let key = self.key_or_new(site).await?;
-        let encrypted = encrypt(&key, &context(site, credential, &row.kind), secret.expose())
+        let encrypted = encrypt(&key, &context(site, credential, &kind), secret.expose())
             .map_err(|_| unreadable())?;
         self.database
             .with(move |sql| {
                 sql.execute(
-                    "UPDATE credentials SET nonce = ?2, value = ?3, replaced_at = ?4 WHERE id = ?1",
+                    "UPDATE credentials SET kind = ?2, nonce = ?3, value = ?4, replaced_at = ?5
+                     WHERE id = ?1",
                     params![
                         credential.to_string(),
+                        kind,
                         encrypted.nonce,
                         encrypted.value,
                         now()?

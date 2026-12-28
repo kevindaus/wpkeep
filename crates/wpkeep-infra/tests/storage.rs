@@ -157,7 +157,9 @@ async fn one_site_cannot_use_or_change_another_sites_credential() {
             .lease(credential, &purpose(b.id))
             .await
             .map(drop),
-        f.credentials.replace(b.id, credential, secret("b")).await,
+        f.credentials
+            .replace(b.id, credential, CredentialKind::SshPrivateKey, secret("b"))
+            .await,
         f.credentials.remove(b.id, credential).await,
     ];
     for result in refused {
@@ -267,7 +269,12 @@ async fn a_replaced_credential_keeps_its_reference() {
         .await
         .unwrap();
     f.credentials
-        .replace(site.id, credential, secret("new"))
+        .replace(
+            site.id,
+            credential,
+            CredentialKind::SshPrivateKey,
+            secret("new"),
+        )
         .await
         .unwrap();
     let lease = f

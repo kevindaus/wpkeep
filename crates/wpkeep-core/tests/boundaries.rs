@@ -9,6 +9,8 @@ const ALLOWED: &[&str] = &[
     "time",
     "tokio",
     "tokio-util",
+    "tracing",
+    "url",
     "uuid",
     "zeroize",
 ];

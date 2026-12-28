@@ -54,11 +54,13 @@ pub trait CredentialStore: Send + Sync {
         secret: SecretBytes,
     ) -> Result<CredentialRef>;
 
-    /// Swaps the secret behind an existing reference.
+    /// Swaps the secret behind an existing reference. The kind may change,
+    /// for example from a password to a key.
     async fn replace(
         &self,
         site: SiteId,
         credential: CredentialRef,
+        kind: CredentialKind,
         secret: SecretBytes,
     ) -> Result<()>;
 

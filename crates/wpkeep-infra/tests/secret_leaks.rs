@@ -59,7 +59,12 @@ async fn no_secret_reaches_the_disk_or_the_log() {
         .await
         .unwrap();
     credentials
-        .replace(site.id, credential, secret("newer"))
+        .replace(
+            site.id,
+            credential,
+            CredentialKind::SshPrivateKey,
+            secret("newer"),
+        )
         .await
         .unwrap();
     let error = credentials

@@ -4481,7 +4481,10 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "tracing",
+ "url",
  "uuid",
+ "wpkeep-testkit",
  "zeroize",
 ]
 
