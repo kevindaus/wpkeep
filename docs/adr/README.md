@@ -1,0 +1,14 @@
+# Architecture decision records
+
+Each record is dated the day Kevin Florenz Daus approved it.
+
+1. [Features call operations, never adapters](0001-features-call-operations.md)
+2. [Sign agent requests with Ed25519](0002-ed25519-agent-requests.md)
+3. [Run the agent as a standalone file](0003-standalone-agent.md)
+4. [The agent has no file-write operation](0004-agent-does-not-write-files.md)
+5. [Use WP-CLI through fixed templates only](0005-fixed-wp-cli-templates.md)
+6. [Fall back only when nothing has changed](0006-fall-back-only-when-nothing-changed.md)
+7. [Keep one vault key per site, with encrypted records](0007-one-vault-key-per-site.md)
+8. [Build a minimal dispatcher in Phase 2](0008-minimal-dispatcher-in-phase-2.md)
+9. [Offer manual upload before FTPS](0009-manual-upload-before-ftps.md)
+10. [Build the desktop app on Tauri 2](0010-tauri-2.md)

@@ -1,0 +1,26 @@
+[package]
+name = "wpkeep"
+description = "WPKeep desktop application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Makes the app exit with 0 once the interface has reached the core, or with 1
+# after a minute. Used by the automated checks and never by a release build.
+smoke-test = []
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+tauri = { version = "2.13", features = [] }
+ts-rs = "12.0"
+
+[dev-dependencies]
+serde_json = "1.0"
+
+[lints]
+workspace = true
