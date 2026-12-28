@@ -339,6 +339,11 @@ async fn a_passphrase_protects_keys_where_there_is_no_vault() {
         ErrorCode::VaultLocked
     );
 
+    let short = SecretBytes::new(b"short".to_vec());
+    assert_eq!(
+        vault.unlock(short).await.unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
     vault.unlock(secret("passphrase")).await.unwrap();
     vault.put(site, secret("key")).await.unwrap();
 

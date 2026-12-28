@@ -4467,7 +4467,15 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
  "ts-rs",
+ "wpkeep-core",
+ "wpkeep-infra",
+ "wpkeep-testkit",
 ]
 
 [[package]]
@@ -4482,6 +4490,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "ts-rs",
  "url",
  "uuid",
  "wpkeep-testkit",

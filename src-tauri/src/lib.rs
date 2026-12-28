@@ -1,9 +1,25 @@
 //! Starts the desktop app and exposes a short list of commands to the interface.
 
+pub mod backend;
 pub mod command_names;
 pub mod commands;
 #[cfg(feature = "smoke-test")]
 mod smoke_test;
+pub mod views;
+
+use std::sync::Arc;
+
+use tauri::{Emitter, Manager};
+use tokio::sync::broadcast::error::RecvError;
+
+use backend::Backend;
+use commands::Started;
+
+#[cfg(all(feature = "fake-adapters", not(debug_assertions)))]
+compile_error!("fake adapters must never be part of a release build");
+
+/// Tells the interface to read the list of sites again.
+const SITES_CHANGED: &str = "sites-changed";
 
 /// Opens the main window and runs until the user quits.
 ///
@@ -14,6 +30,51 @@ pub fn run() -> tauri::Result<()> {
     smoke_test::start_timer();
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::app_info])
+        .setup(|app| {
+            #[cfg(feature = "smoke-test")]
+            let folder = smoke_test::data_folder()?;
+            #[cfg(not(feature = "smoke-test"))]
+            let folder = app.path().app_data_dir()?;
+
+            // A failure is shown in the window, because an app that closes
+            // at once explains nothing.
+            let started = tauri::async_runtime::block_on(async {
+                Backend::open(&folder, backend::adapters()).await
+            })
+            .map(Arc::new);
+            if let Ok(backend) = &started {
+                announce_changes(app.handle().clone(), backend);
+            }
+            app.manage(Started(started));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app_info,
+            commands::vault_status,
+            commands::vault_unlock,
+            commands::site_list,
+            commands::site_add,
+            commands::site_update,
+            commands::site_pause,
+            commands::site_remove,
+            commands::profile_add,
+            commands::profile_update,
+            commands::profile_remove,
+            commands::profile_test,
+            commands::credential_set,
+            commands::credential_delete,
+            commands::operation_run,
+            commands::operation_cancel,
+        ])
         .run(tauri::generate_context!())
+}
+
+fn announce_changes(app: tauri::AppHandle, backend: &Arc<Backend>) {
+    let mut changes = backend.connections.changes();
+    tauri::async_runtime::spawn(async move {
+        // Missing some changes is fine, because the interface reads them all.
+        while !matches!(changes.recv().await, Err(RecvError::Closed)) {
+            let _ = app.emit(SITES_CHANGED, ());
+        }
+    });
 }

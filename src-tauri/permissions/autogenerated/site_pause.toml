@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-site-pause"
+description = "Enables the site_pause command without any pre-configured scope."
+commands.allow = ["site_pause"]
+
+[[permission]]
+identifier = "deny-site-pause"
+description = "Denies the site_pause command without any pre-configured scope."
+commands.deny = ["site_pause"]

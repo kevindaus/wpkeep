@@ -10,6 +10,8 @@ const ALLOWED: &[&str] = &[
     "tokio",
     "tokio-util",
     "tracing",
+    // Optional, and only for describing types to the interface.
+    "ts-rs",
     "url",
     "uuid",
     "zeroize",

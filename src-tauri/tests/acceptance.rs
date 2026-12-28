@@ -1,0 +1,187 @@
+//! The acceptance tests of Phase 2, on the app's real backend and database.
+//! Only the vault and the two connections are fakes.
+#![allow(clippy::unwrap_used)]
+
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+
+use serde_json::json;
+use wpkeep::backend::Backend;
+use wpkeep_core::{
+    connections::SiteDetails,
+    contracts::{
+        Adapter, AdapterKind, ConnectionStatus, CredentialKind, Environment, ErrorCode, Operation,
+        ProfileId, SecretBytes, SiteId, VaultStatus,
+    },
+    operations::SystemInfo,
+};
+use wpkeep_testkit::{FakeAdapter, FakeVault, SECRET_MARKER};
+
+struct Computer {
+    folder: tempfile::TempDir,
+    vault: Arc<FakeVault>,
+    ssh: FakeAdapter,
+    agent: FakeAdapter,
+}
+
+impl Computer {
+    fn new() -> Self {
+        let adapter = |kind: AdapterKind, password: &str| {
+            let info = json!({
+                "wordpress_version": "7.0",
+                "php_version": kind.as_str(),
+                "multisite": false
+            });
+            FakeAdapter::new(kind, [(SystemInfo::ID, info)])
+                .with_password(&format!("{SECRET_MARKER}-{password}"))
+        };
+        Self {
+            folder: tempfile::tempdir().unwrap(),
+            vault: Arc::default(),
+            ssh: adapter(AdapterKind::SSH, "one"),
+            agent: adapter(AdapterKind::AGENT, "two"),
+        }
+    }
+
+    async fn start(&self) -> Backend {
+        let adapters: Vec<Arc<dyn Adapter>> =
+            vec![Arc::new(self.ssh.clone()), Arc::new(self.agent.clone())];
+        Backend::open_with_vault(self.folder.path(), self.vault.clone(), adapters)
+            .await
+            .unwrap()
+    }
+}
+
+async fn add(app: &Backend, name: &str, adapter: &FakeAdapter) -> (SiteId, ProfileId) {
+    let details = SiteDetails {
+        name: name.to_owned(),
+        url: format!("https://{name}.example.com"),
+        environment: Environment::Production,
+        linked_site: None,
+    };
+    let site = app.connections.add_site(details).await.unwrap().id;
+    let profile = app
+        .connections
+        .add_profile(site, adapter.kind(), BTreeMap::new())
+        .await
+        .unwrap()
+        .id;
+    app.connections
+        .set_credential(
+            profile,
+            CredentialKind::Password,
+            SecretBytes::new(adapter.password().into_bytes()),
+        )
+        .await
+        .unwrap();
+    (site, profile)
+}
+
+async fn php_version(app: &Backend, site: SiteId) -> Result<String, ErrorCode> {
+    app.run("test".to_owned(), site, SystemInfo::ID, json!({}))
+        .await
+        .unwrap()
+        .result
+        .map(|info| info["php_version"].as_str().unwrap().to_owned())
+        .map_err(|error| error.code)
+}
+
+fn contains_secret(folder: &Path) -> bool {
+    std::fs::read_dir(folder).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            return contains_secret(&path);
+        }
+        std::fs::read(path).is_ok_and(|bytes| {
+            bytes
+                .windows(SECRET_MARKER.len())
+                .any(|window| window == SECRET_MARKER.as_bytes())
+        })
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_sites_survive_a_restart_and_removing_one_leaves_the_other() {
+    let computer = Computer::new();
+    let (a, b) = {
+        let app = computer.start().await;
+        let (a, _) = add(&app, "a", &computer.ssh).await;
+        let (b, _) = add(&app, "b", &computer.agent).await;
+        (a, b)
+    };
+
+    let app = computer.start().await;
+    assert_eq!(app.connections.sites().len(), 2);
+    assert_eq!(php_version(&app, a).await.as_deref(), Ok("ssh"));
+    assert_eq!(php_version(&app, b).await.as_deref(), Ok("agent"));
+
+    app.connections.remove_site(a).await.unwrap();
+    assert!(!computer.vault.contains(a));
+    assert!(computer.vault.contains(b));
+    assert_eq!(php_version(&app, b).await.as_deref(), Ok("agent"));
+    assert!(!contains_secret(computer.folder.path()));
+
+    drop(app);
+    let app = computer.start().await;
+    assert_eq!(app.connections.sites().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_vault_blocks_saving_and_connecting_until_it_is_unlocked() {
+    let computer = Computer::new();
+    let (site, profile) = {
+        let app = computer.start().await;
+        add(&app, "a", &computer.ssh).await
+    };
+
+    computer.vault.set_status(VaultStatus::Locked);
+    let app = computer.start().await;
+    let error = app
+        .connections
+        .set_credential(
+            profile,
+            CredentialKind::Password,
+            SecretBytes::new(format!("{SECRET_MARKER}-new").into_bytes()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    assert_eq!(php_version(&app, site).await, Err(ErrorCode::VaultLocked));
+    assert!(!contains_secret(computer.folder.path()));
+
+    computer.vault.set_status(VaultStatus::Ready);
+    app.unlock_vault(SecretBytes::new(Vec::new()))
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if app.connections.site(site).unwrap().status == ConnectionStatus::Ready {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the site did not reconnect");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_operation_can_be_cancelled_by_its_request() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    assert!(php_version(&app, site).await.is_ok());
+    computer.ssh.set_delay(Duration::from_secs(20));
+    let (result, ()) = tokio::join!(php_version(&app, site), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        app.cancel("another request");
+        app.cancel("test");
+    });
+    assert_eq!(result, Err(ErrorCode::Cancelled));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_copy_of_the_app_is_refused() {
+    let computer = Computer::new();
+    let _first = computer.start().await;
+    let second =
+        Backend::open_with_vault(computer.folder.path(), computer.vault.clone(), Vec::new()).await;
+    let error = second.err().unwrap();
+    assert!(error.message.contains("already open"));
+}

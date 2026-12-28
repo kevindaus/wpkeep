@@ -22,6 +22,9 @@ fn main_window_may_call_exactly_the_listed_commands() {
         .iter()
         .map(|name| format!("allow-{}", name.replace('_', "-")))
         .collect();
+    // The interface hears that something changed, but it cannot send events.
+    expected.push("core:event:allow-listen".to_owned());
+    expected.push("core:event:allow-unlisten".to_owned());
     allowed.sort();
     expected.sort();
 

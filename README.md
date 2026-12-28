@@ -2,7 +2,7 @@
 
 A desktop application for managing many WordPress installations across different hosting environments.
 
-WPKeep is in early development and cannot manage a site yet.
+WPKeep is in early development. It keeps a list of sites with encrypted credentials, but it cannot connect to a real site yet.
 
 ## Run it
 
@@ -11,6 +11,12 @@ You need Node.js 22, Rust 1.89 or later, and the [system libraries Tauri needs](
 ```sh
 npm install
 npm run tauri dev
+```
+
+To try it with two pretend connections, whose password is `demo`:
+
+```sh
+npm run tauri dev -- --features fake-adapters
 ```
 
 ## Check a change

@@ -22,6 +22,7 @@ impl Validate for NoInput {}
 pub struct SystemInfo;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 pub struct SystemInfoOutput {
     pub wordpress_version: String,
     pub php_version: String,
@@ -54,11 +55,13 @@ impl Operation for SystemInfo {
 pub struct PluginsList;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 pub struct PluginsListOutput {
     pub plugins: Vec<Plugin>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 pub struct Plugin {
     /// How WordPress names it, such as `akismet/akismet.php`.
     pub file: String,

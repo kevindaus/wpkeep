@@ -12,6 +12,8 @@ const DAYS_KEPT: usize = 14;
 
 /// Starts logging for the whole app. Call it once.
 pub fn start(folder: &Path) -> Result<(), InitError> {
+    // Reported by the builder below if it matters.
+    let _ = std::fs::create_dir_all(folder);
     let files = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("wpkeep")

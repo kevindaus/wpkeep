@@ -1,0 +1,54 @@
+import type { ConnectionStatus } from "./generated/ConnectionStatus";
+import type { Environment } from "./generated/Environment";
+import type { ErrorCode } from "./generated/ErrorCode";
+import type { ProfileView } from "./generated/ProfileView";
+import type { VaultView } from "./generated/VaultView";
+
+export const environments: Record<Environment, string> = {
+  production: "Production",
+  staging: "Staging",
+  development: "Development",
+};
+
+export const statuses: Record<ConnectionStatus, string> = {
+  registered: "Not connected yet",
+  testing: "Connecting",
+  ready: "Connected",
+  degraded: "Partly connected",
+  offline: "Offline",
+  action_needed: "Needs your attention",
+  paused: "Paused",
+};
+
+const kinds: Record<string, string> = { ssh: "SSH", agent: "WPKeep agent", sftp: "SFTP" };
+export const kindName = (kind: string) => kinds[kind] ?? kind;
+
+/** Why a connection last failed. The full error is gone after a restart. */
+const problems: Partial<Record<ErrorCode, string>> = {
+  CONNECT_TIMEOUT: "The server didn't answer in time.",
+  CONNECTION_LOST: "The connection was lost.",
+  DNS_FAILED: "The server's name couldn't be found.",
+  HOST_KEY_CHANGED: "The server's identity has changed. Don't continue unless you expected this.",
+  TLS_INVALID: "The site's certificate isn't valid.",
+  IDENTITY_MISMATCH: "This leads to a different WordPress site than before.",
+  AUTH_REJECTED: "The server rejected the saved credential.",
+  VAULT_LOCKED: "Your password store is locked.",
+  VAULT_UNAVAILABLE: "Your password store can't be used.",
+  CREDENTIAL_NOT_FOUND: "No credential is saved.",
+  CREDENTIAL_UNREADABLE: "The saved credential can't be unlocked. Enter it again.",
+  NO_ADAPTER: "This version of WPKeep can't use this kind of connection.",
+};
+
+export function profileState(profile: ProfileView): string {
+  if (!profile.enabled) return "Turned off";
+  if (profile.state === "ok") return "Working";
+  if (profile.last_error) {
+    return problems[profile.last_error] ?? "The connection failed.";
+  }
+  return profile.has_credential ? "Not checked yet" : "Add a credential to connect.";
+}
+
+export const vaultProblems: Partial<Record<VaultView, string>> = {
+  locked: "Unlock your computer's password store, then try again.",
+  absent: "WPKeep can't find your computer's password store, so it can't save credentials.",
+};
