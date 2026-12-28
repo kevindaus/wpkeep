@@ -38,6 +38,7 @@ struct State {
     open_failures: VecDeque<WpKeepError>,
     run_failures: VecDeque<WpKeepError>,
     delay: Duration,
+    open_delay: Duration,
     opens: u32,
     identifies: u32,
     runs: Vec<(OperationId, RunId)>,
@@ -73,6 +74,7 @@ impl FakeAdapter {
                 open_failures: VecDeque::new(),
                 run_failures: VecDeque::new(),
                 delay: Duration::ZERO,
+                open_delay: Duration::ZERO,
                 opens: 0,
                 identifies: 0,
                 runs: Vec::new(),
@@ -101,6 +103,11 @@ impl FakeAdapter {
     /// Makes every operation take this long.
     pub fn set_delay(&self, delay: Duration) {
         self.state().delay = delay;
+    }
+
+    /// Makes every attempt to connect take this long.
+    pub fn set_open_delay(&self, delay: Duration) {
+        self.state().open_delay = delay;
     }
 
     /// Queues a failure for the next attempt to connect.
@@ -187,11 +194,17 @@ impl Adapter for FakeAdapter {
         authentication: Arc<dyn Authentication>,
         context: &RunContext,
     ) -> Result<Box<dyn AdapterSession>> {
-        let failure = {
+        let (failure, delay) = {
             let mut state = self.state();
             state.opens += 1;
-            state.open_failures.pop_front()
+            (state.open_failures.pop_front(), state.open_delay)
         };
+        context
+            .limit(Effect::None, async {
+                tokio::time::sleep(delay).await;
+                Ok(())
+            })
+            .await?;
         if let Some(error) = failure {
             return Err(error);
         }

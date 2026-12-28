@@ -1,0 +1,406 @@
+//! Keeps one profile connected: connects, retries, and gives up.
+
+use std::{
+    hash::{BuildHasher, RandomState},
+    pin::pin,
+    sync::Arc,
+    time::Duration,
+};
+
+use time::OffsetDateTime;
+use tokio::{
+    sync::{Notify, watch},
+    time::Instant,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::{Inner, identity};
+use crate::contracts::{
+    AdapterSession, Effect, ErrorCategory, ErrorCode, InstallationIdentity, ProfileId,
+    ProfileState, Result, RunContext, RunId, UserAction, WpKeepError,
+};
+
+const CONNECT_LIMIT: Duration = Duration::from_secs(15);
+const RETRY_AFTER: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
+const CHECK_OFFLINE_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// An open session. It closes when nobody uses it any more, so replacing a
+/// session never cuts off a running operation.
+pub struct Session {
+    inner: Arc<dyn AdapterSession>,
+}
+
+impl std::ops::Deref for Session {
+    type Target = dyn AdapterSession;
+
+    fn deref(&self) -> &Self::Target {
+        self.inner.as_ref()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let session = self.inner.clone();
+            runtime.spawn(async move { session.close().await });
+        }
+    }
+}
+
+/// The live side of a profile. None of it is stored.
+#[derive(Default)]
+pub(super) struct Link {
+    task: Option<Task>,
+    pub session: Option<Arc<Session>>,
+    pub checked: Option<Instant>,
+    /// Connecting now, or waiting for the next quick retry.
+    pub trying: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Task {
+    cancel: CancellationToken,
+    /// Ends the current wait early.
+    wake: Arc<Notify>,
+    attempts: watch::Receiver<Attempts>,
+}
+
+#[derive(Clone, Default)]
+struct Attempts {
+    count: u32,
+    last: Option<Result<()>>,
+}
+
+impl Task {
+    fn is_running(&self) -> bool {
+        // The task owns the sending side.
+        self.attempts.has_changed().is_ok()
+    }
+
+    /// Waits until more than `seen` attempts have finished.
+    pub async fn result_after(mut self, seen: u32) -> Result<()> {
+        let _ = self
+            .attempts
+            .wait_for(|attempts| attempts.count > seen)
+            .await;
+        // If the task ended meanwhile, its last result is the answer.
+        let last = self.attempts.borrow().last.clone();
+        last.unwrap_or_else(|| Err(stopped()))
+    }
+}
+
+impl Link {
+    /// Stops connecting and lets go of the session.
+    pub fn stop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.cancel.cancel();
+        }
+        self.session = None;
+        self.checked = None;
+        self.trying = false;
+    }
+}
+
+/// What to record after an attempt.
+struct Settled {
+    state: Option<ProfileState>,
+    error: Option<ErrorCode>,
+    trying: bool,
+}
+
+impl Inner {
+    /// Connects from the beginning, replacing any earlier attempt. Does
+    /// nothing for a profile that is turned off or on a paused site.
+    pub(super) fn start(self: &Arc<Self>, profile: ProfileId) -> Option<Task> {
+        self.check_usable(profile).ok()?;
+        let (results, attempts) = watch::channel(Attempts::default());
+        let task = Task {
+            cancel: self.shutdown.child_token(),
+            wake: Arc::default(),
+            attempts,
+        };
+        self.with_slot(profile, |slot| {
+            slot.link.stop();
+            slot.link.trying = true;
+            slot.link.task = Some(task.clone());
+        })?;
+        self.announce(profile);
+        tokio::spawn(self.clone().keep_trying(profile, task.clone(), results));
+        Some(task)
+    }
+
+    /// Joins the attempt that is running, hurries one that is waiting, or
+    /// starts one. Callers at the same time share the result.
+    pub(super) async fn next_attempt(self: &Arc<Self>, profile: ProfileId) -> Result<()> {
+        let running = self
+            .with_slot(profile, |slot| slot.link.task.clone())
+            .flatten()
+            .filter(Task::is_running);
+        if let Some(task) = running {
+            let seen = task.attempts.borrow().count;
+            task.wake.notify_waiters();
+            task.result_after(seen).await
+        } else {
+            self.start(profile)
+                .ok_or_else(stopped)?
+                .result_after(0)
+                .await
+        }
+    }
+
+    async fn keep_trying(
+        self: Arc<Self>,
+        profile: ProfileId,
+        task: Task,
+        results: watch::Sender<Attempts>,
+    ) {
+        let mut quick_retries = RETRY_AFTER.into_iter();
+        loop {
+            self.with_slot(profile, |slot| {
+                if !task.cancel.is_cancelled() {
+                    slot.link.trying = true;
+                }
+            });
+            self.announce(profile);
+            let result = self.attempt(profile, &task.cancel).await;
+            if task.cancel.is_cancelled() {
+                return;
+            }
+
+            let retry = result
+                .as_ref()
+                .is_err_and(|error| error.code.is_transient());
+            let quick = if retry { quick_retries.next() } else { None };
+            if let Err(error) = &result {
+                tracing::info!(%profile, code = ?error.code, "could not connect");
+                let state = match (retry, quick) {
+                    (true, Some(_)) => None,
+                    (true, None) => Some(ProfileState::Offline),
+                    (false, _) => Some(ProfileState::ActionNeeded),
+                };
+                self.settle(
+                    profile,
+                    &task.cancel,
+                    Settled {
+                        state,
+                        error: Some(error.code),
+                        trying: quick.is_some(),
+                    },
+                )
+                .await;
+            }
+
+            // Listen before publishing, so that a caller who reads the result
+            // and asks for another attempt is always heard.
+            let mut woken = pin!(task.wake.notified());
+            woken.as_mut().enable();
+            results.send_modify(|attempts| {
+                attempts.count += 1;
+                attempts.last = Some(result);
+            });
+            if !retry {
+                return;
+            }
+            tokio::select! {
+                () = task.cancel.cancelled() => return,
+                () = woken => {}
+                () = tokio::time::sleep(quick.map_or(CHECK_OFFLINE_EVERY, with_jitter)) => {}
+            }
+        }
+    }
+
+    async fn attempt(&self, profile: ProfileId, cancel: &CancellationToken) -> Result<()> {
+        let (_, record) = self.profile(profile)?;
+        let adapter = self.adapter(&record.kind)?;
+        let context = connect_context(cancel);
+        let opened = context
+            .limit(
+                Effect::None,
+                adapter.open(&record, self.authentication.clone(), &context),
+            )
+            .await
+            .map_err(as_connect_error)?;
+        let session = Session {
+            inner: Arc::from(opened),
+        };
+        let found = self.identify(&session, cancel).await?;
+
+        let _writing = self.writing.lock().await;
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+        self.accept(profile, found, Some(session)).await
+    }
+
+    async fn identify(
+        &self,
+        session: &Session,
+        cancel: &CancellationToken,
+    ) -> Result<InstallationIdentity> {
+        let context = connect_context(cancel);
+        context
+            .limit(Effect::None, session.identify(&context))
+            .await
+            .map_err(as_connect_error)
+    }
+
+    /// Checks again that an open session still works and still reaches the
+    /// same installation.
+    pub(super) async fn recheck(
+        self: &Arc<Self>,
+        profile: ProfileId,
+        session: &Arc<Session>,
+    ) -> Result<()> {
+        let result = async {
+            let found = self.identify(session, &self.shutdown).await?;
+            let _writing = self.writing.lock().await;
+            self.accept(profile, found, None).await
+        }
+        .await;
+        if let Err(error) = &result {
+            self.connection_failed(profile, session, error).await;
+        }
+        result
+    }
+
+    /// Records a working connection. The caller must hold `writing`.
+    async fn accept(
+        &self,
+        profile: ProfileId,
+        found: InstallationIdentity,
+        session: Option<Session>,
+    ) -> Result<()> {
+        let (mut site, mut record) = self.profile(profile)?;
+        let Some(identity) = identity::reconcile(site.identity.as_ref(), found) else {
+            tracing::warn!(site = %site.id, %profile, "reached a different installation");
+            return Err(WpKeepError::harmless(
+                ErrorCode::IdentityMismatch,
+                "This connection leads to a different WordPress site than before.",
+            )
+            .with_action(UserAction::ConfirmIdentity));
+        };
+        if site.identity.as_ref() != Some(&identity) {
+            site.identity = Some(identity);
+            self.store.save_site(&site).await?;
+        }
+        record.state = ProfileState::Ok;
+        record.last_error = None;
+        record.last_checked_at = Some(OffsetDateTime::now_utc());
+        self.store.save_profile(&record).await?;
+
+        self.with_entry(site.id, |entry| entry.site = site.clone());
+        self.with_slot(profile, |slot| {
+            slot.profile = record;
+            slot.link.trying = false;
+            slot.link.checked = Some(Instant::now());
+            if let Some(session) = session {
+                slot.link.session = Some(Arc::new(session));
+            }
+        });
+        self.announce(profile);
+        Ok(())
+    }
+
+    async fn settle(&self, profile: ProfileId, cancel: &CancellationToken, settled: Settled) {
+        let _writing = self.writing.lock().await;
+        if cancel.is_cancelled() {
+            return;
+        }
+        let record = self.with_slot(profile, |slot| {
+            if let Some(state) = settled.state {
+                slot.profile.state = state;
+            }
+            slot.profile.last_error = settled.error;
+            slot.profile.last_checked_at = Some(OffsetDateTime::now_utc());
+            slot.link.trying = settled.trying;
+            slot.profile.clone()
+        });
+        if let Some(record) = record {
+            // The store logs its own failures, and the state in memory is
+            // still right.
+            let _ = self.store.save_profile(&record).await;
+            self.announce(profile);
+        }
+    }
+
+    /// Reacts to an error from a session that was working until now.
+    pub(super) async fn connection_failed(
+        self: &Arc<Self>,
+        profile: ProfileId,
+        session: &Arc<Session>,
+        error: &WpKeepError,
+    ) {
+        use ErrorCategory::{Authentication, Credential, Trust};
+
+        let lost = matches!(
+            error.code,
+            ErrorCode::ConnectionLost | ErrorCode::ConnectTimeout | ErrorCode::DnsFailed
+        );
+        let refused = matches!(error.code.category(), Authentication | Credential | Trust);
+        if !lost && !refused {
+            return;
+        }
+        // An old session says nothing about the one that replaced it.
+        let current = self.with_slot(profile, |slot| {
+            let current = slot
+                .link
+                .session
+                .as_ref()
+                .is_some_and(|open| Arc::ptr_eq(open, session));
+            if current {
+                slot.link.stop();
+            }
+            current
+        });
+        if current != Some(true) {
+            return;
+        }
+        let state = if lost {
+            ProfileState::Unverified
+        } else {
+            ProfileState::ActionNeeded
+        };
+        self.settle(
+            profile,
+            &self.shutdown,
+            Settled {
+                state: Some(state),
+                error: Some(error.code),
+                trying: false,
+            },
+        )
+        .await;
+        if lost {
+            self.start(profile);
+        }
+    }
+}
+
+fn connect_context(cancel: &CancellationToken) -> RunContext {
+    let mut context = RunContext::new(RunId::random(), Instant::now() + CONNECT_LIMIT);
+    context.cancel = cancel.clone();
+    context
+}
+
+fn as_connect_error(mut error: WpKeepError) -> WpKeepError {
+    if error.code == ErrorCode::OperationTimedOut {
+        error.code = ErrorCode::ConnectTimeout;
+    }
+    error
+}
+
+pub(super) fn stopped() -> WpKeepError {
+    WpKeepError::harmless(ErrorCode::Cancelled, "The connection was stopped.")
+}
+
+/// Adds up to a fifth, so that many sites on one host do not retry together.
+fn with_jitter(delay: Duration) -> Duration {
+    let random = RandomState::new().hash_one(0) % 1000;
+    delay + delay * u32::try_from(random).unwrap_or(0) / 5000
+}

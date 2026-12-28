@@ -1,0 +1,638 @@
+//! Registered sites and their connections.
+//!
+//! Every change goes through one writer at a time: it is stored first, and
+//! only then shown in memory. Nothing waits for a site while holding a lock.
+
+mod identity;
+mod link;
+mod status;
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+pub use link::Session;
+use link::{Link, stopped};
+use status::site_status;
+
+use crate::contracts::{
+    Adapter, AdapterKind, Authentication, ConnectionProfile, ConnectionStatus, CredentialKind,
+    CredentialStore, Environment, ErrorCode, ProfileId, ProfileState, Result, SecretBytes, Site,
+    SiteId, SitePolicy, SiteStore, WpKeepError,
+};
+
+const LONGEST_NAME: usize = 100;
+
+/// What the user can fill in about a site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteDetails {
+    pub name: String,
+    pub url: String,
+    pub environment: Environment,
+    pub linked_site: Option<SiteId>,
+}
+
+/// A site as it is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteSnapshot {
+    pub site: Site,
+    pub status: ConnectionStatus,
+    pub profiles: Vec<ConnectionProfile>,
+}
+
+/// The parts that a [`ConnectionManager`] works with.
+pub struct Services {
+    pub store: Arc<dyn SiteStore>,
+    pub credentials: Arc<dyn CredentialStore>,
+    pub authentication: Arc<dyn Authentication>,
+    pub adapters: Vec<Arc<dyn Adapter>>,
+}
+
+/// Owns every site, profile and session. Dropping it stops all connections.
+pub struct ConnectionManager {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    store: Arc<dyn SiteStore>,
+    credentials: Arc<dyn CredentialStore>,
+    authentication: Arc<dyn Authentication>,
+    adapters: BTreeMap<AdapterKind, Arc<dyn Adapter>>,
+    entries: Mutex<HashMap<SiteId, Entry>>,
+    /// Held while something is changed and stored.
+    writing: tokio::sync::Mutex<()>,
+    changes: broadcast::Sender<SiteId>,
+    shutdown: CancellationToken,
+}
+
+struct Entry {
+    site: Site,
+    slots: Vec<Slot>,
+}
+
+struct Slot {
+    profile: ConnectionProfile,
+    link: Link,
+}
+
+impl Slot {
+    fn new(profile: ConnectionProfile) -> Self {
+        Self {
+            profile,
+            link: Link::default(),
+        }
+    }
+}
+
+impl Drop for ConnectionManager {
+    fn drop(&mut self) {
+        self.inner.shutdown.cancel();
+    }
+}
+
+impl ConnectionManager {
+    /// Reads the stored sites. Call [`Self::connect_all`] to connect them.
+    pub async fn load(services: Services) -> Result<Self> {
+        let mut adapters = BTreeMap::new();
+        for adapter in services.adapters {
+            if adapters.insert(adapter.kind(), adapter).is_some() {
+                return Err(invalid("Two adapters have the same name."));
+            }
+        }
+
+        let mut entries = HashMap::new();
+        for site in services.store.sites().await? {
+            let mut slots = Vec::new();
+            for mut profile in services.store.profiles(site.id).await? {
+                // Whether it worked last time says nothing about now.
+                if profile.state != ProfileState::ActionNeeded {
+                    profile.state = ProfileState::Unverified;
+                }
+                slots.push(Slot::new(profile));
+            }
+            entries.insert(site.id, Entry { site, slots });
+        }
+
+        Ok(Self {
+            inner: Arc::new(Inner {
+                store: services.store,
+                credentials: services.credentials,
+                authentication: services.authentication,
+                adapters,
+                entries: Mutex::new(entries),
+                writing: tokio::sync::Mutex::new(()),
+                changes: broadcast::channel(256).0,
+                shutdown: CancellationToken::new(),
+            }),
+        })
+    }
+
+    /// Connects every site that is not paused, except profiles that wait for
+    /// the user. Repeating a rejected login could lock the account.
+    pub fn connect_all(&self) {
+        self.inner.start_where(|_, profile| {
+            profile.state != ProfileState::ActionNeeded || waits_for_vault(profile)
+        });
+    }
+
+    /// Tries again where the only problem was the locked vault.
+    pub fn vault_unlocked(&self) {
+        self.inner
+            .start_where(|_, profile| waits_for_vault(profile));
+    }
+
+    /// Names each site whose status or details changed.
+    #[must_use]
+    pub fn changes(&self) -> broadcast::Receiver<SiteId> {
+        self.inner.changes.subscribe()
+    }
+
+    /// Every site, ordered by name.
+    #[must_use]
+    pub fn sites(&self) -> Vec<SiteSnapshot> {
+        let mut sites: Vec<_> = self.inner.lock().values().map(Entry::snapshot).collect();
+        sites.sort_by_cached_key(|snapshot| (snapshot.site.name.to_lowercase(), snapshot.site.id));
+        sites
+    }
+
+    pub fn site(&self, site: SiteId) -> Result<SiteSnapshot> {
+        self.inner
+            .with_entry(site, |entry| entry.snapshot())
+            .ok_or_else(no_site)
+    }
+
+    pub async fn add_site(&self, details: SiteDetails) -> Result<Site> {
+        let _writing = self.inner.writing.lock().await;
+        let site = Site {
+            id: SiteId::random(),
+            policy: SitePolicy::default_for(details.environment),
+            identity: None,
+            adapter_order: vec![AdapterKind::SSH, AdapterKind::AGENT, AdapterKind::SFTP],
+            paused: false,
+            name: site_name(&details.name)?,
+            url: site_address(&details.url)?,
+            environment: details.environment,
+            linked_site: details.linked_site,
+        };
+        self.inner.check_link(site.id, site.linked_site)?;
+        self.inner.store.save_site(&site).await?;
+        self.inner.lock().insert(
+            site.id,
+            Entry {
+                site: site.clone(),
+                slots: Vec::new(),
+            },
+        );
+        self.inner.announce_site(site.id);
+        Ok(site)
+    }
+
+    pub async fn update_site(&self, id: SiteId, details: SiteDetails) -> Result<Site> {
+        let _writing = self.inner.writing.lock().await;
+        let mut site = self.site(id)?.site;
+        self.inner.check_link(id, details.linked_site)?;
+        site.name = site_name(&details.name)?;
+        site.url = site_address(&details.url)?;
+        site.linked_site = details.linked_site;
+        // A site that becomes production gets production's protection.
+        if details.environment != site.environment {
+            site.policy.confirm_every_change |=
+                SitePolicy::default_for(details.environment).confirm_every_change;
+            site.environment = details.environment;
+        }
+        self.inner.save_site(site.clone()).await?;
+        Ok(site)
+    }
+
+    /// Stops connecting to a site, or starts again. A running operation is
+    /// allowed to finish.
+    pub async fn set_paused(&self, id: SiteId, paused: bool) -> Result<()> {
+        {
+            let _writing = self.inner.writing.lock().await;
+            let mut site = self.site(id)?.site;
+            if site.paused == paused {
+                return Ok(());
+            }
+            site.paused = paused;
+            self.inner.save_site(site).await?;
+            if paused {
+                self.inner.stop_site(id);
+            }
+        }
+        if !paused {
+            self.inner.start_where(|site, profile| {
+                site == id
+                    && (profile.state != ProfileState::ActionNeeded || waits_for_vault(profile))
+            });
+        }
+        Ok(())
+    }
+
+    /// Deletes the site with its profiles, credentials and vault key. Nothing
+    /// on the site itself changes.
+    pub async fn remove_site(&self, id: SiteId) -> Result<()> {
+        let _writing = self.inner.writing.lock().await;
+        self.site(id)?;
+        // If the vault refuses, the site stays, and removing it again works.
+        self.inner.credentials.remove_site(id).await?;
+        self.inner.store.delete_site(id).await?;
+        self.inner.stop_site(id);
+        let mut entries = self.inner.lock();
+        entries.remove(&id);
+        for entry in entries.values_mut() {
+            if entry.site.linked_site == Some(id) {
+                entry.site.linked_site = None;
+            }
+        }
+        drop(entries);
+        self.inner.announce_site(id);
+        Ok(())
+    }
+
+    /// Adds a way to reach a site. A site has at most one of each kind.
+    pub async fn add_profile(
+        &self,
+        site: SiteId,
+        kind: AdapterKind,
+        settings: BTreeMap<String, String>,
+    ) -> Result<ConnectionProfile> {
+        let _writing = self.inner.writing.lock().await;
+        self.inner.adapter(&kind)?;
+        if self.site(site)?.profiles.iter().any(|p| p.kind == kind) {
+            return Err(invalid("This site already has a connection of this kind."));
+        }
+        let profile = ConnectionProfile {
+            id: ProfileId::random(),
+            site_id: site,
+            kind,
+            enabled: true,
+            credential: None,
+            settings,
+            state: ProfileState::Unverified,
+            last_error: None,
+            last_checked_at: None,
+        };
+        self.inner.store.save_profile(&profile).await?;
+        self.inner.with_entry(site, |entry| {
+            entry.slots.push(Slot::new(profile.clone()));
+        });
+        self.inner.announce_site(site);
+        Ok(profile)
+    }
+
+    /// Changes how a site is reached, then checks it again.
+    pub async fn update_profile(
+        &self,
+        id: ProfileId,
+        settings: BTreeMap<String, String>,
+        enabled: bool,
+    ) -> Result<()> {
+        {
+            let _writing = self.inner.writing.lock().await;
+            self.inner
+                .change_profile(id, |profile| {
+                    profile.settings = settings;
+                    profile.enabled = enabled;
+                })
+                .await?;
+        }
+        self.inner.start(id);
+        Ok(())
+    }
+
+    pub async fn remove_profile(&self, id: ProfileId) -> Result<()> {
+        let _writing = self.inner.writing.lock().await;
+        let (site, profile) = self.inner.profile(id)?;
+        if let Some(credential) = profile.credential {
+            forget_missing(self.inner.credentials.remove(site.id, credential).await)?;
+        }
+        self.inner.store.delete_profile(id).await?;
+        self.inner.with_entry(site.id, |entry| {
+            entry.slots.retain_mut(|slot| {
+                let keep = slot.profile.id != id;
+                if !keep {
+                    slot.link.stop();
+                }
+                keep
+            });
+        });
+        self.inner.announce_site(site.id);
+        Ok(())
+    }
+
+    /// Saves a credential for a profile, or replaces it, then connects.
+    pub async fn set_credential(
+        &self,
+        id: ProfileId,
+        kind: CredentialKind,
+        secret: SecretBytes,
+    ) -> Result<()> {
+        {
+            let _writing = self.inner.writing.lock().await;
+            let (site, profile) = self.inner.profile(id)?;
+            let credentials = &self.inner.credentials;
+            let replaced = match profile.credential {
+                Some(credential) => {
+                    match credentials
+                        .replace(site.id, credential, kind, secret_copy(&secret))
+                        .await
+                    {
+                        // It was lost, so a new one takes its place.
+                        Err(error) if error.code == ErrorCode::CredentialNotFound => false,
+                        other => {
+                            other?;
+                            true
+                        }
+                    }
+                }
+                None => false,
+            };
+            if replaced {
+                self.inner.change_profile(id, |_| {}).await?;
+            } else {
+                let credential = credentials.add(site.id, kind, secret).await?;
+                let saved = self
+                    .inner
+                    .change_profile(id, |profile| profile.credential = Some(credential))
+                    .await;
+                if saved.is_err() {
+                    // Nothing points at it, so it must not stay behind.
+                    let _ = credentials.remove(site.id, credential).await;
+                }
+                saved?;
+            }
+        }
+        self.inner.start(id);
+        Ok(())
+    }
+
+    /// The connection stops working until a new credential is saved.
+    pub async fn delete_credential(&self, id: ProfileId) -> Result<()> {
+        let _writing = self.inner.writing.lock().await;
+        let (site, profile) = self.inner.profile(id)?;
+        let Some(credential) = profile.credential else {
+            return Ok(());
+        };
+        forget_missing(self.inner.credentials.remove(site.id, credential).await)?;
+        self.inner
+            .change_profile(id, |profile| profile.credential = None)
+            .await
+    }
+
+    /// Connects again from the beginning, and returns the first result. After
+    /// a network problem, WPKeep keeps trying in the background.
+    pub async fn test_profile(&self, id: ProfileId) -> Result<()> {
+        self.inner.check_usable(id)?;
+        let task = self.inner.start(id).ok_or_else(stopped)?;
+        task.result_after(0).await
+    }
+
+    /// An open session for a profile. It connects if needed. With `max_age`,
+    /// it first checks a connection that was last checked longer ago.
+    pub async fn session(&self, id: ProfileId, max_age: Option<Duration>) -> Result<Arc<Session>> {
+        self.inner.check_usable(id)?;
+        let (open, checked, profile) = self
+            .inner
+            .with_slot(id, |slot| {
+                (
+                    slot.link.session.clone(),
+                    slot.link.checked,
+                    slot.profile.clone(),
+                )
+            })
+            .ok_or_else(no_profile)?;
+
+        if let Some(session) = open {
+            let too_old = max_age
+                .is_some_and(|limit| checked.is_none_or(|checked| checked.elapsed() > limit));
+            if too_old {
+                self.inner.recheck(id, &session).await?;
+            }
+            return Ok(session);
+        }
+        if let (ProfileState::ActionNeeded, Some(code)) = (profile.state, profile.last_error) {
+            return Err(WpKeepError::harmless(
+                code,
+                "This connection needs your attention before it can be used.",
+            ));
+        }
+        self.inner.next_attempt(id).await?;
+        self.inner
+            .with_slot(id, |slot| slot.link.session.clone())
+            .flatten()
+            .ok_or_else(stopped)
+    }
+
+    /// Tells the manager that an operation failed, in case the connection is
+    /// to blame. Other failures are ignored.
+    pub async fn report_failure(&self, id: ProfileId, session: &Arc<Session>, error: &WpKeepError) {
+        self.inner.connection_failed(id, session, error).await;
+    }
+}
+
+impl Entry {
+    fn snapshot(&self) -> SiteSnapshot {
+        SiteSnapshot {
+            site: self.site.clone(),
+            status: site_status(
+                self.site.paused,
+                self.slots
+                    .iter()
+                    .map(|slot| (&slot.profile, slot.link.trying)),
+            ),
+            profiles: self.slots.iter().map(|slot| slot.profile.clone()).collect(),
+        }
+    }
+}
+
+impl Inner {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SiteId, Entry>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn with_entry<T>(&self, site: SiteId, work: impl FnOnce(&mut Entry) -> T) -> Option<T> {
+        self.lock().get_mut(&site).map(work)
+    }
+
+    fn with_slot<T>(&self, profile: ProfileId, work: impl FnOnce(&mut Slot) -> T) -> Option<T> {
+        self.lock()
+            .values_mut()
+            .flat_map(|entry| &mut entry.slots)
+            .find(|slot| slot.profile.id == profile)
+            .map(work)
+    }
+
+    fn profile(&self, id: ProfileId) -> Result<(Site, ConnectionProfile)> {
+        self.lock()
+            .values()
+            .find_map(|entry| {
+                let slot = entry.slots.iter().find(|slot| slot.profile.id == id)?;
+                Some((entry.site.clone(), slot.profile.clone()))
+            })
+            .ok_or_else(no_profile)
+    }
+
+    fn adapter(&self, kind: &AdapterKind) -> Result<Arc<dyn Adapter>> {
+        self.adapters.get(kind).cloned().ok_or_else(|| {
+            WpKeepError::harmless(
+                ErrorCode::NoAdapter,
+                "This version of WPKeep can't use this kind of connection.",
+            )
+        })
+    }
+
+    fn check_usable(&self, profile: ProfileId) -> Result<()> {
+        let (site, profile) = self.profile(profile)?;
+        if site.paused {
+            return Err(WpKeepError::harmless(
+                ErrorCode::PolicyBlocked,
+                "This site is paused.",
+            ));
+        }
+        if !profile.enabled {
+            return Err(WpKeepError::harmless(
+                ErrorCode::PolicyBlocked,
+                "This connection is turned off.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_link(&self, site: SiteId, linked: Option<SiteId>) -> Result<()> {
+        match linked {
+            Some(linked) if linked == site => Err(invalid("A site can't be linked to itself.")),
+            Some(linked) if !self.lock().contains_key(&linked) => Err(no_site()),
+            _ => Ok(()),
+        }
+    }
+
+    fn start_where(self: &Arc<Self>, wanted: impl Fn(SiteId, &ConnectionProfile) -> bool) {
+        let profiles: Vec<_> = self
+            .lock()
+            .values()
+            .filter(|entry| !entry.site.paused)
+            .flat_map(|entry| entry.slots.iter().map(|slot| (entry.site.id, slot)))
+            .filter(|(site, slot)| slot.profile.enabled && wanted(*site, &slot.profile))
+            .map(|(_, slot)| slot.profile.id)
+            .collect();
+        for profile in profiles {
+            self.start(profile);
+        }
+    }
+
+    fn stop_site(&self, site: SiteId) {
+        self.with_entry(site, |entry| {
+            for slot in &mut entry.slots {
+                slot.link.stop();
+            }
+        });
+        self.announce_site(site);
+    }
+
+    /// The caller must hold `writing`.
+    async fn save_site(&self, site: Site) -> Result<()> {
+        self.store.save_site(&site).await?;
+        let id = site.id;
+        self.with_entry(id, |entry| entry.site = site);
+        self.announce_site(id);
+        Ok(())
+    }
+
+    /// Stores a change to a profile and drops its session, which used the old
+    /// details. The caller must hold `writing`.
+    async fn change_profile(
+        &self,
+        id: ProfileId,
+        change: impl FnOnce(&mut ConnectionProfile),
+    ) -> Result<()> {
+        let (_, mut profile) = self.profile(id)?;
+        change(&mut profile);
+        profile.state = ProfileState::Unverified;
+        profile.last_error = None;
+        self.store.save_profile(&profile).await?;
+        self.with_slot(id, |slot| {
+            slot.link.stop();
+            slot.profile = profile;
+        });
+        self.announce(id);
+        Ok(())
+    }
+
+    fn announce(&self, profile: ProfileId) {
+        if let Ok((site, _)) = self.profile(profile) {
+            self.announce_site(site.id);
+        }
+    }
+
+    fn announce_site(&self, site: SiteId) {
+        // Fails only when nobody listens.
+        let _ = self.changes.send(site);
+    }
+}
+
+/// A locked vault stops WPKeep before it contacts the site, so trying again
+/// is harmless.
+fn waits_for_vault(profile: &ConnectionProfile) -> bool {
+    matches!(
+        profile.last_error,
+        Some(ErrorCode::VaultLocked | ErrorCode::VaultUnavailable)
+    )
+}
+
+fn secret_copy(secret: &SecretBytes) -> SecretBytes {
+    SecretBytes::new(secret.expose().to_vec())
+}
+
+/// Something already gone counts as removed.
+fn forget_missing(result: Result<()>) -> Result<()> {
+    match result {
+        Err(error) if error.code == ErrorCode::CredentialNotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn site_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        Err(invalid("Enter a name for this site."))
+    } else if name.chars().count() > LONGEST_NAME || name.chars().any(char::is_control) {
+        Err(invalid("Use a shorter name without special characters."))
+    } else {
+        Ok(name.to_owned())
+    }
+}
+
+fn site_address(address: &str) -> Result<String> {
+    let url = Url::parse(address.trim())
+        .map_err(|_| invalid("Enter a full address, such as https://example.com."))?;
+    if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() {
+        return Err(invalid("The address must start with https:// or http://."));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid(
+            "Remove the user name and password from the address.",
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(invalid("Remove everything after ? or # from the address."));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+fn invalid(message: &str) -> WpKeepError {
+    WpKeepError::harmless(ErrorCode::InvalidInput, message)
+}
+
+fn no_site() -> WpKeepError {
+    invalid("This site no longer exists.")
+}
+
+fn no_profile() -> WpKeepError {
+    invalid("This connection no longer exists.")
+}
