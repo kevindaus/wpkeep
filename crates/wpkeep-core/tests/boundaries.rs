@@ -1,7 +1,17 @@
 //! Keeps the core crate free of protocol, storage and interface dependencies.
 
 /// Every crate the core may use. Adding one is an architectural decision.
-const ALLOWED: &[&str] = &[];
+const ALLOWED: &[&str] = &[
+    "async-trait",
+    "serde",
+    "serde_json",
+    "thiserror",
+    "time",
+    "tokio",
+    "tokio-util",
+    "uuid",
+    "zeroize",
+];
 
 #[test]
 fn core_depends_only_on_allowed_crates() {

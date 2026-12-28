@@ -1,0 +1,67 @@
+use async_trait::async_trait;
+
+use super::{AdapterKind, CredentialRef, ProfileId, Result, SecretBytes, SiteId};
+
+/// Who is asking for a credential, and for which site. A credential that
+/// belongs to another site is refused with `CREDENTIAL_SCOPE_MISMATCH`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Purpose {
+    pub site_id: SiteId,
+    pub profile_id: ProfileId,
+    pub adapter: AdapterKind,
+}
+
+/// Turns a credential reference into something an adapter can use.
+#[async_trait]
+pub trait Authentication: Send + Sync {
+    /// Preferred. The adapter can sign with the key but never sees it.
+    async fn signer(&self, credential: CredentialRef, purpose: &Purpose)
+    -> Result<Box<dyn Signer>>;
+
+    /// For passwords, and for keys that a library must read itself. The
+    /// secret is wiped when the returned value is dropped.
+    async fn lease(&self, credential: CredentialRef, purpose: &Purpose) -> Result<SecretBytes>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignatureAlgorithm {
+    Ed25519,
+}
+
+#[async_trait]
+pub trait Signer: Send + Sync {
+    fn algorithm(&self) -> SignatureAlgorithm;
+    async fn sign(&self, message: &[u8]) -> Result<Vec<u8>>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialKind {
+    Password,
+    SshPrivateKey,
+    KeyPassphrase,
+    AgentSigningKey,
+}
+
+/// Saves, replaces and removes credentials. Adapters never receive this.
+#[async_trait]
+pub trait CredentialStore: Send + Sync {
+    async fn add(
+        &self,
+        site: SiteId,
+        kind: CredentialKind,
+        secret: SecretBytes,
+    ) -> Result<CredentialRef>;
+
+    /// Swaps the secret behind an existing reference.
+    async fn replace(
+        &self,
+        site: SiteId,
+        credential: CredentialRef,
+        secret: SecretBytes,
+    ) -> Result<()>;
+
+    async fn remove(&self, site: SiteId, credential: CredentialRef) -> Result<()>;
+
+    /// Removes every credential of a site and the key that encrypted them.
+    async fn remove_site(&self, site: SiteId) -> Result<()>;
+}
