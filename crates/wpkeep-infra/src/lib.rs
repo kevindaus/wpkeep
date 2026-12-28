@@ -6,7 +6,9 @@ mod encryption;
 pub mod logging;
 mod os_vault;
 mod passphrase_vault;
+mod runs;
 mod sites;
+mod values;
 
 pub use credentials::EncryptedCredentials;
 pub use database::Database;

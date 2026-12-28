@@ -1,11 +1,12 @@
 use async_trait::async_trait;
 use rusqlite::{Row, params};
-use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use wpkeep_core::contracts::{ConnectionProfile, ProfileId, Result, Site, SiteId, SiteStore};
 
-use crate::{Database, database::StorageError};
+use crate::{
+    Database,
+    database::StorageError,
+    values::{from_json, from_time, from_word, json, optional, time, word},
+};
 
 #[async_trait]
 impl SiteStore for Database {
@@ -91,11 +92,7 @@ impl SiteStore for Database {
                     json(&profile.settings)?,
                     word(&profile.state)?,
                     profile.last_error.as_ref().map(word).transpose()?,
-                    profile
-                        .last_checked_at
-                        .map(|at| at.format(&Rfc3339))
-                        .transpose()
-                        .map_err(|_| StorageError::Format)?,
+                    profile.last_checked_at.map(time).transpose()?,
                 ],
             )?;
             Ok(())
@@ -152,35 +149,6 @@ fn profile(row: &Row<'_>) -> Result<ConnectionProfile, StorageError> {
         settings: from_json(row.get(5)?)?,
         state: from_word(row.get(6)?)?,
         last_error: optional(row.get(7)?, from_word)?,
-        last_checked_at: optional(row.get(8)?, |at| {
-            OffsetDateTime::parse(&at, &Rfc3339).map_err(|_| StorageError::Format)
-        })?,
+        last_checked_at: optional(row.get(8)?, from_time)?,
     })
-}
-
-fn optional<T>(
-    text: Option<String>,
-    read: impl FnOnce(String) -> Result<T, StorageError>,
-) -> Result<Option<T>, StorageError> {
-    text.map(read).transpose()
-}
-
-fn json<T: Serialize>(value: &T) -> Result<String, StorageError> {
-    serde_json::to_string(value).map_err(|_| StorageError::Format)
-}
-
-fn from_json<T: DeserializeOwned>(text: String) -> Result<T, StorageError> {
-    serde_json::from_str(&text).map_err(|_| StorageError::Format)
-}
-
-/// Stores a plain name or ID without JSON's quotation marks.
-fn word<T: Serialize>(value: &T) -> Result<String, StorageError> {
-    match serde_json::to_value(value) {
-        Ok(Value::String(text)) => Ok(text),
-        _ => Err(StorageError::Format),
-    }
-}
-
-fn from_word<T: DeserializeOwned>(text: String) -> Result<T, StorageError> {
-    serde_json::from_value(Value::String(text)).map_err(|_| StorageError::Format)
 }

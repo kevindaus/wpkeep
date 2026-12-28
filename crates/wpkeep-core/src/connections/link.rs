@@ -3,7 +3,7 @@
 use std::{
     hash::{BuildHasher, RandomState},
     pin::pin,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -16,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Inner, identity};
 use crate::contracts::{
-    AdapterSession, Effect, ErrorCategory, ErrorCode, InstallationIdentity, ProfileId,
-    ProfileState, Result, RunContext, RunId, UserAction, WpKeepError,
+    AdapterSession, CapabilitySet, Effect, ErrorCategory, ErrorCode, InstallationIdentity,
+    ProfileId, ProfileState, Result, RunContext, RunId, UserAction, WpKeepError,
 };
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(15);
@@ -34,6 +34,28 @@ const CHECK_OFFLINE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// session never cuts off a running operation.
 pub struct Session {
     inner: Arc<dyn AdapterSession>,
+    /// Kept here so that it is forgotten together with the connection, for
+    /// example when a credential changes.
+    capabilities: Mutex<CapabilitySet>,
+}
+
+impl Session {
+    fn new(session: Box<dyn AdapterSession>) -> Self {
+        Self {
+            inner: Arc::from(session),
+            capabilities: Mutex::default(),
+        }
+    }
+
+    /// Runs `work` on what is known about this connection's abilities.
+    pub fn with_capabilities<T>(&self, work: impl FnOnce(&mut CapabilitySet) -> T) -> T {
+        work(
+            &mut self
+                .capabilities
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
 }
 
 impl std::ops::Deref for Session {
@@ -226,9 +248,7 @@ impl Inner {
             )
             .await
             .map_err(as_connect_error)?;
-        let session = Session {
-            inner: Arc::from(opened),
-        };
+        let session = Session::new(opened);
         let found = self.identify(&session, cancel).await?;
 
         let _writing = self.writing.lock().await;
