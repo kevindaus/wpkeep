@@ -1,5 +1,12 @@
 :root {
   color-scheme: light dark;
+  --line: light-dark(#d5d7da, #3f4348);
+  --soft: light-dark(#f5f6f7, #24272a);
+  --quiet: light-dark(#595e64, #a9aeb4);
+  --accent: light-dark(#1f5fbf, #8ab4f8);
+  --good: light-dark(#1d6f42, #7bd0a0);
+  --warn: light-dark(#8a5300, #f0be6d);
+  --bad: light-dark(#b3261e, #f2a29c);
   font-family: system-ui, sans-serif;
   line-height: 1.5;
 }
@@ -9,5 +16,134 @@ body {
 }
 
 main {
+  max-width: 56rem;
+  margin: 0 auto;
   padding: 2rem;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 1.5rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+}
+
+ul {
+  display: grid;
+  gap: 1rem;
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row,
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+}
+
+.row {
+  justify-content: space-between;
+}
+
+form.row {
+  justify-content: start;
+  align-items: end;
+  margin-top: 0.75rem;
+}
+
+.site,
+.notice {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.site ul {
+  gap: 0;
+  margin: 0;
+}
+
+.site ul li {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.site .row p,
+footer {
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  margin: 1rem 0;
+  background: var(--soft);
+}
+
+label {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 28rem;
+}
+
+input,
+select,
+button {
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  font: inherit;
+}
+
+button {
+  justify-self: start;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: light-dark(#fff, #10131a);
+}
+
+button.plain {
+  border-color: var(--line);
+  background: transparent;
+  color: inherit;
+}
+
+button.danger {
+  border-color: var(--bad);
+  background: var(--bad);
+}
+
+button:disabled {
+  opacity: 0.5;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+[role="alert"],
+.site .status.offline,
+.site .status.action_needed {
+  color: var(--bad);
+}
+
+.site .status.ready {
+  color: var(--good);
+}
+
+.site .status.degraded,
+.site .status.testing {
+  color: var(--warn);
 }

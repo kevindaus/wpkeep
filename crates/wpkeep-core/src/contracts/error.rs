@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// What went wrong. Every adapter uses the same codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
     ConnectTimeout,
@@ -124,6 +125,7 @@ pub enum Effect {
 
 /// Something the user can do about an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum UserAction {
     UpdateCredentials,

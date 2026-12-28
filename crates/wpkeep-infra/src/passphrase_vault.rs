@@ -15,6 +15,7 @@ use crate::{
 
 const MEMORY_KIB: u32 = 64 * 1024;
 const PASSES: u32 = 3;
+const SHORTEST: usize = 12;
 const CHECK_CONTEXT: &str = "wpkeep-passphrase-check-v1";
 const CHECK_TEXT: &[u8] = b"wpkeep";
 
@@ -73,6 +74,12 @@ impl PassphraseVault {
     }
 
     async fn set_up(&self, passphrase: SecretBytes) -> Result<SecretBytes> {
+        if passphrase.expose().len() < SHORTEST {
+            return Err(WpKeepError::harmless(
+                ErrorCode::InvalidInput,
+                format!("Use at least {SHORTEST} characters."),
+            ));
+        }
         let salt = random_key().expose().to_vec();
         let key = derive(passphrase, salt.clone(), MEMORY_KIB, PASSES).await?;
         let check = encrypt(&key, CHECK_CONTEXT, CHECK_TEXT).map_err(|_| broken())?;

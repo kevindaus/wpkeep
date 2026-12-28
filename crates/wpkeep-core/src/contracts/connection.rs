@@ -12,6 +12,7 @@ use super::{
 
 /// Where a site stands, taking all of its adapters together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionStatus {
     Registered,

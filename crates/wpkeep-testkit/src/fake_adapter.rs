@@ -84,6 +84,12 @@ impl FakeAdapter {
     }
 
     #[must_use]
+    pub fn with_password(self, password: &str) -> Self {
+        password.clone_into(&mut self.state().password);
+        self
+    }
+
+    #[must_use]
     pub fn password(&self) -> String {
         self.state().password.clone()
     }

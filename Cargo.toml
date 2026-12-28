@@ -35,8 +35,10 @@ tokio-util = "0.7"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry"] }
+ts-rs = "12.0"
 url = "2.5"
 uuid = { version = "1.30", features = ["serde", "v4"] }
 wpkeep-core = { path = "crates/wpkeep-core" }
+wpkeep-infra = { path = "crates/wpkeep-infra" }
 wpkeep-testkit = { path = "crates/wpkeep-testkit" }
 zeroize = "1.9"

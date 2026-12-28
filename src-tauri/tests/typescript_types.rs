@@ -6,7 +6,13 @@
 use std::{fs, path::Path};
 
 use ts_rs::{Config, TS};
-use wpkeep::commands::AppInfo;
+use wpkeep::views::{AppInfo, ErrorView, ProfileView, RunView, SiteForm, SiteView, VaultView};
+use wpkeep_core::{
+    contracts::{
+        ConnectionStatus, CredentialKind, Environment, ErrorCode, ProfileState, UserAction,
+    },
+    operations::{Plugin, PluginsListOutput, SystemInfoOutput},
+};
 
 fn check<T: TS + 'static>() {
     let config = Config::default();
@@ -34,4 +40,19 @@ fn check<T: TS + 'static>() {
 #[test]
 fn generated_types_are_current() {
     check::<AppInfo>();
+    check::<ErrorView>();
+    check::<ProfileView>();
+    check::<RunView>();
+    check::<SiteForm>();
+    check::<SiteView>();
+    check::<VaultView>();
+    check::<ConnectionStatus>();
+    check::<CredentialKind>();
+    check::<Environment>();
+    check::<ErrorCode>();
+    check::<ProfileState>();
+    check::<UserAction>();
+    check::<Plugin>();
+    check::<PluginsListOutput>();
+    check::<SystemInfoOutput>();
 }
