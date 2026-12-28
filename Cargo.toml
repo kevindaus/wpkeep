@@ -20,13 +20,22 @@ print_stdout = "warn"
 print_stderr = "warn"
 
 [workspace.dependencies]
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 async-trait = "0.1"
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+keyring-core = "1.1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite_migration = "2.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 tokio = { version = "1.55", features = ["macros", "rt", "sync", "time"] }
 tokio-util = "0.7"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry"] }
 uuid = { version = "1.30", features = ["serde", "v4"] }
 wpkeep-core = { path = "crates/wpkeep-core" }
+wpkeep-testkit = { path = "crates/wpkeep-testkit" }
 zeroize = "1.9"
