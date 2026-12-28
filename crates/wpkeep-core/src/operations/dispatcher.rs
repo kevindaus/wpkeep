@@ -1,0 +1,514 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use serde_json::Value;
+use time::OffsetDateTime;
+use tokio::{sync::RwLock, time::Instant};
+
+use super::{
+    capabilities::{probe, readiness},
+    confirmations::Confirmations,
+    registry::Registry,
+};
+use crate::{
+    connections::{ConnectionManager, Session, SiteSnapshot},
+    contracts::{
+        AdapterKind, CapabilityId, CapabilityReport, CapabilityService, CapabilitySet,
+        CapabilityState, ConfirmationToken, Connection, ConnectionProfile, ConnectionStatus,
+        Effect, ErrorCategory, ErrorCode, ExecuteOptions, OperationDefinition, OperationId,
+        OperationRun, Outcome, Result, Risk, RunContext, RunId, RunMeta, RunState, RunStore, Site,
+        SiteId, UserAction, WpKeepError, interrupted_effect,
+    },
+};
+
+/// Before a change, a connection must have been checked this recently.
+const FRESH_FOR_CHANGES: Duration = Duration::from_secs(60);
+const PAUSE_BEFORE_RETRY: Duration = Duration::from_secs(1);
+
+/// Runs every operation. Nothing else in WPKeep calls an adapter's handler.
+pub struct Dispatcher {
+    pub(super) connections: Arc<ConnectionManager>,
+    pub(super) registry: Registry,
+    runs: Arc<dyn RunStore>,
+    confirmations: Confirmations,
+    /// Reads on a site run together. A change runs alone.
+    turns: Mutex<HashMap<SiteId, Arc<RwLock<()>>>>,
+}
+
+/// How far a run got.
+#[derive(Default)]
+struct Trail {
+    adapter: Option<AdapterKind>,
+    attempts: u32,
+}
+
+/// What to do after an attempt failed.
+enum Next {
+    SameAdapter,
+    OtherAdapter,
+    GiveUp,
+}
+
+impl Dispatcher {
+    #[must_use]
+    pub fn new(
+        connections: Arc<ConnectionManager>,
+        registry: Registry,
+        runs: Arc<dyn RunStore>,
+    ) -> Self {
+        Self {
+            connections,
+            registry,
+            runs,
+            confirmations: Confirmations::default(),
+            turns: Mutex::default(),
+        }
+    }
+
+    /// The only thing a feature needs in order to work with a site.
+    pub fn connection(self: &Arc<Self>, site: SiteId) -> Result<SiteConnection> {
+        self.connections.site(site)?;
+        Ok(SiteConnection {
+            dispatcher: self.clone(),
+            site,
+        })
+    }
+
+    /// Records that the user agreed to exactly this. The token works once,
+    /// within five minutes.
+    pub fn confirm(
+        &self,
+        site: SiteId,
+        operation: &OperationId,
+        input: Value,
+    ) -> Result<ConfirmationToken> {
+        self.definition(operation, &input)?;
+        self.connections.site(site)?;
+        Ok(self.confirmations.issue(site, operation.clone(), input))
+    }
+
+    pub async fn execute(
+        &self,
+        site: SiteId,
+        operation: &OperationId,
+        input: Value,
+        options: ExecuteOptions,
+    ) -> Outcome<Value> {
+        let started = Instant::now();
+        let run_id = RunId::random();
+        let mut trail = Trail::default();
+        let result = self
+            .run(site, operation, input, options, run_id, &mut trail)
+            .await;
+        Outcome {
+            meta: RunMeta {
+                run_id,
+                adapter: trail.adapter,
+                attempts: trail.attempts,
+                duration: started.elapsed(),
+            },
+            result,
+        }
+    }
+
+    async fn run(
+        &self,
+        site: SiteId,
+        operation: &OperationId,
+        input: Value,
+        options: ExecuteOptions,
+        run_id: RunId,
+        trail: &mut Trail,
+    ) -> Result<Value> {
+        let definition = self.definition(operation, &input)?;
+        let snapshot = self.connections.site(site)?;
+        allow(&snapshot.site, definition.risk)?;
+        if snapshot.site.policy.needs_confirmation(definition.risk) {
+            let confirmed = options
+                .confirmation
+                .as_ref()
+                .is_some_and(|token| self.confirmations.redeem(token, site, operation, &input));
+            if !confirmed {
+                return Err(WpKeepError::harmless(
+                    ErrorCode::ConfirmationRequired,
+                    "Confirm this action first.",
+                ));
+            }
+        }
+
+        let limit = options
+            .timeout
+            .map_or(definition.timeout, |wanted| wanted.min(definition.timeout));
+        let context = RunContext {
+            run_id,
+            deadline: Instant::now() + limit,
+            cancel: options.cancel,
+            on_progress: options.on_progress,
+        };
+
+        let turn = self.turn(site);
+        let (_reading, _changing);
+        if definition.risk.changes_site() {
+            _changing = context
+                .limit(Effect::None, async { Ok(turn.write().await) })
+                .await?;
+        } else {
+            _reading = context
+                .limit(Effect::None, async { Ok(turn.read().await) })
+                .await?;
+        }
+        // The user may have paused the site or changed its rules meanwhile.
+        let snapshot = self.connections.site(site)?;
+        allow(&snapshot.site, definition.risk)?;
+
+        let mut run = OperationRun {
+            id: run_id,
+            site_id: site,
+            site_name: snapshot.site.name.clone(),
+            operation: operation.clone(),
+            adapter: None,
+            state: RunState::Running,
+            error: None,
+            started_at: OffsetDateTime::now_utc(),
+            ended_at: None,
+        };
+        // Without a record, nothing runs.
+        self.runs.save_run(&run).await?;
+        let result = self
+            .try_adapters(&snapshot, definition, &input, &context, trail)
+            .await;
+
+        run.adapter = trail.adapter.clone();
+        run.ended_at = Some(OffsetDateTime::now_utc());
+        run.error = result.as_ref().err().map(|error| error.code);
+        run.state = match run.error {
+            None => RunState::Succeeded,
+            Some(ErrorCode::OutcomeUnknown) => RunState::OutcomeUnknown,
+            Some(ErrorCode::Cancelled) => RunState::Cancelled,
+            Some(_) => RunState::Failed,
+        };
+        tracing::info!(
+            run = %run_id, %site, %operation, adapter = ?run.adapter, code = ?run.error,
+            attempts = trail.attempts, "operation finished"
+        );
+        // The work is done either way. A record that stays "running" is shown
+        // as unknown at the next start, which is safe.
+        let _ = self.runs.save_run(&run).await;
+        result
+    }
+
+    /// Uses the site's connections in the preferred order.
+    async fn try_adapters(
+        &self,
+        snapshot: &SiteSnapshot,
+        definition: &OperationDefinition,
+        input: &Value,
+        context: &RunContext,
+        trail: &mut Trail,
+    ) -> Result<Value> {
+        // The preferred connection's problem explains a failure best.
+        let mut first_error = None;
+        for profile in self.candidates(snapshot, &definition.id) {
+            match self
+                .try_adapter(profile, definition, input, context, trail)
+                .await
+            {
+                Ok(value) => return Ok(value),
+                Err((error, Next::OtherAdapter)) => {
+                    first_error.get_or_insert(error);
+                }
+                Err((error, _)) => return Err(error),
+            }
+        }
+        Err(first_error.unwrap_or_else(|| {
+            WpKeepError::harmless(
+                ErrorCode::NoAdapter,
+                "None of this site's connections can do this.",
+            )
+        }))
+    }
+
+    async fn try_adapter(
+        &self,
+        profile: &ConnectionProfile,
+        definition: &OperationDefinition,
+        input: &Value,
+        context: &RunContext,
+        trail: &mut Trail,
+    ) -> Result<Value, (WpKeepError, Next)> {
+        let already = trail.attempts;
+        loop {
+            let before = trail.attempts;
+            let error = match self
+                .attempt(profile, definition, input, context, trail)
+                .await
+            {
+                Ok(value) => return Ok(value),
+                Err(error) => settle_effect(error, definition.risk),
+            };
+            // When even connecting failed, the connection manager keeps trying
+            // in the background, and another connection is the better choice.
+            let reached = trail.attempts > before;
+            let may_repeat = reached && trail.attempts - already < definition.retry.max_attempts;
+            let next = what_next(&error, definition, may_repeat, context);
+            if !matches!(next, Next::SameAdapter) {
+                return Err((error, next));
+            }
+            let pause = async {
+                tokio::time::sleep(PAUSE_BEFORE_RETRY).await;
+                Ok(())
+            };
+            if let Err(stopped) = context.limit(Effect::None, pause).await {
+                return Err((stopped, Next::GiveUp));
+            }
+        }
+    }
+
+    async fn attempt(
+        &self,
+        profile: &ConnectionProfile,
+        definition: &OperationDefinition,
+        input: &Value,
+        context: &RunContext,
+        trail: &mut Trail,
+    ) -> Result<Value> {
+        let max_age = definition.risk.changes_site().then_some(FRESH_FOR_CHANGES);
+        let session = context
+            .limit(Effect::None, self.connections.session(profile.id, max_age))
+            .await?;
+
+        let result = async {
+            self.check_ready(&session, definition, context).await?;
+            trail.adapter = Some(profile.kind.clone());
+            trail.attempts += 1;
+            let value = context
+                .limit(
+                    interrupted_effect(definition.risk),
+                    session.run(&definition.id, input.clone(), context),
+                )
+                .await?;
+            definition.check_output(&value).map_err(|_| {
+                WpKeepError::new(
+                    ErrorCode::InvalidResponse,
+                    interrupted_effect(definition.risk),
+                    "The site sent an answer WPKeep doesn't understand.",
+                )
+            })?;
+            Ok(value)
+        }
+        .await;
+
+        if let Err(error) = &result {
+            learn(&session, profile, definition, error);
+            self.connections
+                .report_failure(profile.id, &session, error)
+                .await;
+        }
+        result
+    }
+
+    async fn check_ready(
+        &self,
+        session: &Session,
+        definition: &OperationDefinition,
+        context: &RunContext,
+    ) -> Result<()> {
+        let (mut state, mut reason) = readiness(session, definition);
+        // "Unavailable" passes with time, so it is worth asking again.
+        if matches!(
+            state,
+            CapabilityState::Unverified | CapabilityState::Unavailable
+        ) {
+            let needed: Vec<_> = definition
+                .requires
+                .iter()
+                .filter_map(|needed| OperationId::try_from(needed.as_str().to_owned()).ok())
+                .collect();
+            probe(session, &needed, context).await?;
+            (state, reason) = readiness(session, definition);
+        }
+        let (code, fallback) = match state {
+            CapabilityState::Supported => return Ok(()),
+            CapabilityState::Denied => (
+                ErrorCode::PermissionDenied,
+                "This account isn't allowed to do this.",
+            ),
+            CapabilityState::Unsupported => {
+                (ErrorCode::Unsupported, "This connection can't do this.")
+            }
+            CapabilityState::Unavailable | CapabilityState::Unverified => (
+                ErrorCode::Unsupported,
+                "This connection can't do this right now.",
+            ),
+        };
+        Err(WpKeepError::harmless(
+            code,
+            reason.unwrap_or_else(|| fallback.to_owned()),
+        ))
+    }
+
+    fn candidates<'a>(
+        &self,
+        snapshot: &'a SiteSnapshot,
+        operation: &OperationId,
+    ) -> Vec<&'a ConnectionProfile> {
+        let order = &snapshot.site.adapter_order;
+        let mut candidates: Vec<_> = snapshot
+            .profiles
+            .iter()
+            .filter(|profile| profile.enabled && self.connections.handles(&profile.kind, operation))
+            .collect();
+        candidates.sort_by_key(|profile| {
+            order
+                .iter()
+                .position(|kind| *kind == profile.kind)
+                .unwrap_or(order.len())
+        });
+        candidates
+    }
+
+    fn definition(&self, operation: &OperationId, input: &Value) -> Result<&OperationDefinition> {
+        let definition = self.registry.get(operation).ok_or_else(|| {
+            WpKeepError::harmless(
+                ErrorCode::Unsupported,
+                "This version of WPKeep doesn't know this action.",
+            )
+        })?;
+        definition.check_input(input).map_err(|problem| {
+            WpKeepError::harmless(
+                ErrorCode::InvalidInput,
+                format!("This request isn't valid: {problem}."),
+            )
+        })?;
+        Ok(definition)
+    }
+
+    fn turn(&self, site: SiteId) -> Arc<RwLock<()>> {
+        self.turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(site)
+            .or_default()
+            .clone()
+    }
+}
+
+fn allow(site: &Site, risk: Risk) -> Result<()> {
+    if site.paused {
+        return Err(WpKeepError::harmless(
+            ErrorCode::PolicyBlocked,
+            "This site is paused.",
+        ));
+    }
+    if !site.policy.allows(risk) {
+        return Err(WpKeepError::harmless(
+            ErrorCode::PolicyBlocked,
+            "This is blocked by your site settings.",
+        )
+        .with_action(UserAction::ChangePolicy));
+    }
+    Ok(())
+}
+
+/// Puts the effect in terms of the operation. A read changes nothing however
+/// it ends, and a change that may have happened has an unknown outcome.
+fn settle_effect(mut error: WpKeepError, risk: Risk) -> WpKeepError {
+    if !risk.changes_site() {
+        error.effect = Effect::None;
+    } else if error.effect == Effect::Unknown {
+        error.code = ErrorCode::OutcomeUnknown;
+        "WPKeep lost contact before the site answered. The change may or may not have happened."
+            .clone_into(&mut error.message);
+    }
+    error
+}
+
+fn what_next(
+    error: &WpKeepError,
+    definition: &OperationDefinition,
+    may_repeat: bool,
+    context: &RunContext,
+) -> Next {
+    let out_of_time = Instant::now() >= context.deadline || context.cancel.is_cancelled();
+    if out_of_time || error.effect != Effect::None {
+        Next::GiveUp
+    } else if may_repeat && error.may_try_again(definition.retry.safe_to_repeat) {
+        Next::SameAdapter
+    } else if matches!(
+        error.code.category(),
+        ErrorCategory::Input | ErrorCategory::Local | ErrorCategory::Outcome
+    ) {
+        // Another connection would fail for the same reason.
+        Next::GiveUp
+    } else {
+        Next::OtherAdapter
+    }
+}
+
+/// A refusal in real use counts for more than an earlier probe.
+fn learn(
+    session: &Session,
+    profile: &ConnectionProfile,
+    definition: &OperationDefinition,
+    error: &WpKeepError,
+) {
+    let state = match error.code {
+        ErrorCode::PermissionDenied | ErrorCode::NotGranted => CapabilityState::Denied,
+        ErrorCode::Unsupported => CapabilityState::Unsupported,
+        _ => return,
+    };
+    let Ok(capability) = CapabilityId::try_from(String::from(definition.id.clone())) else {
+        return;
+    };
+    session.with_capabilities(|known| {
+        if known.state_for(&capability, &profile.kind) == CapabilityState::Supported {
+            known.record(CapabilityReport {
+                capability,
+                adapter: profile.kind.clone(),
+                state,
+                reason: Some(error.message.clone()),
+                checked_at: OffsetDateTime::now_utc(),
+            });
+        }
+    });
+}
+
+/// One site, as features see it.
+pub struct SiteConnection {
+    dispatcher: Arc<Dispatcher>,
+    site: SiteId,
+}
+
+#[async_trait]
+impl Connection for SiteConnection {
+    fn site_id(&self) -> SiteId {
+        self.site
+    }
+
+    fn status(&self) -> ConnectionStatus {
+        // A removed site is as good as paused: nothing connects to it.
+        self.dispatcher
+            .connections
+            .site(self.site)
+            .map_or(ConnectionStatus::Paused, |snapshot| snapshot.status)
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.dispatcher.get(self.site)
+    }
+
+    async fn execute_raw(
+        &self,
+        operation: &OperationId,
+        input: Value,
+        options: ExecuteOptions,
+    ) -> Outcome<Value> {
+        self.dispatcher
+            .execute(self.site, operation, input, options)
+            .await
+    }
+}

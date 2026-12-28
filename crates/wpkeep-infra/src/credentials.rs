@@ -2,7 +2,7 @@ use std::{str::FromStr, sync::Arc};
 
 use async_trait::async_trait;
 use rusqlite::{OptionalExtension, params};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use wpkeep_core::contracts::{
     Authentication, CredentialKind, CredentialRef, CredentialStore, CredentialVault, ErrorCode,
@@ -13,6 +13,7 @@ use crate::{
     Database,
     database::StorageError,
     encryption::{Encrypted, KEY_LENGTH, decrypt, encrypt, random_key},
+    values::time,
 };
 
 /// Keeps credentials encrypted in the database. Each site has its own key,
@@ -122,7 +123,7 @@ impl CredentialStore for EncryptedCredentials {
                         kind,
                         encrypted.nonce,
                         encrypted.value,
-                        now()?,
+                        time(OffsetDateTime::now_utc())?,
                     ],
                 )?;
                 Ok(())
@@ -153,7 +154,7 @@ impl CredentialStore for EncryptedCredentials {
                         kind,
                         encrypted.nonce,
                         encrypted.value,
-                        now()?
+                        time(OffsetDateTime::now_utc())?
                     ],
                 )?;
                 Ok(())
@@ -230,12 +231,6 @@ fn kind_name(kind: CredentialKind) -> Result<String> {
         Ok(serde_json::Value::String(name)) => Ok(name),
         _ => Err(unreadable()),
     }
-}
-
-fn now() -> Result<String, StorageError> {
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .map_err(|_| StorageError::Format)
 }
 
 fn not_found() -> WpKeepError {

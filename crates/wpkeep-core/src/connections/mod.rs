@@ -23,8 +23,8 @@ use status::site_status;
 
 use crate::contracts::{
     Adapter, AdapterKind, Authentication, ConnectionProfile, ConnectionStatus, CredentialKind,
-    CredentialStore, Environment, ErrorCode, ProfileId, ProfileState, Result, SecretBytes, Site,
-    SiteId, SitePolicy, SiteStore, WpKeepError,
+    CredentialStore, Environment, ErrorCode, OperationId, ProfileId, ProfileState, Result,
+    SecretBytes, Site, SiteId, SitePolicy, SiteStore, WpKeepError,
 };
 
 const LONGEST_NAME: usize = 100;
@@ -427,6 +427,29 @@ impl ConnectionManager {
             .with_slot(id, |slot| slot.link.session.clone())
             .flatten()
             .ok_or_else(stopped)
+    }
+
+    /// Every connection of a site that is open now.
+    #[must_use]
+    pub fn open_sessions(&self, site: SiteId) -> Vec<Arc<Session>> {
+        self.inner
+            .with_entry(site, |entry| {
+                entry
+                    .slots
+                    .iter()
+                    .filter_map(|slot| slot.link.session.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether an adapter of this kind has a handler for the operation.
+    #[must_use]
+    pub fn handles(&self, kind: &AdapterKind, operation: &OperationId) -> bool {
+        self.inner
+            .adapters
+            .get(kind)
+            .is_some_and(|adapter| adapter.handles().contains(operation))
     }
 
     /// Tells the manager that an operation failed, in case the connection is

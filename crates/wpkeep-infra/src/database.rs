@@ -7,9 +7,10 @@ use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 use wpkeep_core::contracts::{ErrorCode, Result, WpKeepError};
 
-const MIGRATIONS: &[M<'_>] = &[M::up(include_str!(
-    "migrations/001_sites_and_credentials.sql"
-))];
+const MIGRATIONS: &[M<'_>] = &[
+    M::up(include_str!("migrations/001_sites_and_credentials.sql")),
+    M::up(include_str!("migrations/002_operation_runs.sql")),
+];
 
 /// WPKeep's own data file. Clones share one connection.
 #[derive(Clone)]

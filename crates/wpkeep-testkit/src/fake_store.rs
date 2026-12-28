@@ -2,13 +2,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use wpkeep_core::contracts::{
-    ConnectionProfile, ErrorCode, ProfileId, Result, Site, SiteId, SiteStore, WpKeepError,
+    ConnectionProfile, ErrorCode, OperationRun, ProfileId, Result, RunState, RunStore, Site,
+    SiteId, SiteStore, WpKeepError,
 };
 
 #[derive(Default)]
 struct State {
     sites: Vec<Site>,
     profiles: Vec<ConnectionProfile>,
+    runs: Vec<OperationRun>,
     broken: bool,
 }
 
@@ -76,5 +78,37 @@ impl SiteStore for FakeStore {
 
     async fn delete_profile(&self, profile: ProfileId) -> Result<()> {
         self.change(|state| state.profiles.retain(|other| other.id != profile))
+    }
+}
+
+#[async_trait]
+impl RunStore for FakeStore {
+    async fn save_run(&self, run: &OperationRun) -> Result<()> {
+        self.change(|state| {
+            state.runs.retain(|other| other.id != run.id);
+            state.runs.push(run.clone());
+        })
+    }
+
+    async fn mark_interrupted_runs(&self) -> Result<()> {
+        self.change(|state| {
+            for run in &mut state.runs {
+                if run.state == RunState::Running {
+                    run.state = RunState::OutcomeUnknown;
+                }
+            }
+        })
+    }
+
+    async fn recent_runs(&self, limit: u32) -> Result<Vec<OperationRun>> {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        Ok(self
+            .state()
+            .runs
+            .iter()
+            .rev()
+            .take(limit)
+            .cloned()
+            .collect())
     }
 }

@@ -16,6 +16,14 @@ pub enum Risk {
     Destructive,
 }
 
+impl Risk {
+    /// Whether the operation can alter the site.
+    #[must_use]
+    pub const fn changes_site(self) -> bool {
+        matches!(self, Self::Change | Self::Destructive)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetryPolicy {
     /// Includes the first attempt.

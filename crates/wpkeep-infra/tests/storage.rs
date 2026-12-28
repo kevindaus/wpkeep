@@ -5,8 +5,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use rusqlite::Connection;
 use wpkeep_core::contracts::{
     AdapterKind, Authentication, ConnectionProfile, CredentialKind, CredentialRef, CredentialStore,
-    CredentialVault, Environment, ErrorCode, IdentityStrength, InstallationIdentity, ProfileId,
-    ProfileState, Purpose, SecretBytes, Site, SiteId, SitePolicy, SiteStore, VaultStatus,
+    CredentialVault, Environment, ErrorCode, IdentityStrength, InstallationIdentity, OperationId,
+    OperationRun, ProfileId, ProfileState, Purpose, RunId, RunState, RunStore, SecretBytes, Site,
+    SiteId, SitePolicy, SiteStore, VaultStatus,
 };
 use wpkeep_infra::{Database, EncryptedCredentials, PassphraseVault};
 use wpkeep_testkit::{FakeVault, SECRET_MARKER};
@@ -357,4 +358,45 @@ async fn a_passphrase_protects_keys_where_there_is_no_vault() {
         reopened.get(site).await.unwrap_err().code,
         ErrorCode::VaultLocked
     );
+}
+
+#[tokio::test]
+async fn a_run_cut_off_by_a_restart_is_unknown_and_outlives_its_site() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("wpkeep.db");
+    let site = site("A");
+    let started = time::OffsetDateTime::now_utc();
+    let run = |state, seconds| OperationRun {
+        id: RunId::random(),
+        site_id: site.id,
+        site_name: site.name.clone(),
+        operation: OperationId::from_static("plugins.list"),
+        adapter: Some(AdapterKind::SSH),
+        state,
+        error: None,
+        started_at: started + time::Duration::seconds(seconds),
+        ended_at: None,
+    };
+    let mut finished = run(RunState::Running, 0);
+    let mut cut_off = run(RunState::Running, 1);
+    {
+        let database = Database::open(&path).unwrap();
+        database.save_site(&site).await.unwrap();
+        database.save_run(&finished).await.unwrap();
+        database.save_run(&cut_off).await.unwrap();
+        finished.state = RunState::Failed;
+        finished.error = Some(ErrorCode::ConnectionLost);
+        finished.ended_at = Some(started);
+        database.save_run(&finished).await.unwrap();
+        database.delete_site(site.id).await.unwrap();
+    }
+
+    let database = Database::open(&path).unwrap();
+    database.mark_interrupted_runs().await.unwrap();
+    cut_off.state = RunState::OutcomeUnknown;
+    assert_eq!(
+        database.recent_runs(10).await.unwrap(),
+        [cut_off.clone(), finished]
+    );
+    assert_eq!(database.recent_runs(1).await.unwrap(), [cut_off]);
 }
