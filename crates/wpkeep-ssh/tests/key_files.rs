@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used)]
 
-#[allow(dead_code)]
 mod support;
 
 use russh::keys::PrivateKey;

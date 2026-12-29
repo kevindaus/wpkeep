@@ -1,4 +1,5 @@
 //! An SSH server inside the test, so that every system can run these tests.
+#![allow(clippy::unwrap_used, dead_code)]
 
 use std::{
     borrow::Cow,
@@ -53,15 +54,52 @@ pub enum Rule {
     TwoMethods,
 }
 
+/// What the test server does with one command.
+#[derive(Clone, Default)]
+pub struct Reply {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub ending: Ending,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Ending {
+    #[default]
+    Success,
+    Exit(u32),
+    /// Ended by a signal.
+    Killed,
+    /// Never ends on its own.
+    Hangs,
+    /// The channel closes and nobody says how it went.
+    Silence,
+    /// The server refuses to run anything.
+    NotAllowed,
+}
+
+pub type Shell = Arc<dyn Fn(&str) -> Reply + Send + Sync>;
+
 #[derive(Clone)]
 struct Session {
     rule: Rule,
     seen: Arc<Mutex<Vec<String>>>,
+    shell: Shell,
+    commands: Arc<Mutex<Commands>>,
+}
+
+/// What reached the test server's shell.
+#[derive(Clone, Default)]
+pub struct Commands {
+    pub lines: Vec<String>,
+    pub stopped: usize,
+    pub running: usize,
+    pub most_at_once: usize,
 }
 
 pub struct TestServer {
     pub address: SocketAddr,
     seen: Arc<Mutex<Vec<String>>>,
+    commands: Arc<Mutex<Commands>>,
     task: JoinHandle<()>,
 }
 
@@ -76,6 +114,18 @@ impl TestServer {
         Self::start_at("127.0.0.1:0", rule, host_keys, None).await
     }
 
+    /// Lets commands run, and `shell` decides what they print.
+    pub async fn with_shell(shell: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Self {
+        Self::launch(
+            "127.0.0.1:0",
+            Rule::Usual,
+            &["ed25519"],
+            None,
+            Arc::new(shell),
+        )
+        .await
+    }
+
     /// Like [`Self::start`], at an address used before, or with other host
     /// key algorithms than usual.
     pub async fn start_at(
@@ -83,6 +133,17 @@ impl TestServer {
         rule: Rule,
         host_keys: &[&str],
         algorithms: Option<Vec<Algorithm>>,
+    ) -> Self {
+        let nothing = Arc::new(|_: &str| Reply::default());
+        Self::launch(address, rule, host_keys, algorithms, nothing).await
+    }
+
+    async fn launch(
+        address: &str,
+        rule: Rule,
+        host_keys: &[&str],
+        algorithms: Option<Vec<Algorithm>>,
+        shell: Shell,
     ) -> Self {
         let mut config = server::Config::default();
         config.keys = host_keys.iter().map(|name| key(name)).collect();
@@ -103,9 +164,12 @@ impl TestServer {
         let listener = TcpListener::bind(address).await.unwrap();
         let address = listener.local_addr().unwrap();
         let seen = Arc::<Mutex<Vec<String>>>::default();
+        let commands = Arc::<Mutex<Commands>>::default();
         let session = Session {
             rule,
             seen: seen.clone(),
+            shell,
+            commands: commands.clone(),
         };
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -120,6 +184,7 @@ impl TestServer {
         Self {
             address,
             seen,
+            commands,
             task,
         }
     }
@@ -127,6 +192,10 @@ impl TestServer {
     /// Every login that arrived, in order.
     pub fn logins(&self) -> Vec<String> {
         self.seen.lock().unwrap().clone()
+    }
+
+    pub fn commands(&self) -> Commands {
+        self.commands.lock().unwrap().clone()
     }
 }
 
@@ -193,6 +262,68 @@ impl server::Handler for Session {
         let answers: Vec<_> = response.collect();
         self.note(format!("{} answers for {user}", answers.len()));
         Ok(self.answer(answers == [password().as_bytes()]))
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _: russh::Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: russh::ChannelId,
+        line: &[u8],
+        session: &mut server::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        let line = String::from_utf8(line.to_vec()).unwrap();
+        let reply = (self.shell)(&line);
+        if reply.ending == Ending::NotAllowed {
+            return session.channel_failure(channel);
+        }
+        {
+            let mut commands = self.commands.lock().unwrap();
+            commands.lines.push(line);
+            commands.running += 1;
+            commands.most_at_once = commands.most_at_once.max(commands.running);
+        }
+        session.channel_success(channel)?;
+        let handle = session.handle();
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            // Long enough for commands sent together to overlap.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = handle.data(channel, reply.stdout).await;
+            let _ = handle.extended_data(channel, 1, reply.stderr).await;
+            let _ = match reply.ending {
+                Ending::Success => handle.exit_status_request(channel, 0).await,
+                Ending::Exit(code) => handle.exit_status_request(channel, code).await,
+                Ending::Killed => {
+                    let none = String::new;
+                    handle
+                        .exit_signal_request(channel, russh::Sig::KILL, false, none(), none())
+                        .await
+                }
+                Ending::Hangs => return,
+                Ending::Silence | Ending::NotAllowed => Ok(()),
+            };
+            commands.lock().unwrap().running -= 1;
+            let _ = handle.close(channel).await;
+        });
+        Ok(())
+    }
+
+    async fn channel_eof(
+        &mut self,
+        _: russh::ChannelId,
+        _: &mut server::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        self.commands.lock().unwrap().stopped += 1;
+        Ok(())
     }
 }
 
