@@ -4,12 +4,17 @@ use wpkeep_core::contracts::{ErrorCode, Result, ServerAddress, WpKeepError};
 
 const USUAL_PORT: u16 = 22;
 const LONGEST_USER: usize = 128;
+const LONGEST_PATH: usize = 1024;
+const USUAL_WP_CLI: &str = "wp";
 
 /// The settings of an SSH profile, after checking.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshSettings {
     pub server: ServerAddress,
     pub user: String,
+    pub site_folder: String,
+    /// A program name or its full location.
+    pub wp_cli: String,
 }
 
 impl SshSettings {
@@ -32,8 +37,28 @@ impl SshSettings {
         Ok(Self {
             server: ServerAddress::new(text("host"), port)?,
             user: user.to_owned(),
+            site_folder: location(
+                text("path"),
+                "Enter the site's folder on the server, starting with /.",
+            )?,
+            wp_cli: match text("wp_cli") {
+                "" => USUAL_WP_CLI.to_owned(),
+                path => location(path, "Enter the full location of WP-CLI, starting with /.")?,
+            },
         })
     }
+}
+
+fn location(path: &str, message: &str) -> Result<String> {
+    let trimmed = path.trim_end_matches('/');
+    if !path.starts_with('/')
+        || trimmed.is_empty()
+        || path.len() > LONGEST_PATH
+        || path.chars().any(char::is_control)
+    {
+        return Err(invalid(message));
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn invalid(message: &str) -> WpKeepError {
@@ -48,6 +73,7 @@ mod tests {
         SshSettings::read(
             &pairs
                 .iter()
+                .chain(&[("path", "/srv/www")])
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect(),
         )
@@ -59,6 +85,41 @@ mod tests {
         assert_eq!(settings.server.port(), 22);
         let settings = read(&[("host", "a"), ("user", "site"), ("port", "2222")]).unwrap();
         assert_eq!(settings.server.port(), 2222);
+    }
+
+    #[test]
+    fn locations_must_be_complete() {
+        let read = |path: &str, wp_cli: &str| {
+            SshSettings::read(
+                &[
+                    ("host", "a"),
+                    ("user", "a"),
+                    ("path", path),
+                    ("wp_cli", wp_cli),
+                ]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .into(),
+            )
+        };
+        let settings = read("/srv/my site/", "").unwrap();
+        assert_eq!(settings.site_folder, "/srv/my site");
+        assert_eq!(settings.wp_cli, "wp");
+        assert_eq!(read("/srv", "/opt/wp").unwrap().wp_cli, "/opt/wp");
+        for (path, wp_cli) in [
+            ("", ""),
+            ("/", ""),
+            ("www", ""),
+            ("~/www", ""),
+            ("-x", ""),
+            ("/a\nb", ""),
+            ("/a", "wp"),
+            ("/a", "--require=x"),
+        ] {
+            assert_eq!(
+                read(path, wp_cli).unwrap_err().code,
+                ErrorCode::InvalidInput
+            );
+        }
     }
 
     #[test]

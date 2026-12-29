@@ -26,7 +26,18 @@ pub struct SystemInfo;
 pub struct SystemInfoOutput {
     pub wordpress_version: String,
     pub php_version: String,
+    pub php_source: PhpSource,
     pub multisite: bool,
+}
+
+/// Which PHP the version belongs to. A server can use one for the website and
+/// another for commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PhpSource {
+    Website,
+    CommandLine,
 }
 
 impl Validate for SystemInfoOutput {
@@ -51,7 +62,8 @@ impl Operation for SystemInfo {
     }
 }
 
-/// The plugins that are installed on a site.
+/// The plugins that are installed on a site. Must-use plugins and drop-ins are
+/// left out, because they can't be switched on, off or updated.
 pub struct PluginsList;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

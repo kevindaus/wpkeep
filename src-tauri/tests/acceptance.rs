@@ -29,6 +29,7 @@ impl Computer {
             let info = json!({
                 "wordpress_version": "7.0",
                 "php_version": kind.as_str(),
+                "php_source": "website",
                 "multisite": false
             });
             FakeAdapter::new(kind, [(SystemInfo::ID, info)])

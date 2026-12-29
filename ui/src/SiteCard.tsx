@@ -73,6 +73,7 @@ export function SiteCard({ site, others, kinds }: Props) {
       {info && (
         <p>
           WordPress {info.wordpress_version}, PHP {info.php_version}
+          {info.php_source === "command_line" && " (command line)"}
           {info.multisite && ", multisite"}
         </p>
       )}

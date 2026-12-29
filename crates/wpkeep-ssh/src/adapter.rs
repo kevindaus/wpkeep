@@ -1,0 +1,171 @@
+use std::{collections::BTreeSet, sync::Arc};
+
+use async_trait::async_trait;
+use serde::Serialize;
+use serde_json::Value;
+use time::OffsetDateTime;
+use tokio::sync::OnceCell;
+use wpkeep_core::{
+    connections::HostKeys,
+    contracts::{
+        Adapter, AdapterKind, AdapterSession, Authentication, CapabilityId, CapabilityReport,
+        CapabilityState, ConnectionProfile, ErrorCode, InstallationIdentity, Operation,
+        OperationId, Result, RunContext, WpKeepError,
+    },
+    operations::{PluginsList, SystemInfo},
+};
+
+use crate::{SshConnection, SshSettings, wordpress::Site};
+
+const NOT_POSSIBLE: &str = "WPKeep can't do this over SSH.";
+
+/// Works on WordPress sites with WP-CLI over SSH.
+pub struct SshAdapter {
+    host_keys: Arc<HostKeys>,
+    handles: BTreeSet<OperationId>,
+}
+
+impl SshAdapter {
+    #[must_use]
+    pub fn new(host_keys: Arc<HostKeys>) -> Self {
+        Self {
+            host_keys,
+            handles: BTreeSet::from([SystemInfo::ID, PluginsList::ID]),
+        }
+    }
+}
+
+#[async_trait]
+impl Adapter for SshAdapter {
+    fn kind(&self) -> AdapterKind {
+        AdapterKind::SSH
+    }
+
+    fn handles(&self) -> &BTreeSet<OperationId> {
+        &self.handles
+    }
+
+    async fn open(
+        &self,
+        profile: &ConnectionProfile,
+        authentication: Arc<dyn Authentication>,
+        context: &RunContext,
+    ) -> Result<Box<dyn AdapterSession>> {
+        let settings = SshSettings::read(&profile.settings)?;
+        let connection =
+            SshConnection::open(profile, authentication.as_ref(), &self.host_keys, context).await?;
+        Ok(Box::new(SshSession {
+            connection,
+            settings,
+            handles: self.handles.clone(),
+            site: OnceCell::new(),
+        }))
+    }
+}
+
+struct SshSession {
+    connection: SshConnection,
+    settings: SshSettings,
+    handles: BTreeSet<OperationId>,
+    site: OnceCell<Site>,
+}
+
+impl SshSession {
+    /// Looks for the site once per connection. A failure is not remembered.
+    async fn site(&self, context: &RunContext) -> Result<&Site> {
+        self.site
+            .get_or_try_init(|| Site::find(&self.connection, &self.settings, context))
+            .await
+    }
+
+    /// Both operations need the same things, so one check covers them.
+    async fn check_reading(
+        &self,
+        context: &RunContext,
+    ) -> Result<(CapabilityState, Option<String>)> {
+        let check = async {
+            let site = self.site(context).await?;
+            site.is_multisite(&self.connection, context).await
+        };
+        let Err(error) = check.await else {
+            return Ok((CapabilityState::Supported, None));
+        };
+        let state = match error.code {
+            ErrorCode::Unsupported => CapabilityState::Unsupported,
+            ErrorCode::PermissionDenied => CapabilityState::Denied,
+            ErrorCode::WordpressError | ErrorCode::WpCliFailed => CapabilityState::Unavailable,
+            _ => return Err(error),
+        };
+        Ok((state, Some(error.message)))
+    }
+}
+
+#[async_trait]
+impl AdapterSession for SshSession {
+    async fn identify(&self, context: &RunContext) -> Result<InstallationIdentity> {
+        let site = self.site(context).await?;
+        site.identify(&self.connection, context).await
+    }
+
+    async fn probe(
+        &self,
+        operations: &[OperationId],
+        context: &RunContext,
+    ) -> Result<Vec<CapabilityReport>> {
+        let (state, reason) = self.check_reading(context).await?;
+        operations
+            .iter()
+            .map(|operation| {
+                let (state, reason) = if self.handles.contains(operation) {
+                    (state, reason.clone())
+                } else {
+                    (CapabilityState::Unsupported, Some(NOT_POSSIBLE.to_owned()))
+                };
+                Ok(CapabilityReport {
+                    capability: CapabilityId::try_from(operation.as_str().to_owned()).map_err(
+                        |_| {
+                            WpKeepError::harmless(
+                                ErrorCode::InvalidInput,
+                                "This name can't be a capability.",
+                            )
+                        },
+                    )?,
+                    adapter: AdapterKind::SSH,
+                    state,
+                    reason,
+                    checked_at: OffsetDateTime::now_utc(),
+                })
+            })
+            .collect()
+    }
+
+    async fn run(
+        &self,
+        operation: &OperationId,
+        _input: Value,
+        context: &RunContext,
+    ) -> Result<Value> {
+        if !self.handles.contains(operation) {
+            return Err(WpKeepError::harmless(ErrorCode::Unsupported, NOT_POSSIBLE));
+        }
+        let site = self.site(context).await?;
+        if *operation == SystemInfo::ID {
+            answer(site.system_info(&self.connection, context).await?)
+        } else {
+            answer(site.plugins(&self.connection, context).await?)
+        }
+    }
+
+    async fn close(&self) {
+        self.connection.close().await;
+    }
+}
+
+fn answer(output: impl Serialize) -> Result<Value> {
+    serde_json::to_value(output).map_err(|_| {
+        WpKeepError::harmless(
+            ErrorCode::InvalidResponse,
+            "The site sent an answer WPKeep doesn't understand.",
+        )
+    })
+}

@@ -197,7 +197,7 @@ async fn root_never_runs_a_sites_code() {
     assert_eq!(server.commands().lines.len(), 1, "only the check ran");
 
     let owner = connection
-        .owner_to_use("/srv/site/", &context(LIMIT))
+        .owner_to_use("/srv/site", &context(LIMIT))
         .await
         .unwrap();
     assert_eq!(owner, Owner::new("site"));
