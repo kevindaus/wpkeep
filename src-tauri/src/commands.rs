@@ -4,16 +4,22 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use wpkeep_core::contracts::{
     AdapterKind, CredentialKind, ErrorCode, OperationId, ProfileId, SecretBytes, SiteId,
     WpKeepError,
 };
 
+use tauri_plugin_dialog::DialogExt;
+use uuid::Uuid;
+
 use crate::{
-    backend::{self, Backend},
+    backend::Backend,
     updates::{self, Updates},
-    views::{AppInfo, ErrorView, RunView, SiteForm, SiteView, UpdateView, VaultView},
+    views::{
+        AppInfo, ErrorView, HostKeyView, OtherSiteView, RunView, SiteForm, SiteView, UpdateView,
+        VaultView,
+    },
 };
 
 pub struct Started {
@@ -35,14 +41,17 @@ impl Started {
 }
 
 #[tauri::command]
-pub fn app_info(app: AppHandle) -> AppInfo {
+pub fn app_info(app: AppHandle, started: State<'_, Started>) -> AppInfo {
     AppInfo {
         name: "WPKeep".to_owned(),
         version: app.package_info().version.to_string(),
-        connection_kinds: backend::adapters()
-            .iter()
-            .map(|adapter| adapter.kind().to_string())
-            .collect(),
+        connection_kinds: started.backend.as_ref().map_or_else(
+            |_| Vec::new(),
+            |backend| {
+                let kinds = backend.connections.kinds();
+                kinds.map(ToString::to_string).collect()
+            },
+        ),
         updates: updates::are_set_up(&app),
     }
 }
@@ -152,6 +161,84 @@ pub async fn credential_set(
         .backend()?
         .connections
         .set_credential(profile, kind, secret)
+        .await?)
+}
+
+/// Lets the user choose a key file and saves the key. The interface never
+/// sees the file or its name. Answers `false` if the user chose nothing.
+#[tauri::command]
+pub async fn credential_import_key(
+    app: State<'_, Started>,
+    window: tauri::WebviewWindow,
+    profile: ProfileId,
+    passphrase: Option<String>,
+) -> Answer<bool> {
+    let backend = app.backend()?;
+    let passphrase = passphrase
+        .filter(|passphrase| !passphrase.is_empty())
+        .map(|passphrase| SecretBytes::new(passphrase.into_bytes()));
+
+    let mut dialog = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Choose a private key");
+    // Many systems hide this folder, so people can't find it on their own.
+    if let Some(folder) = window.path().home_dir().ok().map(|home| home.join(".ssh"))
+        && folder.is_dir()
+    {
+        dialog = dialog.set_directory(folder);
+    }
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    dialog.pick_file(move |file| {
+        let _ = send.send(file);
+    });
+    let Some(file) = chosen
+        .await
+        .ok()
+        .flatten()
+        .and_then(|file| file.into_path().ok())
+    else {
+        return Ok(false);
+    };
+    backend.import_key(profile, &file, passphrase).await?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn host_key_offered(
+    app: State<'_, Started>,
+    profile: ProfileId,
+) -> Answer<Option<HostKeyView>> {
+    Ok(app.backend()?.offered_host_key(profile).await?)
+}
+
+#[tauri::command]
+pub async fn host_key_accept(
+    app: State<'_, Started>,
+    profile: ProfileId,
+    fingerprint: String,
+) -> Answer {
+    Ok(app
+        .backend()?
+        .accept_host_key(profile, &fingerprint)
+        .await?)
+}
+
+#[tauri::command]
+pub fn identity_offered(
+    app: State<'_, Started>,
+    profile: ProfileId,
+) -> Answer<Option<OtherSiteView>> {
+    Ok(app.backend()?.other_site(profile))
+}
+
+#[tauri::command]
+pub async fn identity_accept(app: State<'_, Started>, profile: ProfileId, finding: Uuid) -> Answer {
+    Ok(app
+        .backend()?
+        .connections
+        .accept_other_site(profile, finding)
         .await?)
 }
 

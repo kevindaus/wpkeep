@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-host-key-accept"
+description = "Enables the host_key_accept command without any pre-configured scope."
+commands.allow = ["host_key_accept"]
+
+[[permission]]
+identifier = "deny-host-key-accept"
+description = "Denies the host_key_accept command without any pre-configured scope."
+commands.deny = ["host_key_accept"]

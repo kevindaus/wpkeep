@@ -3,4 +3,8 @@ import type { ConnectionStatus } from "./ConnectionStatus";
 import type { Environment } from "./Environment";
 import type { ProfileView } from "./ProfileView";
 
-export type SiteView = { id: string, name: string, url: string, environment: Environment, linked_site: string | null, paused: boolean, status: ConnectionStatus, profiles: Array<ProfileView>, };
+export type SiteView = { id: string, name: string, url: string, environment: Environment, linked_site: string | null, paused: boolean, status: ConnectionStatus, 
+/**
+ * The address that WordPress itself gave, once it was reached.
+ */
+found_address: string | null, profiles: Array<ProfileView>, };

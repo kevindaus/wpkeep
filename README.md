@@ -2,7 +2,9 @@
 
 A desktop application for managing many WordPress installations across different hosting environments.
 
-WPKeep is in early development. It keeps a list of sites with encrypted credentials, but it cannot connect to a real site yet.
+WPKeep is in early development. It connects to WordPress sites over SSH and shows their versions and plugins. It can't change anything on a site yet.
+
+A server needs WP-CLI 2.10 or newer and an account that can run commands.
 
 ## Run it
 
@@ -27,6 +29,12 @@ npm run build
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+```
+
+With Docker, this checks SSH and WP-CLI against real servers in containers:
+
+```sh
+crates/wpkeep-ssh/tests/server/run.sh
 ```
 
 Run `npm run build` before the Rust commands, because the app embeds the built interface.

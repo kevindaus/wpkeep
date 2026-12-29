@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-identity-accept"
+description = "Enables the identity_accept command without any pre-configured scope."
+commands.allow = ["identity_accept"]
+
+[[permission]]
+identifier = "deny-identity-accept"
+description = "Denies the identity_accept command without any pre-configured scope."
+commands.deny = ["identity_accept"]

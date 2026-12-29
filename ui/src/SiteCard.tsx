@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { type ComponentProps, useEffect, useState } from "react";
 
 import {
   operationCancel,
+  pluginsList,
   profileAdd,
   sitePause,
   siteRemove,
@@ -9,11 +10,12 @@ import {
   systemInfo,
 } from "./core";
 import type { SiteView } from "./generated/SiteView";
-import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import { ProfileRow } from "./ProfileRow";
+import { SiteDetails } from "./SiteDetails";
 import { SiteEditor } from "./SiteEditor";
+import { SshForm } from "./SshForm";
 import { useAction } from "./useAction";
-import { environments, kindName, statuses } from "./words";
+import { environments, kindName, sameAddress, statuses } from "./words";
 
 interface Props {
   site: SiteView;
@@ -22,18 +24,28 @@ interface Props {
 }
 
 export function SiteCard({ site, others, kinds }: Props) {
-  const [open, setOpen] = useState<"edit" | "remove">();
-  const [info, setInfo] = useState<SystemInfoOutput>();
+  const [open, setOpen] = useState<"edit" | "remove" | "ssh">();
+  const [details, setDetails] = useState<ComponentProps<typeof SiteDetails>>();
   const [request, setRequest] = useState<string>();
   const { busy, error, run } = useAction();
   const unused = kinds.filter((kind) => !site.profiles.some((profile) => profile.kind === kind));
   const linked = others.find((other) => other.id === site.linked_site);
 
-  async function readVersions() {
+  // After a problem, another site could answer. Old details must not stay.
+  const connected = site.status === "ready" || site.status === "degraded";
+  useEffect(() => {
+    if (!connected) setDetails(undefined);
+  }, [connected]);
+
+  async function readDetails() {
     const id = crypto.randomUUID();
     setRequest(id);
-    setInfo(undefined);
-    await run(async () => setInfo(await systemInfo(site.id, id)));
+    setDetails(undefined);
+    await run(async () => {
+      const info = await systemInfo(site.id, id);
+      const { plugins } = await pluginsList(site.id, id);
+      setDetails({ info, plugins });
+    });
     setRequest(undefined);
   }
 
@@ -59,6 +71,9 @@ export function SiteCard({ site, others, kinds }: Props) {
             {site.url} · {environments[site.environment]}
             {linked && ` · Related to ${linked.name}`}
           </p>
+          {site.found_address && !sameAddress(site.found_address, site.url) && (
+            <p>WordPress says its address is {site.found_address}. Is this the right site?</p>
+          )}
         </div>
         <p className={`status ${site.status}`}>{statuses[site.status]}</p>
       </div>
@@ -70,15 +85,15 @@ export function SiteCard({ site, others, kinds }: Props) {
           ))}
         </ul>
       )}
-      {info && (
-        <p>
-          WordPress {info.wordpress_version}, PHP {info.php_version}
-          {info.php_source === "command_line" && " (command line)"}
-          {info.multisite && ", multisite"}
-        </p>
-      )}
+      {details && <SiteDetails {...details} />}
       {error && <p role="alert">{error}</p>}
 
+      {open === "ssh" && (
+        <SshForm
+          save={(settings) => profileAdd(site.id, "ssh", settings)}
+          onClose={() => setOpen(undefined)}
+        />
+      )}
       {open === "remove" ? (
         <div className="notice">
           <p>
@@ -104,10 +119,10 @@ export function SiteCard({ site, others, kinds }: Props) {
             <button onClick={() => operationCancel(request)}>Cancel</button>
           ) : (
             <button
-              disabled={busy || site.paused || site.profiles.length === 0}
-              onClick={readVersions}
+              disabled={busy || site.paused || !site.profiles.some((p) => p.has_credential)}
+              onClick={readDetails}
             >
-              Show versions
+              Show versions and plugins
             </button>
           )}
           {unused.map((kind) => (
@@ -115,7 +130,9 @@ export function SiteCard({ site, others, kinds }: Props) {
               key={kind}
               className="plain"
               disabled={busy}
-              onClick={() => run(() => profileAdd(site.id, kind, {}))}
+              onClick={() =>
+                kind === "ssh" ? setOpen("ssh") : run(() => profileAdd(site.id, kind, {}))
+              }
             >
               Add {kindName(kind)}
             </button>

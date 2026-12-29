@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use ts_rs::TS;
+use uuid::Uuid;
 use wpkeep_core::{
     connections::{SiteDetails, SiteSnapshot},
     contracts::{
@@ -54,6 +55,8 @@ pub struct SiteView {
     pub linked_site: Option<SiteId>,
     pub paused: bool,
     pub status: ConnectionStatus,
+    /// The address that WordPress itself gave, once it was reached.
+    pub found_address: Option<String>,
     pub profiles: Vec<ProfileView>,
 }
 
@@ -67,6 +70,8 @@ pub struct ProfileView {
     pub settings: BTreeMap<String, String>,
     pub state: ProfileState,
     pub last_error: Option<ErrorCode>,
+    /// The full reason, while WPKeep still knows it.
+    pub problem: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     #[ts(type = "string | null")]
     pub last_checked_at: Option<OffsetDateTime>,
@@ -78,6 +83,7 @@ impl From<SiteSnapshot> for SiteView {
             site,
             status,
             profiles,
+            mut problems,
         } = snapshot;
         Self {
             id: site.id,
@@ -87,6 +93,7 @@ impl From<SiteSnapshot> for SiteView {
             linked_site: site.linked_site,
             paused: site.paused,
             status,
+            found_address: site.identity.map(|identity| identity.home_url),
             profiles: profiles
                 .into_iter()
                 .map(|profile| ProfileView {
@@ -97,11 +104,31 @@ impl From<SiteSnapshot> for SiteView {
                     settings: profile.settings,
                     state: profile.state,
                     last_error: profile.last_error,
+                    problem: problems.remove(&profile.id),
                     last_checked_at: profile.last_checked_at,
                 })
                 .collect(),
         }
     }
+}
+
+/// A server key that the user must look at before WPKeep logs in.
+#[derive(Debug, PartialEq, Eq, Serialize, TS)]
+pub struct HostKeyView {
+    pub server: String,
+    pub algorithm: String,
+    pub fingerprint: String,
+    /// The one accepted before, if the server's key has changed.
+    pub known_fingerprint: Option<String>,
+}
+
+/// A different WordPress site than the one on record.
+#[derive(Debug, PartialEq, Eq, Serialize, TS)]
+pub struct OtherSiteView {
+    #[ts(type = "string")]
+    pub finding: Uuid,
+    pub known_address: String,
+    pub found_address: String,
 }
 
 /// What the user enters about a site.

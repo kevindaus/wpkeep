@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -19,6 +20,7 @@ const site: SiteView = {
   url: "https://bakery.example.com",
   environment: "production",
   linked_site: null,
+  found_address: null,
   paused: false,
   status: "ready",
   profiles: [
@@ -30,6 +32,7 @@ const site: SiteView = {
       settings: {},
       state: "ok",
       last_error: null,
+      problem: null,
       last_checked_at: null,
     },
   ],
@@ -112,7 +115,7 @@ test("adds a site, and keeps the form open when it is refused", async () => {
 test("sends a password once and then forgets it", async () => {
   const calls = core();
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Change password" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Change login" }));
   const field = screen.getByLabelText("Password for SSH") as HTMLInputElement;
   expect(field.type).toBe("password");
   fireEvent.change(field, { target: { value: "demo" } });
@@ -122,7 +125,7 @@ test("sends a password once and then forgets it", async () => {
     "credential_set",
     { profile: "profile-1", kind: "password", secret: "demo" },
   ]);
-  fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+  fireEvent.click(screen.getByRole("button", { name: "Change login" }));
   expect((screen.getByLabelText("Password for SSH") as HTMLInputElement).value).toBe("");
 });
 
@@ -145,7 +148,7 @@ test("removes a site only after a second click", async () => {
 test("cancels the operation that is running", async () => {
   const calls = core({ operation_run: () => new Promise(() => {}) });
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Show versions" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show versions and plugins" }));
   fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   const started = calls.find(([command]) => command === "operation_run")?.[1];
   const { request } = started as { request: string };
@@ -224,4 +227,165 @@ test("offers an update even when the app could not start", async () => {
   });
   render(<App />);
   expect(await screen.findByRole("button", { name: "Update and restart" })).toBeTruthy();
+});
+
+/** The site above, with changes to its connection. */
+const withProfile = (change: Partial<SiteView["profiles"][0]>, siteChange = {}) => () => [
+  { ...site, ...siteChange, profiles: [{ ...site.profiles[0], ...change }] },
+];
+
+test("adds an SSH connection and keeps the form when a setting is refused", async () => {
+  let refuse = true;
+  const calls = core({
+    site_list: () => [{ ...site, profiles: [] }],
+    profile_add: () => {
+      if (refuse) failWith("INVALID_INPUT", "Enter the site's folder.")();
+      return "profile-2";
+    },
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Add SSH" }));
+  const fill = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill("Server", "ssh.example.com");
+  fill("User name", "bakery");
+  fill("WordPress folder on the server", "www");
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByText("Enter the site's folder.")).toBeTruthy();
+
+  refuse = false;
+  fill("WordPress folder on the server", "/srv/www");
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() => expect(screen.queryByLabelText("Server")).toBeNull());
+  expect(calls.filter(([command]) => command === "profile_add").pop()?.[1]).toEqual({
+    site: "site-1",
+    kind: "ssh",
+    settings: { host: "ssh.example.com", port: "22", user: "bakery", path: "/srv/www", wp_cli: "" },
+  });
+});
+
+test("asks for a login at once, and the core picks the key file", async () => {
+  let chosen = false;
+  const calls = core({
+    site_list: withProfile({ has_credential: false, state: "unverified" }),
+    credential_import_key: () => chosen,
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByLabelText("Private key file"));
+  const passphrase = screen.getByLabelText(/Passphrase of the key/) as HTMLInputElement;
+  fireEvent.change(passphrase, { target: { value: "open" } });
+  const choose = screen.getByRole("button", { name: "Choose key file…" }) as HTMLButtonElement;
+  fireEvent.click(choose);
+  await waitFor(() => expect(choose.disabled).toBe(false));
+  // Closing the file window changes nothing.
+  expect(passphrase.value).toBe("open");
+
+  chosen = true;
+  fireEvent.click(choose);
+  await waitFor(() => expect(screen.queryByLabelText(/Passphrase of the key/)).toBeNull());
+  expect(calls).toContainEqual([
+    "credential_import_key",
+    { profile: "profile-1", passphrase: "open" },
+  ]);
+});
+
+const offered = {
+  server: "ssh.example.com port 22",
+  algorithm: "ssh-ed25519",
+  fingerprint: "SHA256:new",
+  known_fingerprint: null as string | null,
+};
+
+test("connects to a new server only after the user accepts its fingerprint", async () => {
+  const calls = core({
+    site_list: withProfile({ state: "action_needed", last_error: "HOST_KEY_UNKNOWN" }),
+    host_key_offered: () => offered,
+  });
+  render(<App />);
+  expect(await screen.findByText("SHA256:new")).toBeTruthy();
+  expect(calls.some(([command]) => command === "host_key_accept")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "It matches, connect" }));
+  await waitFor(() =>
+    expect(calls).toContainEqual([
+      "host_key_accept",
+      { profile: "profile-1", fingerprint: "SHA256:new" },
+    ]),
+  );
+});
+
+test("shows both fingerprints when a server has changed", async () => {
+  core({
+    site_list: withProfile({ state: "action_needed", last_error: "HOST_KEY_CHANGED" }),
+    host_key_offered: () => ({ ...offered, known_fingerprint: "SHA256:old" }),
+  });
+  render(<App />);
+  expect(await screen.findByText("SHA256:old")).toBeTruthy();
+  expect(screen.getByText("SHA256:new")).toBeTruthy();
+  expect(screen.getByText(/Someone may be posing as/)).toBeTruthy();
+});
+
+test("shows which site answers before accepting it", async () => {
+  const calls = core({
+    site_list: withProfile({ state: "action_needed", last_error: "IDENTITY_MISMATCH" }),
+    identity_offered: () => ({
+      finding: "finding-1",
+      known_address: "https://bakery.example.com",
+      found_address: "https://other.example.com",
+    }),
+  });
+  render(<App />);
+  expect(await screen.findByText("https://other.example.com")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "This is the right site" }));
+  await waitFor(() =>
+    expect(calls).toContainEqual([
+      "identity_accept",
+      { profile: "profile-1", finding: "finding-1" },
+    ]),
+  );
+});
+
+test("shows the exact problem, and a site with another address", async () => {
+  core({
+    site_list: withProfile(
+      { state: "action_needed", last_error: "UNSUPPORTED", problem: "WP-CLI is too old." },
+      { found_address: "https://shop.example.com" },
+    ),
+  });
+  render(<App />);
+  expect(await screen.findByText("WP-CLI is too old.")).toBeTruthy();
+  expect(screen.getByText(/its address is https:\/\/shop.example.com/)).toBeTruthy();
+});
+
+test("lists versions and plugins as plain text, until the connection breaks", async () => {
+  let sites = [site];
+  core({
+    site_list: () => sites,
+    operation_run: (args) => {
+      const { operation } = args as { operation: string };
+      const result =
+        operation === "system.info"
+          ? {
+              wordpress_version: "7.0",
+              php_version: "8.3.6",
+              php_source: "command_line",
+              multisite: false,
+            }
+          : {
+              plugins: [
+                { file: "a/a.php", name: "<b>A</b>", version: "", active: true, update: "2.0" },
+              ],
+            };
+      return { adapter: "ssh", attempts: 1, result };
+    },
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Show versions and plugins" }));
+  const row = await screen.findByRole("row", { name: /<b>A<\/b>/ });
+  expect(within(row).getByText("2.0 available")).toBeTruthy();
+  expect(within(row).getByText("Active")).toBeTruthy();
+  expect(screen.getByText(/PHP 8.3.6 \(command line/)).toBeTruthy();
+
+  sites = [{ ...site, status: "action_needed" }];
+  await emit("sites-changed");
+  await waitFor(() => expect(screen.queryByRole("row")).toBeNull());
 });

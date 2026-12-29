@@ -23,6 +23,7 @@ tauri-build = { version = "2.8", features = [] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.9"
 tauri-plugin-updater = "2.14"
 tempfile = { version = "3", optional = true }
 time.workspace = true
@@ -30,8 +31,10 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true
+uuid.workspace = true
 wpkeep-core = { workspace = true, features = ["typescript"] }
 wpkeep-infra.workspace = true
+wpkeep-ssh.workspace = true
 wpkeep-testkit = { workspace = true, optional = true }
 
 [dev-dependencies]

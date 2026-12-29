@@ -32,8 +32,9 @@ pub fn run() -> tauri::Result<()> {
     smoke_test::start_timer();
 
     tauri::Builder::default()
-        // Adds no permission: the window can only use the two commands below.
+        // Neither adds a permission: the window can only use the commands below.
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             #[cfg(feature = "smoke-test")]
             let folder = smoke_test::data_folder()?;
@@ -43,7 +44,7 @@ pub fn run() -> tauri::Result<()> {
             // A failure is shown in the window, because an app that closes
             // at once explains nothing.
             let started = tauri::async_runtime::block_on(async {
-                Backend::open(&folder, backend::adapters()).await
+                Backend::open(&folder, backend::adapters).await
             })
             .map(Arc::new);
             if let Ok(backend) = &started {
@@ -70,7 +71,12 @@ pub fn run() -> tauri::Result<()> {
             commands::profile_remove,
             commands::profile_test,
             commands::credential_set,
+            commands::credential_import_key,
             commands::credential_delete,
+            commands::host_key_offered,
+            commands::host_key_accept,
+            commands::identity_offered,
+            commands::identity_accept,
             commands::operation_run,
             commands::operation_cancel,
             commands::update_check,

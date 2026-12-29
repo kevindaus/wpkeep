@@ -17,6 +17,7 @@ use std::{
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use url::Url;
+use uuid::Uuid;
 
 pub use host_keys::HostKeys;
 pub use link::Session;
@@ -25,8 +26,8 @@ use status::site_status;
 
 use crate::contracts::{
     Adapter, AdapterKind, Authentication, ConnectionProfile, ConnectionStatus, CredentialKind,
-    CredentialStore, Environment, ErrorCode, OperationId, ProfileId, ProfileState, Result,
-    SecretBytes, Site, SiteId, SitePolicy, SiteStore, WpKeepError,
+    CredentialStore, Environment, ErrorCode, InstallationIdentity, OperationId, ProfileId,
+    ProfileState, Result, SecretBytes, Site, SiteId, SitePolicy, SiteStore, WpKeepError,
 };
 
 const LONGEST_NAME: usize = 100;
@@ -46,6 +47,17 @@ pub struct SiteSnapshot {
     pub site: Site,
     pub status: ConnectionStatus,
     pub profiles: Vec<ConnectionProfile>,
+    /// Why connections last failed, as far as WPKeep still knows.
+    pub problems: HashMap<ProfileId, String>,
+}
+
+/// A site that answers where another one is expected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherSite {
+    /// Names this exact finding, so that nothing else is accepted.
+    pub finding: Uuid,
+    pub known: InstallationIdentity,
+    pub found: InstallationIdentity,
 }
 
 /// The parts that a [`ConnectionManager`] works with.
@@ -81,6 +93,9 @@ struct Entry {
 struct Slot {
     profile: ConnectionProfile,
     link: Link,
+    problem: Option<String>,
+    /// Waits for the user, who decides whether this is the right site.
+    other: Option<OtherSite>,
 }
 
 impl Slot {
@@ -88,6 +103,8 @@ impl Slot {
         Self {
             profile,
             link: Link::default(),
+            problem: None,
+            other: None,
         }
     }
 }
@@ -265,7 +282,7 @@ impl ConnectionManager {
         settings: BTreeMap<String, String>,
     ) -> Result<ConnectionProfile> {
         let _writing = self.inner.writing.lock().await;
-        self.inner.adapter(&kind)?;
+        self.inner.adapter(&kind)?.check_settings(&settings)?;
         if self.site(site)?.profiles.iter().any(|p| p.kind == kind) {
             return Err(invalid("This site already has a connection of this kind."));
         }
@@ -297,6 +314,12 @@ impl ConnectionManager {
     ) -> Result<()> {
         {
             let _writing = self.inner.writing.lock().await;
+            let (_, profile) = self.inner.profile(id)?;
+            if settings != profile.settings {
+                self.inner
+                    .adapter(&profile.kind)?
+                    .check_settings(&settings)?;
+            }
             self.inner
                 .change_profile(id, |profile| {
                     profile.settings = settings;
@@ -387,6 +410,63 @@ impl ConnectionManager {
             .await
     }
 
+    /// The kinds of connection that can be added.
+    pub fn kinds(&self) -> impl Iterator<Item = &AdapterKind> {
+        self.inner.adapters.keys()
+    }
+
+    pub fn profile(&self, id: ProfileId) -> Result<ConnectionProfile> {
+        Ok(self.inner.profile(id)?.1)
+    }
+
+    /// Tries again where a server's key was the only problem. Without the
+    /// right key, WPKeep sends no login, so this is always harmless.
+    pub fn server_accepted(&self) {
+        self.inner.start_where(|_, profile| {
+            matches!(
+                profile.last_error,
+                Some(ErrorCode::HostKeyUnknown | ErrorCode::HostKeyChanged)
+            )
+        });
+    }
+
+    /// The unexpected site that a profile last reached, if any.
+    #[must_use]
+    pub fn other_site(&self, id: ProfileId) -> Option<OtherSite> {
+        self.inner.with_slot(id, |slot| slot.other.clone())?
+    }
+
+    /// Takes the site that answered as the right one from now on. The site's
+    /// other connections are checked against it again.
+    pub async fn accept_other_site(&self, id: ProfileId, finding: Uuid) -> Result<()> {
+        let site = {
+            let _writing = self.inner.writing.lock().await;
+            let other = self
+                .other_site(id)
+                .filter(|other| other.finding == finding)
+                .ok_or_else(|| {
+                    invalid("The site that answers is no longer the one shown. Test the connection again.")
+                })?;
+            let (mut site, _) = self.inner.profile(id)?;
+            site.identity = Some(other.found);
+            let id = site.id;
+            self.inner.save_site(site).await?;
+            self.inner.with_entry(id, |entry| {
+                for slot in &mut entry.slots {
+                    slot.other = None;
+                }
+            });
+            id
+        };
+        tracing::info!(%site, "the user accepted a different installation");
+        self.inner.start_where(|of, profile| {
+            of == site
+                && (profile.state != ProfileState::ActionNeeded
+                    || profile.last_error == Some(ErrorCode::IdentityMismatch))
+        });
+        Ok(())
+    }
+
     /// Connects again from the beginning, and returns the first result. After
     /// a network problem, WPKeep keeps trying in the background.
     pub async fn test_profile(&self, id: ProfileId) -> Result<()> {
@@ -472,6 +552,11 @@ impl Entry {
                     .map(|slot| (&slot.profile, slot.link.trying)),
             ),
             profiles: self.slots.iter().map(|slot| slot.profile.clone()).collect(),
+            problems: self
+                .slots
+                .iter()
+                .filter_map(|slot| Some((slot.profile.id, slot.problem.clone()?)))
+                .collect(),
         }
     }
 }
@@ -584,6 +669,8 @@ impl Inner {
         self.with_slot(id, |slot| {
             slot.link.stop();
             slot.profile = profile;
+            slot.problem = None;
+            slot.other = None;
         });
         self.announce(id);
         Ok(())

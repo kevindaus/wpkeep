@@ -7,7 +7,8 @@ use std::{fs, path::Path};
 
 use ts_rs::{Config, TS};
 use wpkeep::views::{
-    AppInfo, ErrorView, ProfileView, RunView, SiteForm, SiteView, UpdateView, VaultView,
+    AppInfo, ErrorView, HostKeyView, OtherSiteView, ProfileView, RunView, SiteForm, SiteView,
+    UpdateView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
@@ -43,6 +44,8 @@ fn check<T: TS + 'static>() {
 fn generated_types_are_current() {
     check::<AppInfo>();
     check::<ErrorView>();
+    check::<HostKeyView>();
+    check::<OtherSiteView>();
     check::<ProfileView>();
     check::<RunView>();
     check::<SiteForm>();
