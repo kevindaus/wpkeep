@@ -15,3 +15,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 11. [Update the app from GitHub releases](0011-updates-from-github-releases.md)
 12. [Use russh for SSH](0012-russh.md)
 13. [Confirm every new server, and copy keys into the vault](0013-ssh-trust-and-keys.md)
+14. [Run fixed commands, never as root on a site's code](0014-running-commands.md)

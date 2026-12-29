@@ -5,7 +5,10 @@ use russh::{
     client::{self, Handle},
     keys::Algorithm,
 };
-use tokio::net::{TcpStream, lookup_host};
+use tokio::{
+    net::{TcpStream, lookup_host},
+    sync::{OnceCell, Semaphore},
+};
 use wpkeep_core::{
     connections::HostKeys,
     contracts::{
@@ -19,15 +22,19 @@ use crate::{
     errors::Stop,
     host_key::{Gate, algorithms},
     login::Login,
+    run::Account,
 };
 
 /// Notices within two minutes that a quiet connection has died.
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 const MISSED_ANSWERS: usize = 3;
+const COMMANDS_AT_ONCE: usize = 4;
 
 /// A connection to a server that is recognized and has accepted the login.
 pub struct SshConnection {
-    handle: Handle<Gate>,
+    pub(crate) handle: Handle<Gate>,
+    pub(crate) turns: Semaphore,
+    pub(crate) account: OnceCell<Account>,
     _socket: Socket,
 }
 
@@ -65,6 +72,8 @@ impl SshConnection {
                 login.perform(&mut server.handle, &settings.user).await?;
                 Ok(Self {
                     handle: server.handle,
+                    turns: Semaphore::new(COMMANDS_AT_ONCE),
+                    account: OnceCell::new(),
                     _socket: server.socket,
                 })
             })

@@ -1,0 +1,253 @@
+//! Builds the text that a server's shell receives. Nothing else may.
+
+use wpkeep_core::contracts::{ErrorCode, Result, WpKeepError};
+
+/// A folder that no account has. WP-CLI looks for its settings and extensions
+/// in the home folder, and root's must not apply to a site.
+const NO_HOME: &str = "HOME=/nonexistent";
+
+/// Runs its arguments as a command, and stops them when the input ends, which
+/// happens when WPKeep closes the channel and when the connection breaks.
+/// The stop signal of SSH isn't enough: OpenSSH ignores it for root.
+///
+/// A server gives every command its own process group, so `kill 0` reaches
+/// the command and everything it started, and nothing else.
+const WATCH: &str = r#"exec 3<&0
+"$@" </dev/null 3<&- &
+command=$!
+(read -r _ <&3; kill 0) >/dev/null 2>&1 &
+watcher=$!
+exec 3<&-
+wait "$command"
+code=$?
+kill "$watcher" 2>/dev/null
+exit "$code""#;
+
+/// One program with its arguments.
+///
+/// The program and the options come from WPKeep's source code, which
+/// `&'static str` makes sure of. Anything else enters through
+/// [`Command::value`], and every word is quoted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    words: Vec<String>,
+    runs_site_code: bool,
+    owner: Option<Owner>,
+}
+
+impl Command {
+    /// A program of the server, such as `stat`.
+    pub fn tool(program: &'static str) -> Self {
+        Self {
+            words: vec![program.to_owned()],
+            runs_site_code: false,
+            owner: None,
+        }
+    }
+
+    /// A program that loads the site's own code. Root may never run it.
+    pub fn site_code(program: &str) -> Result<Self> {
+        let mut command = Self::tool("");
+        command.words = vec![plain(program)?.to_owned()];
+        command.runs_site_code = true;
+        Ok(command)
+    }
+
+    pub fn option(mut self, option: &'static str) -> Self {
+        self.words.push(option.to_owned());
+        self
+    }
+
+    /// Adds one argument that ends in a value from outside, such as
+    /// `--path=` with a folder.
+    pub fn value(mut self, option: &'static str, value: &str) -> Result<Self> {
+        self.words.push(format!("{option}{}", plain(value)?));
+        Ok(self)
+    }
+
+    /// Runs as the site's owner instead of the account that logged in.
+    pub fn owned_by(mut self, owner: Option<Owner>) -> Self {
+        self.owner = owner;
+        self
+    }
+
+    /// Whether root's rights would reach the site's code.
+    pub fn is_unsafe_for_root(&self) -> bool {
+        self.runs_site_code && self.owner.is_none()
+    }
+
+    /// The text for the shell. It starts in `/`, because WP-CLI runs PHP that
+    /// a `wp-cli.yml` in the current folder names.
+    pub fn line(&self) -> String {
+        let mut words = Vec::new();
+        if let Some(Owner(name)) = &self.owner {
+            words.extend(["runuser", "-u", name, "--", "env", NO_HOME]);
+        }
+        words.extend(self.words.iter().map(String::as_str));
+        let quoted: Vec<_> = words.into_iter().map(quote).collect();
+        format!(
+            "cd / && exec sh -c {} wpkeep {}",
+            quote(WATCH),
+            quoted.join(" ")
+        )
+    }
+}
+
+/// The account that a site's files belong to. Never root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owner(String);
+
+impl Owner {
+    pub fn new(name: &str) -> Option<Self> {
+        let usual = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        // `stat` prints UNKNOWN for an account without a name.
+        let refused = name.is_empty()
+            || name.starts_with('-')
+            || matches!(name, "root" | "UNKNOWN")
+            || !name.chars().all(usual);
+        (!refused).then(|| Self(name.to_owned()))
+    }
+}
+
+/// Between single quotes, a POSIX shell gives no character a meaning. Only
+/// the quote itself needs care.
+pub fn quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+fn plain(value: &str) -> Result<&str> {
+    if value.is_empty() || value.chars().any(char::is_control) {
+        Err(WpKeepError::harmless(
+            ErrorCode::InvalidInput,
+            "This value contains characters that can't be used.",
+        ))
+    } else {
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOSTILE: &[&str] = &[
+        "'; touch /tmp/x; '",
+        "$(id)",
+        "`id`",
+        "\"$HOME\"",
+        "a b\\",
+        "\\'",
+        "''",
+        "*",
+        "~root",
+        "a && b | c > d &",
+        "!!",
+        "-rf",
+        "#",
+        "é 日本",
+    ];
+
+    #[test]
+    fn a_command_is_quoted_word_by_word() {
+        let command = Command::site_code("/opt/my wp")
+            .unwrap()
+            .value("--path=", "/srv/it's")
+            .unwrap()
+            .option("--skip-plugins");
+        assert!(command.line().starts_with("cd / && exec sh -c '"));
+        assert!(
+            command
+                .line()
+                .ends_with(r" wpkeep '/opt/my wp' '--path=/srv/it'\''s' '--skip-plugins'")
+        );
+        assert!(command.is_unsafe_for_root());
+
+        let command = command.owned_by(Owner::new("site-1"));
+        assert!(!command.is_unsafe_for_root());
+        assert!(command.line().contains(
+            " wpkeep 'runuser' '-u' 'site-1' '--' 'env' 'HOME=/nonexistent' '/opt/my wp' "
+        ));
+    }
+
+    #[test]
+    fn a_value_cannot_end_the_line() {
+        for bad in ["", "a\nid", "a\0b", "a\rb", "\u{1b}[0m", "\u{85}"] {
+            assert!(Command::tool("x").value("", bad).is_err(), "{bad:?}");
+            assert!(Command::site_code(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_owner_is_a_plain_name_and_never_root() {
+        assert!(Owner::new("www-data").is_some());
+        for bad in ["", "root", "UNKNOWN", "-c", "a b", "a;id", "a\n"] {
+            assert_eq!(Owner::new(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Starts a line the way a server does: in its own process group, with
+    /// an input that stays open.
+    #[cfg(unix)]
+    fn start(shell: &str, line: &str) -> std::process::Child {
+        use std::{os::unix::process::CommandExt, process::Stdio};
+        std::process::Command::new(shell)
+            .args(["-c", line])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn finish(mut child: std::process::Child) -> (String, Option<i32>) {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut text).unwrap();
+        (text, child.wait().unwrap().code())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_exit_code_comes_through() {
+        let command = Command::tool("sh").option("-c").option("echo hi; exit 7");
+        assert_eq!(
+            finish(start("sh", &command.line())),
+            ("hi\n".to_owned(), Some(7))
+        );
+    }
+
+    /// Reading to the end only works once every process has let go of the
+    /// output, so this also covers what the command started itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_and_its_children_stop_when_the_input_ends() {
+        let command = Command::tool("sh")
+            .option("-c")
+            .option("sleep 60 & sleep 60; echo late");
+        let mut child = start("sh", &command.line());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(child.try_wait().unwrap(), None, "it must be running");
+        let begin = std::time::Instant::now();
+        drop(child.stdin.take());
+        assert_eq!(finish(child).0, "");
+        assert!(begin.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    /// Asks real shells what they make of it.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_values_reach_a_program_unchanged() {
+        for shell in ["sh", "bash"] {
+            for value in HOSTILE {
+                let command = Command::tool("printf")
+                    .option("%s")
+                    .value("path=", value)
+                    .unwrap();
+                assert_eq!(
+                    finish(start(shell, &command.line())),
+                    (format!("path={value}"), Some(0))
+                );
+            }
+        }
+    }
+}
