@@ -5,14 +5,16 @@ use std::{
 
 use async_trait::async_trait;
 use wpkeep_core::contracts::{
-    Authentication, CredentialKind, CredentialRef, CredentialStore, ErrorCode, Purpose, Result,
-    SecretBytes, Signer, SiteId, WpKeepError,
+    Authentication, CredentialKind, CredentialRef, CredentialStore, ErrorCode, Lease, Purpose,
+    Result, SecretBytes, Signer, SiteId, WpKeepError,
 };
 
-/// Keeps passwords in memory, with the real scope rule.
+type Entry = (SiteId, CredentialKind, String);
+
+/// Keeps credentials in memory, with the real scope rule.
 #[derive(Default)]
 pub struct FakeAuthentication {
-    secrets: Mutex<HashMap<CredentialRef, (SiteId, String)>>,
+    secrets: Mutex<HashMap<CredentialRef, Entry>>,
 }
 
 impl FakeAuthentication {
@@ -23,16 +25,25 @@ impl FakeAuthentication {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .filter(|(owner, _)| *owner == site)
+            .filter(|(owner, ..)| *owner == site)
             .count()
     }
 
-    pub fn add(&self, site: SiteId, secret: impl Into<String>) -> CredentialRef {
+    pub fn add(&self, site: SiteId, password: impl Into<String>) -> CredentialRef {
+        self.add_kind(site, CredentialKind::Password, password)
+    }
+
+    pub fn add_kind(
+        &self,
+        site: SiteId,
+        kind: CredentialKind,
+        secret: impl Into<String>,
+    ) -> CredentialRef {
         let reference = CredentialRef::random();
         self.secrets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(reference, (site, secret.into()));
+            .insert(reference, (site, kind, secret.into()));
         reference
     }
 }
@@ -42,24 +53,27 @@ impl Authentication for FakeAuthentication {
     async fn signer(&self, _: CredentialRef, _: &Purpose) -> Result<Box<dyn Signer>> {
         Err(WpKeepError::harmless(
             ErrorCode::Unsupported,
-            "The fake holds passwords only.",
+            "The fake can't sign.",
         ))
     }
 
-    async fn lease(&self, credential: CredentialRef, purpose: &Purpose) -> Result<SecretBytes> {
-        self.check(purpose.site_id, credential)
-            .map(|secret| SecretBytes::new(secret.into_bytes()))
+    async fn lease(&self, credential: CredentialRef, purpose: &Purpose) -> Result<Lease> {
+        let (kind, secret) = self.check(purpose.site_id, credential)?;
+        Ok(Lease {
+            kind,
+            secret: SecretBytes::new(secret.into_bytes()),
+        })
     }
 }
 
 impl FakeAuthentication {
-    fn check(&self, site: SiteId, credential: CredentialRef) -> Result<String> {
+    fn check(&self, site: SiteId, credential: CredentialRef) -> Result<(CredentialKind, String)> {
         let secrets = self.secrets.lock().unwrap_or_else(PoisonError::into_inner);
-        let (owner, secret) = secrets.get(&credential).ok_or_else(|| {
+        let (owner, kind, secret) = secrets.get(&credential).ok_or_else(|| {
             WpKeepError::harmless(ErrorCode::CredentialNotFound, "No such credential.")
         })?;
         if *owner == site {
-            Ok(secret.clone())
+            Ok((*kind, secret.clone()))
         } else {
             Err(WpKeepError::harmless(
                 ErrorCode::CredentialScopeMismatch,
@@ -68,12 +82,18 @@ impl FakeAuthentication {
         }
     }
 
-    fn put(&self, site: SiteId, credential: CredentialRef, secret: &SecretBytes) {
+    fn put(
+        &self,
+        site: SiteId,
+        credential: CredentialRef,
+        kind: CredentialKind,
+        secret: &SecretBytes,
+    ) {
         let secret = String::from_utf8_lossy(secret.expose()).into_owned();
         self.secrets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(credential, (site, secret));
+            .insert(credential, (site, kind, secret));
     }
 }
 
@@ -82,11 +102,11 @@ impl CredentialStore for FakeAuthentication {
     async fn add(
         &self,
         site: SiteId,
-        _: CredentialKind,
+        kind: CredentialKind,
         secret: SecretBytes,
     ) -> Result<CredentialRef> {
         let credential = CredentialRef::random();
-        self.put(site, credential, &secret);
+        self.put(site, credential, kind, &secret);
         Ok(credential)
     }
 
@@ -94,11 +114,11 @@ impl CredentialStore for FakeAuthentication {
         &self,
         site: SiteId,
         credential: CredentialRef,
-        _: CredentialKind,
+        kind: CredentialKind,
         secret: SecretBytes,
     ) -> Result<()> {
         self.check(site, credential)?;
-        self.put(site, credential, &secret);
+        self.put(site, credential, kind, &secret);
         Ok(())
     }
 
@@ -115,7 +135,7 @@ impl CredentialStore for FakeAuthentication {
         self.secrets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, (owner, _)| *owner != site);
+            .retain(|_, (owner, ..)| *owner != site);
         Ok(())
     }
 }

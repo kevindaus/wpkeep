@@ -3,6 +3,7 @@
 //! Every change goes through one writer at a time: it is stored first, and
 //! only then shown in memory. Nothing waits for a site while holding a lock.
 
+mod host_keys;
 mod identity;
 mod link;
 mod status;
@@ -17,6 +18,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+pub use host_keys::HostKeys;
 pub use link::Session;
 use link::{Link, stopped};
 use status::site_status;

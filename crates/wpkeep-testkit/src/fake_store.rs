@@ -1,9 +1,12 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use async_trait::async_trait;
 use wpkeep_core::contracts::{
-    ConnectionProfile, ErrorCode, OperationRun, ProfileId, Result, RunState, RunStore, Site,
-    SiteId, SiteStore, WpKeepError,
+    ConnectionProfile, ErrorCode, HostKey, HostKeyStore, OperationRun, ProfileId, Result, RunState,
+    RunStore, ServerAddress, Site, SiteId, SiteStore, WpKeepError,
 };
 
 #[derive(Default)]
@@ -11,6 +14,7 @@ struct State {
     sites: Vec<Site>,
     profiles: Vec<ConnectionProfile>,
     runs: Vec<OperationRun>,
+    host_keys: HashMap<ServerAddress, HostKey>,
     broken: bool,
 }
 
@@ -110,5 +114,18 @@ impl RunStore for FakeStore {
             .take(limit)
             .cloned()
             .collect())
+    }
+}
+
+#[async_trait]
+impl HostKeyStore for FakeStore {
+    async fn trusted_key(&self, server: &ServerAddress) -> Result<Option<HostKey>> {
+        Ok(self.state().host_keys.get(server).cloned())
+    }
+
+    async fn trust_key(&self, server: &ServerAddress, key: &HostKey) -> Result<()> {
+        self.change(|state| {
+            state.host_keys.insert(server.clone(), key.clone());
+        })
     }
 }

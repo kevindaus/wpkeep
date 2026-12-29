@@ -12,7 +12,12 @@ trap 'if [ -n "$server" ]; then kill "$server"; fi' EXIT
 
 case "$(uname -s)" in
   Linux) system=linux bundle=appimage temp=${TMPDIR:-/tmp} ;;
-  Darwin) system=macos bundle=app temp=${TMPDIR:-/tmp} ;;
+  Darwin)
+    system=macos bundle=app temp=${TMPDIR:-/tmp}
+    # Tauri does not update an app that runs from a path with a link in it, and
+    # the temporary folder of macOS is behind one.
+    work=$(cd "$work" && pwd -P)
+    ;;
   *) system=windows bundle=nsis temp=$(cygpath -u "$TEMP") work=$(cygpath -m "$work") ;;
 esac
 result="$temp/wpkeep-update-test.txt"

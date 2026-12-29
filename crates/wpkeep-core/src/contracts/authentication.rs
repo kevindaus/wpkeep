@@ -21,7 +21,23 @@ pub trait Authentication: Send + Sync {
 
     /// For passwords, and for keys that a library must read itself. The
     /// secret is wiped when the returned value is dropped.
-    async fn lease(&self, credential: CredentialRef, purpose: &Purpose) -> Result<SecretBytes>;
+    async fn lease(&self, credential: CredentialRef, purpose: &Purpose) -> Result<Lease>;
+}
+
+/// A secret, and what kind it is. A site may use a password or a key, and an
+/// adapter must not have to guess which.
+#[derive(Debug)]
+pub struct Lease {
+    pub kind: CredentialKind,
+    pub secret: SecretBytes,
+}
+
+impl Lease {
+    /// Gives access to the secret. Keep the borrow short, and never log it.
+    #[must_use]
+    pub fn expose(&self) -> &[u8] {
+        self.secret.expose()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -13,3 +13,5 @@ Each record is dated the day Kevin Florenz Daus approved it.
 9. [Offer manual upload before FTPS](0009-manual-upload-before-ftps.md)
 10. [Build the desktop app on Tauri 2](0010-tauri-2.md)
 11. [Update the app from GitHub releases](0011-updates-from-github-releases.md)
+12. [Use russh for SSH](0012-russh.md)
+13. [Confirm every new server, and copy keys into the vault](0013-ssh-trust-and-keys.md)
