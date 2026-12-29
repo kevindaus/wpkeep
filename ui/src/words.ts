@@ -28,6 +28,7 @@ const problems: Partial<Record<ErrorCode, string>> = {
   CONNECT_TIMEOUT: "The server didn't answer in time.",
   CONNECTION_LOST: "The connection was lost.",
   DNS_FAILED: "The server's name couldn't be found.",
+  HOST_KEY_UNKNOWN: "The server's identity needs your approval first.",
   HOST_KEY_CHANGED: "The server's identity has changed. Don't continue unless you expected this.",
   TLS_INVALID: "The site's certificate isn't valid.",
   IDENTITY_MISMATCH: "This leads to a different WordPress site than before.",

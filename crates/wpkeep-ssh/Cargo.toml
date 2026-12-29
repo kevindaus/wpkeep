@@ -1,0 +1,21 @@
+[package]
+name = "wpkeep-ssh"
+description = "Reaches WordPress sites over SSH. The only crate that knows the SSH library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+russh.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tracing.workspace = true
+wpkeep-core.workspace = true
+
+[dev-dependencies]
+tokio-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
+wpkeep-testkit.workspace = true
+
+[lints]
+workspace = true

@@ -12,6 +12,8 @@ pub enum ErrorCode {
     DnsFailed,
     OperationTimedOut,
 
+    /// The user has not accepted this server's key yet.
+    HostKeyUnknown,
     HostKeyChanged,
     TlsInvalid,
     IdentityMismatch,
@@ -76,9 +78,10 @@ impl ErrorCode {
             | Self::ConnectionLost
             | Self::DnsFailed
             | Self::OperationTimedOut => ErrorCategory::Network,
-            Self::HostKeyChanged | Self::TlsInvalid | Self::IdentityMismatch => {
-                ErrorCategory::Trust
-            }
+            Self::HostKeyUnknown
+            | Self::HostKeyChanged
+            | Self::TlsInvalid
+            | Self::IdentityMismatch => ErrorCategory::Trust,
             Self::AuthRejected | Self::RequestRejected | Self::ClockSkew => {
                 ErrorCategory::Authentication
             }
@@ -215,6 +218,7 @@ mod tests {
 
         for code in [
             ErrorCode::AuthRejected,
+            ErrorCode::HostKeyUnknown,
             ErrorCode::HostKeyChanged,
             ErrorCode::IdentityMismatch,
             ErrorCode::OutcomeUnknown,

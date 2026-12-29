@@ -21,8 +21,8 @@ pub trait Adapter: Send + Sync {
     fn handles(&self) -> &BTreeSet<OperationId>;
 
     /// Connects and authenticates. It fails only with a network, trust,
-    /// authentication, credential or input error, and never after changing
-    /// the site.
+    /// authentication, credential, capability or input error, and never after
+    /// changing the site.
     async fn open(
         &self,
         profile: &ConnectionProfile,

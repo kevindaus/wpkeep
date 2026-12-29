@@ -4,6 +4,7 @@ mod backup;
 mod credentials;
 mod database;
 mod encryption;
+mod host_keys;
 pub mod logging;
 mod os_vault;
 mod passphrase_vault;

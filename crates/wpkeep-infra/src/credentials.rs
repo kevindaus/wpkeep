@@ -6,14 +6,14 @@ use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use wpkeep_core::contracts::{
     Authentication, CredentialKind, CredentialRef, CredentialStore, CredentialVault, ErrorCode,
-    Purpose, Result, SecretBytes, Signer, SiteId, UserAction, WpKeepError,
+    Lease, Purpose, Result, SecretBytes, Signer, SiteId, UserAction, WpKeepError,
 };
 
 use crate::{
     Database,
     database::StorageError,
     encryption::{Encrypted, KEY_LENGTH, decrypt, encrypt, random_key},
-    values::time,
+    values::{from_word, time},
 };
 
 /// Keeps credentials encrypted in the database. Each site has its own key,
@@ -200,7 +200,7 @@ impl Authentication for EncryptedCredentials {
         ))
     }
 
-    async fn lease(&self, credential: CredentialRef, purpose: &Purpose) -> Result<SecretBytes> {
+    async fn lease(&self, credential: CredentialRef, purpose: &Purpose) -> Result<Lease> {
         let row = self.row(purpose.site_id, credential).await?;
         let key = self.vault.get(row.site).await.map_err(|error| {
             if error.code == ErrorCode::CredentialNotFound {
@@ -212,12 +212,14 @@ impl Authentication for EncryptedCredentials {
         if key.expose().len() != KEY_LENGTH {
             return Err(unreadable());
         }
-        decrypt(
+        let kind = from_word(row.kind.clone()).map_err(|_| unreadable())?;
+        let secret = decrypt(
             &key,
             &context(row.site, credential, &row.kind),
             &row.encrypted,
         )
-        .map_err(|_| unreadable())
+        .map_err(|_| unreadable())?;
+        Ok(Lease { kind, secret })
     }
 }
 
