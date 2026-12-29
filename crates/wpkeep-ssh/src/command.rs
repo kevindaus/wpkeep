@@ -130,6 +130,7 @@ fn plain(value: &str) -> Result<&str> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     const HOSTILE: &[&str] = &[
         "'; touch /tmp/x; '",
         "$(id)",
