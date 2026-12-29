@@ -540,3 +540,88 @@ async fn a_server_that_never_answers_counts_as_a_network_failure() {
     assert_eq!(error.code, ErrorCode::ConnectTimeout);
     assert_eq!(started.elapsed().as_secs(), 15);
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_user_can_accept_the_site_that_was_shown() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let site = manager.add_site(details("A")).await.unwrap().id;
+    let ssh = add(&manager, site, &world.ssh).await;
+    let agent = add(&manager, site, &world.agent).await;
+    reach(&manager, site, ConnectionStatus::Ready).await;
+    assert_eq!(manager.other_site(ssh), None);
+
+    world.ssh.set_identity(other_installation());
+    manager.test_profile(ssh).await.unwrap_err();
+    let shown = manager.other_site(ssh).unwrap();
+    assert_eq!(shown.known.home_url, "https://example.com");
+    assert_eq!(shown.found, other_installation());
+
+    // Another site answers before the user decides.
+    let third = InstallationIdentity {
+        home_url: "https://third.example.com".to_owned(),
+        ..other_installation()
+    };
+    world.ssh.set_identity(third.clone());
+    manager.test_profile(ssh).await.unwrap_err();
+    let error = manager
+        .accept_other_site(ssh, shown.finding)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+
+    let shown = manager.other_site(ssh).unwrap();
+    manager.accept_other_site(ssh, shown.finding).await.unwrap();
+    manager.session(ssh, None).await.unwrap();
+    assert_eq!(manager.site(site).unwrap().site.identity, Some(third));
+    assert_eq!(manager.other_site(ssh), None);
+    // The other connection still leads to the old site.
+    let error = manager.session(agent, None).await.err().unwrap();
+    assert_eq!(error.code, ErrorCode::IdentityMismatch);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reason_for_a_failure_is_kept_until_it_works() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let site = manager.add_site(details("A")).await.unwrap().id;
+    world.ssh.fail_next_open(rejected());
+    let ssh = add(&manager, site, &world.ssh).await;
+    reach(&manager, site, ConnectionStatus::ActionNeeded).await;
+    assert_eq!(manager.site(site).unwrap().problems[&ssh], "Rejected.");
+    manager.test_profile(ssh).await.unwrap();
+    assert!(manager.site(site).unwrap().problems.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_site_whose_database_was_down_comes_back_by_itself() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let site = manager.add_site(details("A")).await.unwrap().id;
+    for _ in 0..7 {
+        world.ssh.fail_next_open(WpKeepError::harmless(
+            ErrorCode::WordpressError,
+            "WordPress can't reach its database.",
+        ));
+    }
+    add(&manager, site, &world.ssh).await;
+    reach(&manager, site, ConnectionStatus::Offline).await;
+    reach(&manager, site, ConnectionStatus::Ready).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn accepting_a_server_retries_only_what_waited_for_it() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let site = manager.add_site(details("A")).await.unwrap().id;
+    world
+        .ssh
+        .fail_next_open(WpKeepError::harmless(ErrorCode::HostKeyUnknown, "Unknown."));
+    world.agent.fail_next_open(rejected());
+    add(&manager, site, &world.ssh).await;
+    add(&manager, site, &world.agent).await;
+    reach(&manager, site, ConnectionStatus::ActionNeeded).await;
+    manager.server_accepted();
+    reach(&manager, site, ConnectionStatus::Degraded).await;
+    assert_eq!((world.ssh.opens(), world.agent.opens()), (2, 1));
+}

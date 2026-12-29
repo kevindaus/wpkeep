@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use serde::Serialize;
@@ -43,6 +46,10 @@ impl Adapter for SshAdapter {
 
     fn handles(&self) -> &BTreeSet<OperationId> {
         &self.handles
+    }
+
+    fn check_settings(&self, settings: &BTreeMap<String, String>) -> Result<()> {
+        SshSettings::read(settings).map(|_| ())
     }
 
     async fn open(

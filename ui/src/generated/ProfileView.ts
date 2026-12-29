@@ -2,4 +2,8 @@
 import type { ErrorCode } from "./ErrorCode";
 import type { ProfileState } from "./ProfileState";
 
-export type ProfileView = { id: string, kind: string, enabled: boolean, has_credential: boolean, settings: { [key in string]: string }, state: ProfileState, last_error: ErrorCode | null, last_checked_at: string | null, };
+export type ProfileView = { id: string, kind: string, enabled: boolean, has_credential: boolean, settings: { [key in string]: string }, state: ProfileState, last_error: ErrorCode | null, 
+/**
+ * The full reason, while WPKeep still knows it.
+ */
+problem: string | null, last_checked_at: string | null, };

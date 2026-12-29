@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, fmt, future::Future, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    future::Future,
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -19,6 +24,11 @@ pub trait Adapter: Send + Sync {
 
     /// Every operation this adapter has a handler for.
     fn handles(&self) -> &BTreeSet<OperationId>;
+
+    /// Checks settings before they are saved, without contacting anything.
+    fn check_settings(&self, _settings: &BTreeMap<String, String>) -> Result<()> {
+        Ok(())
+    }
 
     /// Connects and authenticates. It fails only with a network, trust,
     /// authentication, credential, capability or input error, and never after

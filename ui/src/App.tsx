@@ -56,11 +56,6 @@ export function App() {
       {adding && (
         <SiteEditor others={sites ?? []} save={siteAdd} onClose={() => setAdding(false)} />
       )}
-      {info?.connection_kinds.length === 0 && (
-        <p className="notice">
-          This version can keep a list of sites but can't connect to them yet.
-        </p>
-      )}
 
       {sites?.length === 0 && !adding && <p>No sites yet. Add your first one.</p>}
       <ul>

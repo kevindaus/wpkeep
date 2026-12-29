@@ -32,11 +32,17 @@ const problems: Partial<Record<ErrorCode, string>> = {
   HOST_KEY_CHANGED: "The server's identity has changed. Don't continue unless you expected this.",
   TLS_INVALID: "The site's certificate isn't valid.",
   IDENTITY_MISMATCH: "This leads to a different WordPress site than before.",
-  AUTH_REJECTED: "The server rejected the saved credential.",
+  AUTH_REJECTED: "The server rejected the saved login.",
   VAULT_LOCKED: "Your password store is locked.",
   VAULT_UNAVAILABLE: "Your password store can't be used.",
-  CREDENTIAL_NOT_FOUND: "No credential is saved.",
-  CREDENTIAL_UNREADABLE: "The saved credential can't be unlocked. Enter it again.",
+  CREDENTIAL_NOT_FOUND: "No login is saved.",
+  CREDENTIAL_UNREADABLE: "The saved login can't be unlocked. Enter it again.",
+  INVALID_INPUT: "No WordPress site was found with these settings.",
+  PERMISSION_DENIED: "This account may not use the site's files.",
+  UNSUPPORTED: "This server lacks something WPKeep needs, such as WP-CLI.",
+  WORDPRESS_ERROR: "WordPress couldn't start on this site.",
+  WP_CLI_FAILED: "WP-CLI couldn't read this site.",
+  INVALID_RESPONSE: "The site sent an answer WPKeep doesn't understand.",
   NO_ADAPTER: "This version of WPKeep can't use this kind of connection.",
 };
 
@@ -44,10 +50,17 @@ export function profileState(profile: ProfileView): string {
   if (!profile.enabled) return "Turned off";
   if (profile.state === "ok") return "Working";
   if (profile.last_error) {
-    return problems[profile.last_error] ?? "The connection failed.";
+    return profile.problem ?? problems[profile.last_error] ?? "The connection failed.";
   }
-  return profile.has_credential ? "Not checked yet" : "Add a credential to connect.";
+  return profile.has_credential ? "Not checked yet" : "Add a login to connect.";
 }
+
+/** Ignores the parts that change when a site moves to HTTPS. */
+export const sameAddress = (a: string, b: string) => {
+  const bare = (address: string) =>
+    address.replace(/^https?:\/\//, "").replace(/\/+$/, "").toLowerCase();
+  return bare(a) === bare(b);
+};
 
 export const vaultProblems: Partial<Record<VaultView, string>> = {
   locked: "Unlock your computer's password store, then try again.",

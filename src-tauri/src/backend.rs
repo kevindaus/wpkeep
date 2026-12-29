@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -11,20 +12,27 @@ use serde_json::Value;
 use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
 use wpkeep_core::{
-    connections::{ConnectionManager, Services},
+    connections::{ConnectionManager, HostKeys, OtherSite, Services},
     contracts::{
-        Adapter, Connection, CredentialVault, ErrorCode, ExecuteOptions, OperationId, Outcome,
-        Result, RunStore, SecretBytes, SiteId, VaultStatus, WpKeepError,
+        Adapter, AdapterKind, Connection, CredentialKind, CredentialVault, ErrorCode,
+        ExecuteOptions, OperationId, Outcome, ProfileId, Result, RunStore, SecretBytes,
+        ServerAddress, SiteId, VaultStatus, WpKeepError,
     },
     operations::{Dispatcher, Registry},
 };
 use wpkeep_infra::{Database, EncryptedCredentials, OsVault, PassphraseVault};
 
-use crate::views::VaultView;
+use wpkeep_ssh::{SshSettings, unlock_key};
+
+use crate::views::{HostKeyView, OtherSiteView, VaultView};
+
+/// Larger than any private key.
+const LARGEST_KEY_FILE: u64 = 64 * 1024;
 
 /// The running app: its data, its sites and their connections.
 pub struct Backend {
     pub connections: Arc<ConnectionManager>,
+    host_keys: Arc<HostKeys>,
     dispatcher: Arc<Dispatcher>,
     vault: Arc<dyn CredentialVault>,
     /// Set when the passphrase vault is in use.
@@ -38,16 +46,17 @@ pub struct Backend {
 
 /// The connections this build offers.
 #[must_use]
-pub fn adapters() -> Vec<Arc<dyn Adapter>> {
+pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
     #[cfg(feature = "fake-adapters")]
     {
         use serde_json::json;
         use wpkeep_core::{
-            contracts::{AdapterKind, Operation},
+            contracts::Operation,
             operations::{PluginsList, SystemInfo},
         };
         use wpkeep_testkit::FakeAdapter;
 
+        let _ = host_keys;
         let fake = |kind| {
             let info = json!({
                 "wordpress_version": "7.0",
@@ -70,12 +79,15 @@ pub fn adapters() -> Vec<Arc<dyn Adapter>> {
         vec![fake(AdapterKind::SSH), fake(AdapterKind::AGENT)]
     }
     #[cfg(not(feature = "fake-adapters"))]
-    Vec::new()
+    vec![Arc::new(wpkeep_ssh::SshAdapter::new(host_keys.clone()))]
 }
 
 impl Backend {
     /// Opens the data in `folder` and starts connecting.
-    pub async fn open(folder: &Path, adapters: Vec<Arc<dyn Adapter>>) -> Result<Self> {
+    pub async fn open(
+        folder: &Path,
+        adapters: impl FnOnce(&Arc<HostKeys>) -> Vec<Arc<dyn Adapter>>,
+    ) -> Result<Self> {
         fs::create_dir_all(folder).map_err(|_| no_folder())?;
         let lock = only_copy(folder)?;
         // The app can work without a log, but not without its data.
@@ -106,7 +118,7 @@ impl Backend {
     pub async fn open_with_vault(
         folder: &Path,
         vault: Arc<dyn CredentialVault>,
-        adapters: Vec<Arc<dyn Adapter>>,
+        adapters: impl FnOnce(&Arc<HostKeys>) -> Vec<Arc<dyn Adapter>>,
     ) -> Result<Self> {
         let lock = only_copy(folder)?;
         let database = Database::open(&database_file(folder))?;
@@ -118,16 +130,17 @@ impl Backend {
         database: Database,
         vault: Arc<dyn CredentialVault>,
         passphrase: Option<Arc<PassphraseVault>>,
-        adapters: Vec<Arc<dyn Adapter>>,
+        adapters: impl FnOnce(&Arc<HostKeys>) -> Vec<Arc<dyn Adapter>>,
     ) -> Result<Self> {
         database.mark_interrupted_runs().await?;
+        let host_keys = Arc::new(HostKeys::new(Arc::new(database.clone())));
         let credentials = Arc::new(EncryptedCredentials::new(database.clone(), vault.clone()));
         let connections = Arc::new(
             ConnectionManager::load(Services {
                 store: Arc::new(database.clone()),
                 credentials: credentials.clone(),
                 authentication: credentials,
-                adapters,
+                adapters: adapters(&host_keys),
             })
             .await?,
         );
@@ -143,6 +156,7 @@ impl Backend {
                 Arc::new(database),
             )),
             connections,
+            host_keys,
             vault,
             passphrase,
             running: Mutex::default(),
@@ -170,6 +184,69 @@ impl Backend {
         }
         self.connections.vault_unlocked();
         Ok(())
+    }
+
+    /// The server key that waits for the user's decision, if any.
+    pub async fn offered_host_key(&self, profile: ProfileId) -> Result<Option<HostKeyView>> {
+        let server = self.server(profile)?;
+        let Some(offered) = self.host_keys.waiting(&server) else {
+            return Ok(None);
+        };
+        let known = self.host_keys.trusted(&server).await?;
+        Ok(Some(HostKeyView {
+            server: server.to_string(),
+            algorithm: offered.algorithm,
+            fingerprint: offered.fingerprint,
+            known_fingerprint: known.map(|key| key.fingerprint),
+        }))
+    }
+
+    /// Trusts the server key with the fingerprint that the user saw.
+    pub async fn accept_host_key(&self, profile: ProfileId, fingerprint: &str) -> Result<()> {
+        let server = self.server(profile)?;
+        self.host_keys.accept(&server, fingerprint).await?;
+        self.connections.server_accepted();
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn other_site(&self, profile: ProfileId) -> Option<OtherSiteView> {
+        let OtherSite {
+            finding,
+            known,
+            found,
+        } = self.connections.other_site(profile)?;
+        Some(OtherSiteView {
+            finding,
+            known_address: known.home_url,
+            found_address: found.home_url,
+        })
+    }
+
+    /// Saves a private key for an SSH connection. The file stays as it is, and
+    /// the passphrase isn't kept.
+    pub async fn import_key(
+        &self,
+        profile: ProfileId,
+        file: &Path,
+        passphrase: Option<SecretBytes>,
+    ) -> Result<()> {
+        self.server(profile)?;
+        let key = unlock_key(&read_key_file(file)?, passphrase.as_ref())?;
+        self.connections
+            .set_credential(profile, CredentialKind::SshPrivateKey, key)
+            .await
+    }
+
+    fn server(&self, profile: ProfileId) -> Result<ServerAddress> {
+        let profile = self.connections.profile(profile)?;
+        if profile.kind != AdapterKind::SSH {
+            return Err(WpKeepError::harmless(
+                ErrorCode::InvalidInput,
+                "This isn't an SSH connection.",
+            ));
+        }
+        Ok(SshSettings::read(&profile.settings)?.server)
     }
 
     /// Runs an operation. `request` is the caller's own name for it, for use
@@ -217,6 +294,18 @@ impl Backend {
     fn running(&self) -> std::sync::MutexGuard<'_, HashMap<String, CancellationToken>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn read_key_file(path: &Path) -> Result<SecretBytes> {
+    let unreadable =
+        |_| WpKeepError::harmless(ErrorCode::InvalidInput, "WPKeep can't read this file.");
+    let file = File::open(path).map_err(unreadable)?;
+    // Reserved at once, because growing would leave copies in memory.
+    let mut bytes = Vec::with_capacity(LARGEST_KEY_FILE as usize + 2);
+    file.take(LARGEST_KEY_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    Ok(SecretBytes::new(bytes))
 }
 
 /// The file in `folder` that holds everything the user saved.

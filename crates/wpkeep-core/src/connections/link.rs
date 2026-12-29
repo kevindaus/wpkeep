@@ -13,14 +13,17 @@ use tokio::{
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use super::{Inner, identity};
+use super::{Inner, OtherSite, identity};
 use crate::contracts::{
     AdapterSession, CapabilitySet, Effect, ErrorCategory, ErrorCode, InstallationIdentity,
     ProfileId, ProfileState, Result, RunContext, RunId, UserAction, WpKeepError,
 };
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(15);
+/// Longer, because WordPress may have to start several times.
+const IDENTIFY_LIMIT: Duration = Duration::from_secs(30);
 const RETRY_AFTER: [Duration; 5] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -132,7 +135,7 @@ impl Link {
 /// What to record after an attempt.
 struct Settled {
     state: Option<ProfileState>,
-    error: Option<ErrorCode>,
+    error: WpKeepError,
     trying: bool,
 }
 
@@ -151,6 +154,13 @@ impl Inner {
             slot.link.stop();
             slot.link.trying = true;
             slot.link.task = Some(task.clone());
+            // Whoever started this has dealt with the old problem. The stored
+            // copy keeps it until this attempt has a result.
+            if slot.profile.state == ProfileState::ActionNeeded {
+                slot.profile.state = ProfileState::Unverified;
+                slot.profile.last_error = None;
+                slot.problem = None;
+            }
         })?;
         self.announce(profile);
         tokio::spawn(self.clone().keep_trying(profile, task.clone(), results));
@@ -195,9 +205,11 @@ impl Inner {
                 return;
             }
 
-            let retry = result
-                .as_ref()
-                .is_err_and(|error| error.code.is_transient());
+            // A site whose database is down often recovers. The login worked,
+            // so trying again can't lock the account.
+            let retry = result.as_ref().is_err_and(|error| {
+                error.code.is_transient() || error.code == ErrorCode::WordpressError
+            });
             let quick = if retry { quick_retries.next() } else { None };
             if let Err(error) = &result {
                 tracing::info!(%profile, code = ?error.code, "could not connect");
@@ -211,7 +223,7 @@ impl Inner {
                     &task.cancel,
                     Settled {
                         state,
-                        error: Some(error.code),
+                        error: error.clone(),
                         trying: quick.is_some(),
                     },
                 )
@@ -240,7 +252,7 @@ impl Inner {
     async fn attempt(&self, profile: ProfileId, cancel: &CancellationToken) -> Result<()> {
         let (_, record) = self.profile(profile)?;
         let adapter = self.adapter(&record.kind)?;
-        let context = connect_context(cancel);
+        let context = limited(CONNECT_LIMIT, cancel);
         let opened = context
             .limit(
                 Effect::None,
@@ -263,7 +275,7 @@ impl Inner {
         session: &Session,
         cancel: &CancellationToken,
     ) -> Result<InstallationIdentity> {
-        let context = connect_context(cancel);
+        let context = limited(IDENTIFY_LIMIT, cancel);
         context
             .limit(Effect::None, session.identify(&context))
             .await
@@ -297,8 +309,15 @@ impl Inner {
         session: Option<Session>,
     ) -> Result<()> {
         let (mut site, mut record) = self.profile(profile)?;
-        let Some(identity) = identity::reconcile(site.identity.as_ref(), found) else {
+        let Some(identity) = identity::reconcile(site.identity.as_ref(), found.clone()) else {
             tracing::warn!(site = %site.id, %profile, "reached a different installation");
+            self.with_slot(profile, |slot| {
+                slot.other = site.identity.map(|known| OtherSite {
+                    finding: Uuid::new_v4(),
+                    known,
+                    found,
+                });
+            });
             return Err(WpKeepError::harmless(
                 ErrorCode::IdentityMismatch,
                 "This connection leads to a different WordPress site than before.",
@@ -317,6 +336,8 @@ impl Inner {
         self.with_entry(site.id, |entry| entry.site = site.clone());
         self.with_slot(profile, |slot| {
             slot.profile = record;
+            slot.problem = None;
+            slot.other = None;
             slot.link.trying = false;
             slot.link.checked = Some(Instant::now());
             if let Some(session) = session {
@@ -336,7 +357,8 @@ impl Inner {
             if let Some(state) = settled.state {
                 slot.profile.state = state;
             }
-            slot.profile.last_error = settled.error;
+            slot.profile.last_error = Some(settled.error.code);
+            slot.problem = Some(settled.error.message);
             slot.profile.last_checked_at = Some(OffsetDateTime::now_utc());
             slot.link.trying = settled.trying;
             slot.profile.clone()
@@ -391,7 +413,7 @@ impl Inner {
             &self.shutdown,
             Settled {
                 state: Some(state),
-                error: Some(error.code),
+                error: error.clone(),
                 trying: false,
             },
         )
@@ -402,8 +424,8 @@ impl Inner {
     }
 }
 
-fn connect_context(cancel: &CancellationToken) -> RunContext {
-    let mut context = RunContext::new(RunId::random(), Instant::now() + CONNECT_LIMIT);
+fn limited(limit: Duration, cancel: &CancellationToken) -> RunContext {
+    let mut context = RunContext::new(RunId::random(), Instant::now() + limit);
     context.cancel = cancel.clone();
     context
 }

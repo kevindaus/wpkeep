@@ -46,7 +46,7 @@ impl Computer {
     async fn start(&self) -> Backend {
         let adapters: Vec<Arc<dyn Adapter>> =
             vec![Arc::new(self.ssh.clone()), Arc::new(self.agent.clone())];
-        Backend::open_with_vault(self.folder.path(), self.vault.clone(), adapters)
+        Backend::open_with_vault(self.folder.path(), self.vault.clone(), |_| adapters)
             .await
             .unwrap()
     }
@@ -87,16 +87,17 @@ async fn php_version(app: &Backend, site: SiteId) -> Result<String, ErrorCode> {
 }
 
 fn contains_secret(folder: &Path) -> bool {
+    contains(folder, SECRET_MARKER.as_bytes())
+}
+
+fn contains(folder: &Path, wanted: &[u8]) -> bool {
     std::fs::read_dir(folder).unwrap().any(|entry| {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            return contains_secret(&path);
+            return contains(&path, wanted);
         }
-        std::fs::read(path).is_ok_and(|bytes| {
-            bytes
-                .windows(SECRET_MARKER.len())
-                .any(|window| window == SECRET_MARKER.as_bytes())
-        })
+        std::fs::read(path)
+            .is_ok_and(|bytes| bytes.windows(wanted.len()).any(|window| window == wanted))
     })
 }
 
@@ -218,8 +219,42 @@ async fn the_updated_app_can_start_before_the_old_one_has_closed() {
 async fn a_second_copy_of_the_app_is_refused() {
     let computer = Computer::new();
     let _first = computer.start().await;
-    let second =
-        Backend::open_with_vault(computer.folder.path(), computer.vault.clone(), Vec::new()).await;
+    let second = Backend::open_with_vault(computer.folder.path(), computer.vault.clone(), |_| {
+        Vec::new()
+    })
+    .await;
     let error = second.err().unwrap();
     assert!(error.message.contains("already open"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_file_is_saved_encrypted_and_only_for_ssh() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, agent) = add(&app, "a", &computer.agent).await;
+    let settings = [("host", "ssh.example.com"), ("user", "a"), ("path", "/srv")]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+    let ssh = app
+        .connections
+        .add_profile(site, AdapterKind::SSH, settings.into())
+        .await
+        .unwrap()
+        .id;
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/wpkeep-ssh/tests/keys");
+
+    let error = app.import_key(ssh, &keys.join("ed25519.pub"), None).await;
+    assert_eq!(error.unwrap_err().code, ErrorCode::InvalidInput);
+    let error = app.import_key(ssh, &keys.join("nothing"), None).await;
+    assert_eq!(error.unwrap_err().code, ErrorCode::InvalidInput);
+    let error = app.import_key(agent, &keys.join("ed25519"), None).await;
+    assert_eq!(error.unwrap_err().code, ErrorCode::InvalidInput);
+    assert!(app.connections.profile(ssh).unwrap().credential.is_none());
+
+    app.import_key(ssh, &keys.join("ed25519"), None)
+        .await
+        .unwrap();
+    assert!(app.connections.profile(ssh).unwrap().credential.is_some());
+    assert!(!contains(computer.folder.path(), b"OPENSSH PRIVATE KEY"));
+    assert_eq!(app.offered_host_key(ssh).await.unwrap(), None);
+    assert!(app.offered_host_key(agent).await.is_err());
 }

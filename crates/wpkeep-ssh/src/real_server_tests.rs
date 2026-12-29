@@ -2,24 +2,31 @@
 //! `tests/server/run.sh`.
 
 use std::{
+    collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use serde_json::json;
 use wpkeep_core::{
+    connections::{ConnectionManager, HostKeys, Services, SiteDetails},
     contracts::{
-        Adapter, AdapterSession, CapabilityState, ErrorCode, IdentityStrength, Operation, Result,
-        RunContext, WpKeepError,
+        Adapter, AdapterKind, AdapterSession, CapabilityState, ConnectionExt, CredentialKind,
+        Environment, ErrorCode, ExecuteOptions, IdentityStrength, Operation, Result, RunContext,
+        WpKeepError,
     },
-    operations::{PhpSource, PluginsList, PluginsListOutput, SystemInfo, SystemInfoOutput},
+    operations::{
+        Dispatcher, NoInput, PhpSource, PluginsList, PluginsListOutput, Registry, SystemInfo,
+        SystemInfoOutput,
+    },
 };
-use wpkeep_testkit::{AdapterUnderTest, broken_adapter_rules};
+use wpkeep_testkit::{AdapterUnderTest, FakeAuthentication, FakeStore, broken_adapter_rules};
 
 use crate::{
-    SshAdapter, SshConnection,
+    SshAdapter, SshConnection, SshSettings,
     command::Command,
-    support::{Client, context, password},
+    support::{Client, context, key_file, password},
+    unlock_key,
 };
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -223,4 +230,82 @@ async fn real_server_that_hangs_up_after_a_wrong_login_is_a_rejection() {
     client.use_password("wpkeep-fake-secret-wrong");
     client.accept_server().await;
     assert_eq!(client.error().await.code, ErrorCode::AuthRejected);
+}
+
+/// The same parts that the app puts together, without its window.
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_works_through_the_whole_app() {
+    let store = Arc::new(FakeStore::default());
+    let logins = Arc::new(FakeAuthentication::default());
+    let host_keys = Arc::new(HostKeys::new(store.clone()));
+    let manager = Arc::new(
+        ConnectionManager::load(Services {
+            store: store.clone(),
+            credentials: logins.clone(),
+            authentication: logins,
+            adapters: vec![Arc::new(SshAdapter::new(host_keys.clone()))],
+        })
+        .await
+        .unwrap(),
+    );
+    let registry = Registry::standard().unwrap();
+    let app = Arc::new(Dispatcher::new(manager.clone(), registry, store));
+    let site = manager
+        .add_site(SiteDetails {
+            name: "Tricky".to_owned(),
+            url: "https://tricky.test".to_owned(),
+            environment: Environment::Production,
+            linked_site: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let mut settings = client("root", TRICKY).await.profile.settings;
+    let bad = BTreeMap::from([("host".to_owned(), "a".to_owned())]);
+    let error = manager.add_profile(site, AdapterKind::SSH, bad).await;
+    assert_eq!(error.unwrap_err().code, ErrorCode::InvalidInput);
+    let profile = manager
+        .add_profile(site, AdapterKind::SSH, settings.clone())
+        .await
+        .unwrap()
+        .id;
+    let key = unlock_key(&key_file("ed25519"), None).unwrap();
+    manager
+        .set_credential(profile, CredentialKind::SshPrivateKey, key)
+        .await
+        .unwrap();
+
+    let error = manager.test_profile(profile).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::HostKeyUnknown);
+    let server = SshSettings::read(&settings).unwrap().server;
+    let shown = host_keys.waiting(&server).unwrap();
+    host_keys.accept(&server, &shown.fingerprint).await.unwrap();
+    manager.test_profile(profile).await.unwrap();
+
+    let connection = app.connection(site).unwrap();
+    let info = connection
+        .execute::<SystemInfo>(NoInput {}, ExecuteOptions::default())
+        .await;
+    assert_eq!(info.result.unwrap().wordpress_version, "7.0");
+    let list = connection
+        .execute::<PluginsList>(NoInput {}, ExecuteOptions::default())
+        .await;
+    assert!(list.result.unwrap().plugins.len() > 1);
+
+    settings.insert("path".to_owned(), NETWORK.to_owned());
+    manager
+        .update_profile(profile, settings, true)
+        .await
+        .unwrap();
+    let error = manager.test_profile(profile).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::IdentityMismatch);
+    let other = manager.other_site(profile).unwrap();
+    assert_eq!(other.known.home_url, "https://tricky.test");
+    assert!(other.found.home_url.starts_with("https://network.test"));
+    manager
+        .accept_other_site(profile, other.finding)
+        .await
+        .unwrap();
+    manager.test_profile(profile).await.unwrap();
 }

@@ -5,6 +5,9 @@ import { listen } from "@tauri-apps/api/event";
 import type { AppInfo } from "./generated/AppInfo";
 import type { CredentialKind } from "./generated/CredentialKind";
 import type { ErrorView } from "./generated/ErrorView";
+import type { HostKeyView } from "./generated/HostKeyView";
+import type { OtherSiteView } from "./generated/OtherSiteView";
+import type { PluginsListOutput } from "./generated/PluginsListOutput";
 import type { ProfileView } from "./generated/ProfileView";
 import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
@@ -36,19 +39,30 @@ export const profileTest = (profile: string) => invoke<void>("profile_test", { p
 
 export const credentialSet = (profile: string, kind: CredentialKind, secret: string) =>
   invoke<void>("credential_set", { profile, kind, secret });
+/** The core asks for the file. Answers false if the user chose none. */
+export const credentialImportKey = (profile: string, passphrase: string) =>
+  invoke<boolean>("credential_import_key", { profile, passphrase });
 export const credentialDelete = (profile: string) =>
   invoke<void>("credential_delete", { profile });
 
-export async function systemInfo(site: string, request: string): Promise<SystemInfoOutput> {
-  const run = await invoke<RunView>("operation_run", {
-    request,
-    site,
-    operation: "system.info",
-    input: {},
-  });
-  // The core has already checked the answer against this type.
-  return run.result as SystemInfoOutput;
+export const hostKeyOffered = (profile: string) =>
+  invoke<HostKeyView | null>("host_key_offered", { profile });
+export const hostKeyAccept = (profile: string, fingerprint: string) =>
+  invoke<void>("host_key_accept", { profile, fingerprint });
+export const identityOffered = (profile: string) =>
+  invoke<OtherSiteView | null>("identity_offered", { profile });
+export const identityAccept = (profile: string, finding: string) =>
+  invoke<void>("identity_accept", { profile, finding });
+
+/** The core has already checked the answer against this type. */
+async function read<T>(operation: string, site: string, request: string): Promise<T> {
+  const run = await invoke<RunView>("operation_run", { request, site, operation, input: {} });
+  return run.result as T;
 }
+export const systemInfo = (site: string, request: string) =>
+  read<SystemInfoOutput>("system.info", site, request);
+export const pluginsList = (site: string, request: string) =>
+  read<PluginsListOutput>("plugins.list", site, request);
 export const operationCancel = (request: string) => invoke<void>("operation_cancel", { request });
 
 export const updateCheck = () => invoke<UpdateView | null>("update_check");

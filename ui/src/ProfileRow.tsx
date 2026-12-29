@@ -1,28 +1,25 @@
-import { type FormEvent, useState } from "react";
+import { useState } from "react";
 
-import {
-  credentialDelete,
-  credentialSet,
-  profileRemove,
-  profileTest,
-  profileUpdate,
-} from "./core";
+import { credentialDelete, profileRemove, profileTest, profileUpdate } from "./core";
 import type { ProfileView } from "./generated/ProfileView";
+import { LoginForm } from "./LoginForm";
+import { SshForm } from "./SshForm";
+import { HostKeyCheck, OtherSiteCheck } from "./TrustChecks";
 import { useAction } from "./useAction";
 import { kindName, profileState } from "./words";
 
 /** One way to reach a site. */
 export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: boolean }) {
-  const [editing, setEditing] = useState(false);
-  const [secret, setSecret] = useState("");
+  // A connection without a login can't do anything, so ask for it at once.
+  const [open, setOpen] = useState<"login" | "settings" | undefined>(
+    profile.has_credential ? undefined : "login",
+  );
   const { busy, error, run } = useAction();
   const name = kindName(profile.kind);
-
-  async function saveSecret(event: FormEvent) {
-    event.preventDefault();
-    if (await run(() => credentialSet(profile.id, "password", secret))) setEditing(false);
-    setSecret("");
-  }
+  const problem = profile.enabled ? profile.last_error : null;
+  const asksAboutServer = problem === "HOST_KEY_UNKNOWN" || problem === "HOST_KEY_CHANGED";
+  const asksAboutSite = problem === "IDENTITY_MISMATCH";
+  const toggle = (part: typeof open) => setOpen(open === part ? undefined : part);
 
   return (
     <li>
@@ -37,18 +34,23 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
             disabled={busy || paused || !profile.enabled || !profile.has_credential}
             onClick={() => run(() => profileTest(profile.id))}
           >
-            Test
+            {busy ? "Working…" : "Test"}
           </button>
-          <button className="plain" onClick={() => setEditing(!editing)}>
-            {profile.has_credential ? "Change password" : "Add password"}
+          <button className="plain" onClick={() => toggle("login")}>
+            {profile.has_credential ? "Change login" : "Add login"}
           </button>
+          {profile.kind === "ssh" && (
+            <button className="plain" onClick={() => toggle("settings")}>
+              Change connection
+            </button>
+          )}
           {profile.has_credential && (
             <button
               className="plain"
               disabled={busy}
               onClick={() => run(() => credentialDelete(profile.id))}
             >
-              Delete password
+              Delete login
             </button>
           )}
           <button
@@ -70,23 +72,18 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
           </button>
         </div>
       </div>
-      {editing && (
-        <form className="row" onSubmit={saveSecret}>
-          <label>
-            Password for {name}
-            <input
-              type="password"
-              required
-              autoFocus
-              autoComplete="off"
-              value={secret}
-              onChange={(event) => setSecret(event.target.value)}
-            />
-          </label>
-          <button disabled={busy}>Save password</button>
-        </form>
+      {open === "login" && <LoginForm profile={profile} onClose={() => setOpen(undefined)} />}
+      {open === "settings" && (
+        <SshForm
+          settings={profile.settings}
+          save={(settings) => profileUpdate(profile.id, settings, profile.enabled)}
+          onClose={() => setOpen(undefined)}
+        />
       )}
-      {error && <p role="alert">{error}</p>}
+      {asksAboutServer && <HostKeyCheck profile={profile} />}
+      {asksAboutSite && <OtherSiteCheck profile={profile} />}
+      {/* The state above already explains what these two ask about. */}
+      {error && error !== profile.problem && <p role="alert">{error}</p>}
     </li>
   );
 }
