@@ -13,7 +13,7 @@ use wpkeep_core::{
     contracts::{
         ConnectionStatus, CredentialKind, Environment, ErrorCode, ProfileState, UserAction,
     },
-    operations::{Plugin, PluginsListOutput, SystemInfoOutput},
+    operations::{PhpSource, Plugin, PluginsListOutput, SystemInfoOutput},
 };
 
 fn check<T: TS + 'static>() {
@@ -57,5 +57,6 @@ fn generated_types_are_current() {
     check::<UserAction>();
     check::<Plugin>();
     check::<PluginsListOutput>();
+    check::<PhpSource>();
     check::<SystemInfoOutput>();
 }

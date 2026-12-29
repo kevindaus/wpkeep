@@ -151,7 +151,7 @@ impl World {
 }
 
 fn info(php: &str) -> Value {
-    json!({ "wordpress_version": "7.0", "php_version": php, "multisite": false })
+    json!({ "wordpress_version": "7.0", "php_version": php, "php_source": "website", "multisite": false })
 }
 
 fn update(plugin: &str) -> UpdateInput {

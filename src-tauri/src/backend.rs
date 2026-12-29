@@ -52,6 +52,7 @@ pub fn adapters() -> Vec<Arc<dyn Adapter>> {
             let info = json!({
                 "wordpress_version": "7.0",
                 "php_version": "8.4.1",
+                "php_source": "website",
                 "multisite": false
             });
             let plugins = json!({ "plugins": [{

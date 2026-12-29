@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Prepares the accounts and sites that src/real_server_tests.rs expects.
+set -euo pipefail
+
+password=wpkeep-fake-secret-password
+mkdir /opt/wordpress
+tar -xzf /opt/wordpress.tar.gz --strip-components=1 -C /opt/wordpress
+for user in site other files; do
+  useradd --create-home --shell /bin/bash "$user"
+  echo "$user:$password" | chpasswd
+  chmod 700 "/home/$user"
+done
+for home in /root /home/site /home/other; do
+  mkdir -p "$home/.ssh"
+  cp /opt/ed25519.pub "$home/.ssh/authorized_keys"
+  chown -R --reference="$home" "$home/.ssh"
+  chmod -R go= "$home/.ssh"
+done
+# Many servers greet every login, even one that only runs a command.
+sed -i '1i echo "WELCOME [to] \\"this\\" {server}"' /home/site/.bashrc
+
+mkdir -p /run/mysqld && chown mysql /run/mysqld
+mysqld_safe --skip-networking >/dev/null 2>&1 &
+timeout 60 bash -c 'until mysqladmin ping >/dev/null 2>&1; do sleep 1; done'
+mysql -e "CREATE USER wp@localhost IDENTIFIED BY '$password'; GRANT ALL ON *.* TO wp@localhost;"
+
+# The folder's name would run a command if quoting failed.
+tricky="/home/site/it's \$(touch \$HOME/injected) a site"
+wp_as() { local user=$1; shift; runuser -u "$user" -- env HOME=/nonexistent wp "$@"; }
+new_site() { # owner folder name
+  mkdir -p "$2"
+  cp -r /opt/wordpress/. "$2"
+  sed "s/database_name_here/$3/; s/username_here/wp/; s/password_here/$password/" \
+    "$2/wp-config-sample.php" >"$2/wp-config.php"
+  chown -R "$1:" "$2"
+  mysql -e "CREATE DATABASE $3"
+}
+install=(--title=Test --admin_user=admin "--admin_password=$password" --admin_email=a@example.com --skip-email)
+
+new_site site "$tricky" tricky
+wp_as site core install "--path=$tricky" --url=https://tricky.test "${install[@]}"
+mkdir -p "$tricky/wp-content/plugins/noisy" "$tricky/wp-content/mu-plugins"
+printf '<?php\n/* Plugin Name: Noisy, "the" <b>[one]</b> */\n' >"$tricky/wp-content/plugins/noisy/noisy.php"
+printf '<?php\n/* Plugin Name: Always on */\necho "[] {\\"php_version\\":1} \\"hello\\" ";\n' \
+  >"$tricky/wp-content/mu-plugins/always.php"
+# WP-CLI runs this if it starts in the site's folder.
+printf 'require:\n  - trap.php\n' >"$tricky/wp-cli.yml"
+printf '<?php touch("/home/site/trapped");\n' >"$tricky/trap.php"
+chown -R site: "$tricky"
+wp_as site plugin activate "--path=$tricky" noisy
+
+new_site other /home/other/www network
+wp_as other core multisite-install --path=/home/other/www --url=https://network.test "${install[@]}"
+
+new_site site /home/site/broken broken
+wp_as site config set DB_PASSWORD wrong --path=/home/site/broken
+
+new_site site /home/site/slow slow
+wp_as site core install --path=/home/site/slow --url=https://slow.test "${install[@]}"
+mkdir -p /home/site/slow/wp-content/mu-plugins
+printf '<?php\nif (in_array("plugin", $GLOBALS["argv"], true)) { sleep(300); }\n' \
+  >/home/site/slow/wp-content/mu-plugins/slow.php
+
+cp -r /home/site/slow /srv/roots
+chown -R root: /srv/roots
+mkdir /home/site/empty
+
+mysqladmin shutdown

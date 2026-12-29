@@ -7,6 +7,7 @@ use crate::{
     SshConnection,
     command::{Command, Owner, quote},
     errors::connection_error,
+    wordpress::{NO_WORDPRESS, NOT_ALLOWED},
 };
 
 const MOST_OUTPUT: usize = 4 * 1024 * 1024;
@@ -44,32 +45,43 @@ impl SshConnection {
                         "WPKeep doesn't run a site's code as root.",
                     ));
                 }
-                self.execute(&command.line()).await
+                self.execute(&command.line(), Input::Open).await
             })
             .await
     }
 
-    /// Finds the account that a site's files belong to. For a normal login,
-    /// there is nothing to switch to.
+    /// Checks that the folder holds a WordPress site. Returns the account to
+    /// use for it, or nothing if the account that logged in will do.
     pub async fn owner_to_use(&self, folder: &str, context: &RunContext) -> Result<Option<Owner>> {
         let account = context.limit(Effect::None, self.account()).await?;
-        if !account.is_root {
-            return Ok(None);
-        }
-        let folder = folder.trim_end_matches('/');
-        let command = Command::tool("stat")
-            .option("--format=owner:%U:")
-            .option("--")
-            .value("", &format!("{folder}/"))?
-            // A link counts as itself. Otherwise the owner of one site could
-            // point at another account's file and run code as that account.
-            .value("", &format!("{folder}/wp-load.php"))?;
+        let file = format!("{folder}/wp-load.php");
+        // English messages, so that the reason for a failure can be told.
+        let english = Command::tool("env").option("LC_ALL=C");
+        let command = if account.is_root {
+            english
+                .option("stat")
+                .option("--format=owner:%U:")
+                .option("--")
+                .value("", &format!("{folder}/"))?
+                // A link counts as itself. Otherwise the owner of one site
+                // could point at another account's file and run code as that
+                // account.
+                .value("", &file)?
+        } else {
+            english.option("ls").option("--").value("", &file)?
+        };
         let output = self.run(&command, context).await?;
         if output.exit_code != Some(0) {
-            return Err(WpKeepError::harmless(
-                ErrorCode::InvalidInput,
-                "There is no WordPress site in this folder.",
-            ));
+            let hidden = String::from_utf8_lossy(&output.stderr).contains("Permission denied");
+            let (code, message) = if hidden {
+                (ErrorCode::PermissionDenied, NOT_ALLOWED)
+            } else {
+                (ErrorCode::InvalidInput, NO_WORDPRESS)
+            };
+            return Err(WpKeepError::harmless(code, message));
+        }
+        if !account.is_root {
+            return Ok(None);
         }
         let text = String::from_utf8_lossy(&output.stdout);
         let owners: Vec<_> = text
@@ -92,7 +104,8 @@ impl SshConnection {
             .get_or_try_init(|| async {
                 let check = quote(QUOTING_CHECK);
                 let output = self
-                    .execute(&format!("printf '%s' {check} && id -u"))
+                    // A file transfer server would wait for input forever.
+                    .execute(&format!("printf '%s' {check} && id -u"), Input::Ended)
                     .await?;
                 // Login files can print before and after.
                 let text = String::from_utf8_lossy(&output.stdout);
@@ -108,7 +121,7 @@ impl SshConnection {
             .copied()
     }
 
-    async fn execute(&self, line: &str) -> Result<Output> {
+    async fn execute(&self, line: &str, input: Input) -> Result<Output> {
         // Servers allow about ten at once, and other programs of the same
         // user may need some.
         let _turn = self
@@ -126,7 +139,7 @@ impl SshConnection {
                 }
                 other => connection_error(&other),
             })?;
-        Running::start(channel, line).await?.finish().await
+        Running::start(channel, line, input).await?.finish().await
     }
 }
 
@@ -143,6 +156,13 @@ fn no_owner() -> WpKeepError {
         "WPKeep can't tell which account this site belongs to. Log in with the site's own account instead of root.",
     )
     .with_action(UserAction::UpdateCredentials)
+}
+
+/// Commands stop when their input ends, so it normally stays open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Input {
+    Open,
+    Ended,
 }
 
 /// A command on its channel. Dropping it early stops the command.
@@ -167,7 +187,7 @@ impl Drop for StopOnDrop {
 }
 
 impl Running {
-    async fn start(channel: Channel<Msg>, line: &str) -> Result<Self> {
+    async fn start(channel: Channel<Msg>, line: &str, input: Input) -> Result<Self> {
         let (reading, writing) = channel.split();
         let stop = StopOnDrop(Some(writing));
         if let Some(channel) = &stop.0 {
@@ -175,6 +195,9 @@ impl Running {
                 .exec(true, line)
                 .await
                 .map_err(|error| connection_error(&error))?;
+            if input == Input::Ended {
+                let _ = channel.eof().await;
+            }
         }
         Ok(Self { reading, stop })
     }

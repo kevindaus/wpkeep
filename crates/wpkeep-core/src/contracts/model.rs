@@ -34,7 +34,8 @@ pub enum Environment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallationIdentity {
     pub home_url: String,
-    /// SHA-256 of the database host, name and table prefix.
+    /// SHA-256 of the database host, name and table prefix, joined by zero
+    /// bytes, in lowercase hexadecimal. Every adapter must do the same.
     pub database_hash: Option<String>,
     pub agent_id: Option<AgentId>,
     pub strength: IdentityStrength,

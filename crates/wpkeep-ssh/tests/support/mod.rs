@@ -322,7 +322,11 @@ impl server::Handler for Session {
         _: russh::ChannelId,
         _: &mut server::Session,
     ) -> std::result::Result<(), Self::Error> {
-        self.commands.lock().unwrap().stopped += 1;
+        let mut commands = self.commands.lock().unwrap();
+        // The first check never needs any input.
+        if commands.lines.len() > 1 {
+            commands.stopped += 1;
+        }
         Ok(())
     }
 }
@@ -330,7 +334,7 @@ impl server::Handler for Session {
 /// One site's side of a connection.
 pub struct Client {
     pub host_keys: Arc<HostKeys>,
-    pub logins: FakeAuthentication,
+    pub logins: Arc<FakeAuthentication>,
     pub profile: ConnectionProfile,
 }
 
@@ -347,10 +351,11 @@ impl Client {
             ("host", address.ip().to_string()),
             ("port", address.port().to_string()),
             ("user", "site".to_owned()),
+            ("path", "/srv/site".to_owned()),
         ];
         Self {
             host_keys,
-            logins: FakeAuthentication::default(),
+            logins: Arc::default(),
             profile: ConnectionProfile {
                 id: ProfileId::random(),
                 site_id: SiteId::random(),
@@ -391,8 +396,13 @@ impl Client {
     }
 
     pub async fn open_within(&self, context: &RunContext) -> Result<SshConnection> {
-        let result =
-            SshConnection::open(&self.profile, &self.logins, &self.host_keys, context).await;
+        let result = SshConnection::open(
+            &self.profile,
+            self.logins.as_ref(),
+            &self.host_keys,
+            context,
+        )
+        .await;
         if let Err(error) = &result {
             assert!(!format!("{error:?}").contains(SECRET_MARKER));
             assert!(!error.message.is_empty());

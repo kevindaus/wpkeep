@@ -1,0 +1,226 @@
+//! Tests against OpenSSH and WordPress in a container. They only run through
+//! `tests/server/run.sh`.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use serde_json::json;
+use wpkeep_core::{
+    contracts::{
+        Adapter, AdapterSession, CapabilityState, ErrorCode, IdentityStrength, Operation, Result,
+        RunContext, WpKeepError,
+    },
+    operations::{PhpSource, PluginsList, PluginsListOutput, SystemInfo, SystemInfoOutput},
+};
+use wpkeep_testkit::{AdapterUnderTest, broken_adapter_rules};
+
+use crate::{
+    SshAdapter, SshConnection,
+    command::Command,
+    support::{Client, context, password},
+};
+
+const LIMIT: Duration = Duration::from_secs(60);
+const TRICKY: &str = "/home/site/it's $(touch $HOME/injected) a site";
+const NETWORK: &str = "/home/other/www";
+const SLOW: &str = "/home/site/slow";
+
+async fn client(user: &str, folder: &str) -> Client {
+    let mut client = Client::new(address("WPKEEP_TEST_SERVER"));
+    client.use_key("ed25519");
+    client.accept_server().await;
+    set(&mut client, "user", user);
+    set(&mut client, "path", folder);
+    client
+}
+
+fn address(name: &str) -> std::net::SocketAddr {
+    std::env::var(name).unwrap().parse().unwrap()
+}
+
+fn set(client: &mut Client, name: &str, value: &str) {
+    client.profile.settings.insert(name.into(), value.into());
+}
+
+async fn open(client: &Client) -> Result<Box<dyn AdapterSession>> {
+    SshAdapter::new(client.host_keys.clone())
+        .open(&client.profile, client.logins.clone(), &context(LIMIT))
+        .await
+}
+
+async fn plugins(session: &dyn AdapterSession, context: &RunContext) -> Result<PluginsListOutput> {
+    let value = session.run(&PluginsList::ID, json!({}), context).await?;
+    Ok(serde_json::from_value(value).unwrap())
+}
+
+async fn identify_error(client: &Client) -> WpKeepError {
+    let session = open(client).await.unwrap();
+    let error = session.identify(&context(LIMIT)).await.unwrap_err();
+    assert!(!error.message.contains(password().as_str()));
+    error
+}
+
+/// What `program` prints on the server, run by root.
+async fn as_root(program: Command) -> String {
+    let root = client("root", TRICKY).await;
+    let connection: SshConnection = root.open().await.unwrap();
+    let output = connection.run(&program, &context(LIMIT)).await.unwrap();
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_follows_every_adapter_rule() {
+    for user in ["site", "root"] {
+        let mut client = client(user, TRICKY).await;
+        let right = client.profile.clone();
+        client.use_password("wpkeep-fake-secret-wrong");
+        let wrong_credential = client.profile.credential.unwrap();
+        let test = AdapterUnderTest {
+            adapter: Arc::new(SshAdapter::new(client.host_keys.clone())),
+            profile: right,
+            authentication: client.logins.clone(),
+            wrong_credential,
+            read: PluginsList::ID,
+            input: json!({}),
+        };
+        assert_eq!(broken_adapter_rules(&test).await, Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_shows_a_site_as_it_is() {
+    for user in ["site", "root"] {
+        let session = open(&client(user, TRICKY).await).await.unwrap();
+        let context = context(LIMIT);
+
+        let identity = session.identify(&context).await.unwrap();
+        assert_eq!(identity.home_url, "https://tricky.test");
+        assert_eq!(identity.strength, IdentityStrength::Verified);
+        assert_eq!(identity.database_hash.unwrap().len(), 64);
+
+        let info = session.run(&SystemInfo::ID, json!({}), &context).await;
+        let info: SystemInfoOutput = serde_json::from_value(info.unwrap()).unwrap();
+        assert_eq!(info.wordpress_version, "7.0");
+        assert!(info.php_version.starts_with("8.3.") || info.php_version.starts_with("7.4."));
+        assert_eq!(info.php_source, PhpSource::CommandLine);
+        assert!(!info.multisite);
+
+        let list = plugins(session.as_ref(), &context).await.unwrap().plugins;
+        let noisy = list.iter().find(|p| p.file == "noisy/noisy.php").unwrap();
+        assert_eq!(noisy.name, "Noisy, \"the\" <b>[one]</b>");
+        assert!(noisy.active);
+        assert!(list.iter().any(|plugin| !plugin.active));
+        assert!(list.iter().all(|plugin| plugin.name != "Always on"));
+    }
+
+    let traces = Command::tool("find")
+        .option("/home/site")
+        .option("/root")
+        .option("-maxdepth")
+        .option("2")
+        .option("(")
+        .option("-name")
+        .option("empty")
+        .option("-o")
+        .option("-name")
+        .option("trapped")
+        .option("-o")
+        .option("-name")
+        .option("injected")
+        .option(")");
+    // The empty folder shows that the search itself works.
+    assert_eq!(as_root(traces).await, "/home/site/empty\n");
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_recognizes_a_network() {
+    let session = open(&client("root", NETWORK).await).await.unwrap();
+    let context = context(LIMIT);
+    let info = session.run(&SystemInfo::ID, json!({}), &context).await;
+    assert_eq!(info.unwrap()["multisite"], true);
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_problems_are_told_apart() {
+    for (user, folder, code) in [
+        ("site", "/home/site/empty", ErrorCode::InvalidInput),
+        ("root", "/home/site/empty", ErrorCode::InvalidInput),
+        ("site", "/home/site/missing", ErrorCode::InvalidInput),
+        ("site", NETWORK, ErrorCode::PermissionDenied),
+        ("root", "/srv/roots", ErrorCode::PermissionDenied),
+        ("site", "/home/site/broken", ErrorCode::WordpressError),
+        ("root", "/home/site/broken", ErrorCode::WordpressError),
+    ] {
+        let error = identify_error(&client(user, folder).await).await;
+        assert_eq!(error.code, code, "{user} {folder}: {}", error.message);
+    }
+
+    for wp_cli in ["/opt/nothing", "/opt/old/wp", "/etc/passwd"] {
+        for user in ["site", "root"] {
+            let mut client = client(user, TRICKY).await;
+            set(&mut client, "wp_cli", wp_cli);
+            let error = identify_error(&client).await;
+            assert_eq!(error.code, ErrorCode::Unsupported, "{user} {wp_cli}");
+        }
+    }
+
+    let mut transfer_only = client("files", TRICKY).await;
+    transfer_only.use_password(&password());
+    let start = Instant::now();
+    let error = identify_error(&transfer_only).await;
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_probe_explains_a_broken_site() {
+    let broken = client("site", "/home/site/broken").await;
+    let session = open(&broken).await.unwrap();
+    let reports = session.probe(&[PluginsList::ID], &context(LIMIT)).await;
+    let reports = reports.unwrap();
+    assert_eq!(reports[0].state, CapabilityState::Unavailable);
+    assert!(reports[0].reason.is_some());
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_stops_a_slow_command() {
+    let slow = || {
+        Command::tool("pgrep")
+            .option("-f")
+            .option("home/site/slow.*plugin")
+    };
+    for user in ["site", "root"] {
+        let session = open(&client(user, SLOW).await).await.unwrap();
+        session.identify(&context(LIMIT)).await.unwrap();
+
+        let limited = context(Duration::from_secs(5));
+        let (result, running) = tokio::join!(plugins(session.as_ref(), &limited), async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            as_root(slow()).await
+        });
+        assert_eq!(result.unwrap_err().code, ErrorCode::OperationTimedOut);
+        // The search finds its own shell too, which has the pattern in it.
+        let still = as_root(slow()).await;
+        assert!(running.lines().count() > still.lines().count(), "{user}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let idle = as_root(slow()).await.lines().count();
+        assert_eq!(still.lines().count(), idle, "{user}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_that_hangs_up_after_a_wrong_login_is_a_rejection() {
+    let mut client = Client::new(address("WPKEEP_TEST_STRICT_SERVER"));
+    client.use_password("wpkeep-fake-secret-wrong");
+    client.accept_server().await;
+    assert_eq!(client.error().await.code, ErrorCode::AuthRejected);
+}
