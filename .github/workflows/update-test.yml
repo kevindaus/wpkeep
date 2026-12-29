@@ -1,0 +1,56 @@
+name: Update test
+
+# Installs WPKeep, offers it a newer version and checks that it updates itself.
+on:
+  pull_request:
+    paths:
+      - .github/release/**
+      - .github/test-update.sh
+      - .github/workflows/update-test.yml
+      - src-tauri/src/updates.rs
+      - src-tauri/src/smoke_test.rs
+      - src-tauri/tauri.conf.json
+      - src-tauri/Cargo.toml
+      - package-lock.json
+      - Cargo.lock
+  schedule:
+    - cron: "43 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update:
+    name: Update on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: macOS, os: macos-15 }
+          - { name: Windows, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libfuse2t64 xvfb
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+      - run: npm ci
+      - if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum .github/test-update.sh
+      - if: runner.os != 'Linux'
+        shell: bash
+        run: .github/test-update.sh

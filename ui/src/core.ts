@@ -10,6 +10,7 @@ import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
 import type { SiteView } from "./generated/SiteView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
+import type { UpdateView } from "./generated/UpdateView";
 import type { VaultView } from "./generated/VaultView";
 
 export const appInfo = () => invoke<AppInfo>("app_info");
@@ -49,6 +50,10 @@ export async function systemInfo(site: string, request: string): Promise<SystemI
   return run.result as SystemInfoOutput;
 }
 export const operationCancel = (request: string) => invoke<void>("operation_cancel", { request });
+
+export const updateCheck = () => invoke<UpdateView | null>("update_check");
+/** Restarts WPKeep when it works, so it only ever comes back with an error. */
+export const updateInstall = () => invoke<void>("update_install");
 
 export const onSitesChanged = (listener: () => void) => listen("sites-changed", listener);
 

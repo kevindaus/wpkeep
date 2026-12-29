@@ -5,6 +5,7 @@ pub mod command_names;
 pub mod commands;
 #[cfg(feature = "smoke-test")]
 mod smoke_test;
+pub mod updates;
 pub mod views;
 
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use backend::Backend;
 use commands::Started;
+use updates::Updates;
 
 #[cfg(all(feature = "fake-adapters", not(debug_assertions)))]
 compile_error!("fake adapters must never be part of a release build");
@@ -30,6 +32,8 @@ pub fn run() -> tauri::Result<()> {
     smoke_test::start_timer();
 
     tauri::Builder::default()
+        // Adds no permission: the window can only use the two commands below.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             #[cfg(feature = "smoke-test")]
             let folder = smoke_test::data_folder()?;
@@ -45,7 +49,11 @@ pub fn run() -> tauri::Result<()> {
             if let Ok(backend) = &started {
                 announce_changes(app.handle().clone(), backend);
             }
-            app.manage(Started(started));
+            app.manage(Updates::default());
+            app.manage(Started {
+                backend: started,
+                folder,
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -65,6 +73,8 @@ pub fn run() -> tauri::Result<()> {
             commands::credential_delete,
             commands::operation_run,
             commands::operation_cancel,
+            commands::update_check,
+            commands::update_install,
         ])
         .run(tauri::generate_context!())
 }

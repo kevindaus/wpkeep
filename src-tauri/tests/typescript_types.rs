@@ -6,7 +6,9 @@
 use std::{fs, path::Path};
 
 use ts_rs::{Config, TS};
-use wpkeep::views::{AppInfo, ErrorView, ProfileView, RunView, SiteForm, SiteView, VaultView};
+use wpkeep::views::{
+    AppInfo, ErrorView, ProfileView, RunView, SiteForm, SiteView, UpdateView, VaultView,
+};
 use wpkeep_core::{
     contracts::{
         ConnectionStatus, CredentialKind, Environment, ErrorCode, ProfileState, UserAction,
@@ -45,6 +47,7 @@ fn generated_types_are_current() {
     check::<RunView>();
     check::<SiteForm>();
     check::<SiteView>();
+    check::<UpdateView>();
     check::<VaultView>();
     check::<ConnectionStatus>();
     check::<CredentialKind>();

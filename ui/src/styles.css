@@ -147,3 +147,10 @@ button:disabled {
 .site .status.testing {
   color: var(--warn);
 }
+
+.notes {
+  max-height: 12rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}

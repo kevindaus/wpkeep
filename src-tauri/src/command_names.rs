@@ -17,4 +17,6 @@ pub const COMMAND_NAMES: &[&str] = &[
     "credential_delete",
     "operation_run",
     "operation_cancel",
+    "update_check",
+    "update_install",
 ];

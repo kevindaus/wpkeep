@@ -72,16 +72,12 @@ impl Database {
 /// Hides site names and addresses from other accounts on the computer. SQLite
 /// gives its temporary files the same permissions. On Windows, the user's data
 /// folder is already private.
-fn keep_private(path: &Path) -> Result<()> {
+pub(crate) fn keep_private(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
-            |error| {
-                tracing::error!(kind = ?error.kind(), "could not protect the database file");
-                failure()
-            },
-        )?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(file_failed)?;
     }
     let _ = path;
     Ok(())
@@ -113,8 +109,13 @@ impl From<rusqlite::Error> for StorageError {
 }
 
 /// Logs the code only. The full error can repeat stored values.
-fn storage_failed(error: rusqlite::Error) -> WpKeepError {
+pub(crate) fn storage_failed(error: rusqlite::Error) -> WpKeepError {
     tracing::error!(code = ?error.sqlite_error_code(), "database error");
+    failure()
+}
+
+pub(crate) fn file_failed(error: std::io::Error) -> WpKeepError {
+    tracing::error!(kind = ?error.kind(), "could not write a database file");
     failure()
 }
 

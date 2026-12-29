@@ -177,6 +177,43 @@ async fn a_running_operation_can_be_cancelled_by_its_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_update_waits_for_running_work_and_holds_back_new_work() {
+    let computer = Computer::new();
+    let app = Arc::new(computer.start().await);
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    assert!(php_version(&app, site).await.is_ok());
+    computer.ssh.set_delay(Duration::from_millis(500));
+
+    let running = tokio::spawn({
+        let app = app.clone();
+        async move { php_version(&app, site).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let waiting = app.wait_until_idle();
+    tokio::pin!(waiting);
+    let early = tokio::time::timeout(Duration::from_millis(50), &mut waiting).await;
+    assert!(early.is_err(), "the operation was still running");
+
+    let run = || app.run("new".to_owned(), site, SystemInfo::ID, json!({}));
+    assert_eq!(run().await.unwrap_err().code, ErrorCode::UpdateFailed);
+    let idle = waiting.await;
+    assert!(running.await.unwrap().is_ok());
+    assert_eq!(run().await.unwrap_err().code, ErrorCode::UpdateFailed);
+
+    // The update failed, so work goes on.
+    drop(idle);
+    assert!(run().await.unwrap().result.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_updated_app_can_start_before_the_old_one_has_closed() {
+    let computer = Computer::new();
+    let old = computer.start().await;
+    old.make_way();
+    let _new = computer.start().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_second_copy_of_the_app_is_refused() {
     let computer = Computer::new();
     let _first = computer.start().await;

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import { App } from "./App";
 import type { SiteView } from "./generated/SiteView";
@@ -41,7 +41,13 @@ type Calls = [string, unknown][];
 function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
   const calls: Calls = [];
   const standard: typeof answers = {
-    app_info: () => ({ name: "WPKeep", version: "1.2.3", connection_kinds: ["ssh", "agent"] }),
+    app_info: () => ({
+      name: "WPKeep",
+      version: "1.2.3",
+      connection_kinds: ["ssh", "agent"],
+      updates: true,
+    }),
+    update_check: () => null,
     vault_status: () => "ready",
     site_list: () => [site],
   };
@@ -161,4 +167,61 @@ test("asks for a new passphrase twice", async () => {
   await waitFor(() =>
     expect(calls).toContainEqual(["vault_unlock", { passphrase: "a long passphrase" }]),
   );
+});
+
+const update = { version: "1.3.0", notes: "<b>Faster</b> connections" };
+
+test("offers an update and installs it only when asked", async () => {
+  const calls = core({ update_check: () => update, update_install: () => new Promise(() => {}) });
+  render(<App />);
+  expect(await screen.findByText("WPKeep 1.3.0 is available")).toBeTruthy();
+  // Release notes are not signed, so they must never become part of the page.
+  expect(screen.getByText("<b>Faster</b> connections")).toBeTruthy();
+  expect(calls.some(([command]) => command === "update_install")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Update and restart" }));
+  await waitFor(() => expect(calls.some(([command]) => command === "update_install")).toBe(true));
+});
+
+test("keeps the update on offer when installing it fails", async () => {
+  core({
+    update_check: () => update,
+    update_install: failWith("UPDATE_FAILED", "WPKeep could not download the update."),
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Update and restart" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("could not download");
+  expect(screen.getByRole("button", { name: "Update and restart" })).toBeTruthy();
+});
+
+test("mentions a failed check only when the user asked for it", async () => {
+  core({ update_check: failWith("UPDATE_FAILED", "WPKeep could not check for updates.") });
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Check for updates" });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(button);
+  expect((await screen.findByRole("alert")).textContent).toContain("could not check");
+});
+
+test("looks for updates again every four hours", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const calls = core();
+    const checks = () => calls.filter(([command]) => command === "update_check").length;
+    render(<App />);
+    await vi.waitFor(() => expect(checks()).toBe(1));
+    vi.advanceTimersByTime(4 * 60 * 60 * 1000);
+    await vi.waitFor(() => expect(checks()).toBe(2));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("offers an update even when the app could not start", async () => {
+  core({
+    site_list: failWith("STORAGE_FAILED", "WPKeep couldn't read its own data."),
+    update_check: () => update,
+  });
+  render(<App />);
+  expect(await screen.findByRole("button", { name: "Update and restart" })).toBeTruthy();
 });

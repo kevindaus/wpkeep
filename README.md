@@ -47,3 +47,5 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 | `src-tauri` | App startup and the commands the interface may call |
 | `ui` | The interface |
 | `docs/adr` | Architecture decisions and the reasons for them |
+
+[Releasing WPKeep](docs/releasing.md) explains how a new version reaches installed copies.

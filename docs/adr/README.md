@@ -12,3 +12,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 8. [Build a minimal dispatcher in Phase 2](0008-minimal-dispatcher-in-phase-2.md)
 9. [Offer manual upload before FTPS](0009-manual-upload-before-ftps.md)
 10. [Build the desktop app on Tauri 2](0010-tauri-2.md)
+11. [Update the app from GitHub releases](0011-updates-from-github-releases.md)

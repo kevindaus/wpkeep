@@ -3,11 +3,12 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
 
 use serde_json::Value;
+use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
 use wpkeep_core::{
     connections::{ConnectionManager, Services},
@@ -29,8 +30,10 @@ pub struct Backend {
     /// Set when the passphrase vault is in use.
     passphrase: Option<Arc<PassphraseVault>>,
     running: Mutex<HashMap<String, CancellationToken>>,
+    /// Shared by the operations that run, and taken whole by an update.
+    activity: RwLock<()>,
     /// Held until the app closes. See [`only_copy`].
-    _lock: File,
+    lock: File,
 }
 
 /// The connections this build offers.
@@ -76,7 +79,8 @@ impl Backend {
         let lock = only_copy(folder)?;
         // The app can work without a log, but not without its data.
         let _ = wpkeep_infra::logging::start(&folder.join("logs"));
-        let database = Database::open(&folder.join("wpkeep.db"))?;
+        let database = Database::open(&database_file(folder))?;
+        wpkeep_infra::remove_old_backup(&database_file(folder));
 
         let passphrase = Arc::new(PassphraseVault::new(database.clone()));
         let system = Arc::new(OsVault::default());
@@ -104,7 +108,7 @@ impl Backend {
         adapters: Vec<Arc<dyn Adapter>>,
     ) -> Result<Self> {
         let lock = only_copy(folder)?;
-        let database = Database::open(&folder.join("wpkeep.db"))?;
+        let database = Database::open(&database_file(folder))?;
         Self::with_vault(lock, database, vault, None, adapters).await
     }
 
@@ -141,7 +145,8 @@ impl Backend {
             vault,
             passphrase,
             running: Mutex::default(),
-            _lock: lock,
+            activity: RwLock::default(),
+            lock,
         })
     }
 
@@ -175,6 +180,12 @@ impl Backend {
         operation: OperationId,
         input: Value,
     ) -> Result<Outcome<Value>> {
+        let _active = self.activity.try_read().map_err(|_| {
+            WpKeepError::harmless(
+                ErrorCode::UpdateFailed,
+                "WPKeep is about to restart for an update. Try again after that.",
+            )
+        })?;
         let connection = self.dispatcher.connection(site)?;
         let options = ExecuteOptions::default();
         self.running()
@@ -191,14 +202,31 @@ impl Backend {
         }
     }
 
+    /// Refuses new operations and waits for the running ones to end. Work can
+    /// start again once the returned guard is dropped.
+    pub async fn wait_until_idle(&self) -> RwLockWriteGuard<'_, ()> {
+        self.activity.write().await
+    }
+
+    /// Lets the next copy of the app start before this one has fully closed.
+    pub fn make_way(&self) {
+        let _ = self.lock.unlock();
+    }
+
     fn running(&self) -> std::sync::MutexGuard<'_, HashMap<String, CancellationToken>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
+/// The file in `folder` that holds everything the user saved.
+#[must_use]
+pub fn database_file(folder: &Path) -> PathBuf {
+    folder.join("wpkeep.db")
+}
+
 /// Two copies of the app would not know about each other's operations, and
 /// could change the same site at once.
-fn only_copy(folder: &Path) -> Result<File> {
+pub(crate) fn only_copy(folder: &Path) -> Result<File> {
     let file = File::options()
         .create(true)
         .truncate(false)
