@@ -26,9 +26,9 @@ use crate::{
     show::show_in_folder,
     updates::{self, Updates},
     views::{
-        AppInfo, BackupSettingsView, BackupView, ErrorView, HostKeyView, LogLineView,
-        OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
-        SoftwareView, UpdateView, VaultView,
+        AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
+        ErrorView, HostKeyView, LogLineView, OtherSiteView, RecoveryCodeView, RestoreView, RunView,
+        SiteBackupView, SiteForm, SiteView, SoftwareView, UpdateView, VaultView,
     },
 };
 
@@ -157,7 +157,7 @@ pub async fn profile_remove(app: State<'_, Started>, profile: ProfileId) -> Answ
 
 #[tauri::command]
 pub async fn profile_test(app: State<'_, Started>, profile: ProfileId) -> Answer {
-    Ok(app.backend()?.connections.test_profile(profile).await?)
+    Ok(app.backend()?.test_profile(profile).await?)
 }
 
 #[tauri::command]
@@ -263,11 +263,7 @@ pub fn identity_offered(
 
 #[tauri::command]
 pub async fn identity_accept(app: State<'_, Started>, profile: ProfileId, finding: Uuid) -> Answer {
-    Ok(app
-        .backend()?
-        .connections
-        .accept_other_site(profile, finding)
-        .await?)
+    Ok(app.backend()?.accept_other_site(profile, finding).await?)
 }
 
 #[tauri::command]
@@ -277,6 +273,72 @@ pub async fn credential_delete(app: State<'_, Started>, profile: ProfileId) -> A
         .connections
         .delete_credential(profile)
         .await?)
+}
+
+/// Makes a new agent for a site, and saves it as a ZIP file where the user
+/// wants it. Answers `false` if the user chose nothing.
+#[tauri::command]
+pub async fn agent_save_zip(
+    app: State<'_, Started>,
+    window: tauri::WebviewWindow,
+    site: SiteId,
+    address: String,
+) -> Answer<bool> {
+    let backend = app.backend()?;
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Save the WPKeep agent")
+        .set_file_name("wpkeep-agent.zip")
+        .save_file(move |file| {
+            let _ = send.send(file);
+        });
+    let Some(target) = path(chosen.await) else {
+        return Ok(false);
+    };
+    backend.save_agent(site, &address, &target).await?;
+    Ok(true)
+}
+
+/// Makes a new agent, and puts it on the site over SSH.
+#[tauri::command]
+pub async fn agent_install(app: State<'_, Started>, site: SiteId, address: String) -> Answer {
+    Ok(app.backend()?.agents()?.install(site, &address).await?)
+}
+
+/// Asks a new agent which site it is on.
+#[tauri::command]
+pub async fn agent_check(app: State<'_, Started>, profile: ProfileId) -> Answer<AgentSiteView> {
+    Ok(app.backend()?.agents()?.check(profile).await?.into())
+}
+
+/// Call this once the user has agreed to what `agent_check` found.
+#[tauri::command]
+pub async fn agent_confirm(app: State<'_, Started>, profile: ProfileId) -> Answer {
+    Ok(app.backend()?.agents()?.confirm(profile).await?)
+}
+
+#[tauri::command]
+pub async fn agent_about(app: State<'_, Started>, profile: ProfileId) -> Answer<AgentView> {
+    Ok(app.backend()?.agents()?.about(profile).await?.into())
+}
+
+#[tauri::command]
+pub async fn agent_update(app: State<'_, Started>, profile: ProfileId) -> Answer {
+    Ok(app.backend()?.agents()?.update(profile).await?)
+}
+
+/// With `anyway`, WPKeep forgets an agent that it can't reach.
+#[tauri::command]
+pub async fn agent_remove(
+    app: State<'_, Started>,
+    profile: ProfileId,
+    anyway: bool,
+) -> Answer<AgentRemovedView> {
+    let removed = app.backend()?.agents()?.remove(profile, anyway).await?;
+    Ok(removed.into())
 }
 
 /// Call this once the user has agreed. The answer works once, soon, and only

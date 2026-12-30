@@ -1,6 +1,6 @@
 # WPKeep Agent
 
-A small PHP program that lets the WPKeep app read a WordPress site that has no SSH. It isn't finished: it works in tests, and the app has no screen for it yet. It never changes a site.
+A small PHP program that lets the WPKeep app read a WordPress site that has no SSH. It never changes a site. The app adds it with **Add WPKeep agent** on a site's page. It works in tests, and nobody has used it on a real site yet.
 
 It needs PHP 7.4, WordPress 6.0 or newer, and HTTPS. It checks signatures with PHP's sodium library, or with the copy that comes with WordPress.
 
@@ -15,7 +15,7 @@ It needs PHP 7.4, WordPress 6.0 or newer, and HTTPS. It checks signatures with P
 - The only code that the agent writes is its own newer version, and only if its maker signed it. [Agent releases](../docs/agent-releases.md) says how.
 - The agent calls only the functions listed in `tests/forbidden.php`. Adding one there is a security decision.
 
-[ADR 23](../docs/adr/0023-agent-requests.md) has the reasons. [ADR 24](../docs/adr/0024-reading-through-the-agent.md) says how it starts WordPress, and [ADR 25](../docs/adr/0025-installing-the-agent.md) how it is installed, paired and removed. [ADR 26](../docs/adr/0026-agent-updates.md) covers updates and new keys.
+[ADR 23](../docs/adr/0023-agent-requests.md) has the reasons. [ADR 24](../docs/adr/0024-reading-through-the-agent.md) says how it starts WordPress, and [ADR 25](../docs/adr/0025-installing-the-agent.md) how it is installed, paired and removed. [ADR 26](../docs/adr/0026-agent-updates.md) covers updates and new keys, and [ADR 27](../docs/adr/0027-agent-in-the-app.md) how the app uses it.
 
 ## Files on a site
 

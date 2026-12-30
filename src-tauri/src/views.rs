@@ -7,6 +7,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use ts_rs::TS;
 use uuid::Uuid;
+use wpkeep_agent::{AgentAbout, FoundSite, Removal};
 use wpkeep_core::{
     connections::{LogKind, LogLine, SiteDetails, SiteSnapshot},
     contracts::{
@@ -143,6 +144,64 @@ impl From<LogLine> for LogLineView {
             },
             text: line.text,
         }
+    }
+}
+
+/// What a new agent says about its site. The user decides whether it is the
+/// right one.
+#[derive(Debug, Serialize, TS)]
+pub struct AgentSiteView {
+    pub address: String,
+    pub name: String,
+    pub wordpress_version: String,
+    pub php_version: String,
+    /// The address that WPKeep knows, if the agent is on another site.
+    pub instead_of: Option<String>,
+}
+
+impl From<FoundSite> for AgentSiteView {
+    fn from(FoundSite { site, instead_of }: FoundSite) -> Self {
+        Self {
+            address: site.identity.home_url,
+            name: site.name,
+            wordpress_version: site.wordpress_version,
+            php_version: site.php_version,
+            instead_of,
+        }
+    }
+}
+
+/// An agent that is in use.
+#[derive(Debug, Serialize, TS)]
+pub struct AgentView {
+    pub address: String,
+    pub folder: String,
+    pub version: String,
+    /// The newer version that this copy of WPKeep can give it.
+    pub update: Option<String>,
+}
+
+impl From<AgentAbout> for AgentView {
+    fn from(about: AgentAbout) -> Self {
+        Self {
+            address: about.address,
+            folder: about.folder,
+            version: about.version,
+            update: about.update,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct AgentRemovedView {
+    pub folder: String,
+    /// If not, the user has to delete the folder.
+    pub is_gone: bool,
+}
+
+impl From<Removal> for AgentRemovedView {
+    fn from(Removal { folder, is_gone }: Removal) -> Self {
+        Self { folder, is_gone }
     }
 }
 

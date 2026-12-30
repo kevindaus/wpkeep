@@ -15,7 +15,7 @@ npm install
 npm run tauri dev
 ```
 
-To try it with two pretend connections, whose password is `demo`:
+To try it with a pretend connection, whose password is `demo`:
 
 ```sh
 npm run tauri dev -- --features fake-adapters
@@ -55,7 +55,7 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 
 | Folder | Holds |
 |---|---|
-| `agent` | The WPKeep Agent, the PHP program for sites without SSH. Not finished, and not in the app yet |
+| `agent` | The WPKeep Agent, the PHP program for sites without SSH |
 | `crates/wpkeep-core` | Contracts and rules. Knows no protocol, storage or interface |
 | `crates/wpkeep-infra` | Storage, the operating system vault and logging |
 | `crates/wpkeep-ssh` | Connections over SSH. The only crate that knows the SSH library |

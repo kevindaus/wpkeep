@@ -65,6 +65,13 @@ impl AgentPlace {
         self.agent
     }
 
+    /// The name of the agent's folder on the site.
+    pub(crate) fn folder(&self) -> &str {
+        let mut parts = self.url.path().rsplit('/');
+        parts.next();
+        parts.next().unwrap_or_default()
+    }
+
     pub(crate) fn host(&self) -> &str {
         self.url.host_str().unwrap_or_default()
     }

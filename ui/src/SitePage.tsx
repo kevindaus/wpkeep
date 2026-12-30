@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { AgentForm } from "./AgentSetup";
 import { Backups } from "./Backups";
 import {
   operationCancel,
@@ -9,6 +10,7 @@ import {
   siteRemove,
   siteUpdate,
 } from "./core";
+import type { AgentRemovedView } from "./generated/AgentRemovedView";
 import type { SiteView } from "./generated/SiteView";
 import { Icon } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
@@ -20,7 +22,7 @@ import { StatusLine } from "./SiteSummary";
 import { SshForm } from "./SshForm";
 import { Tile } from "./Tile";
 import { useAction } from "./useAction";
-import { environments, kindName, needsAttention, sameAddress } from "./words";
+import { environments, hasSsh, kindName, needsAttention, sameAddress } from "./words";
 
 interface Props {
   site: SiteView;
@@ -40,7 +42,10 @@ interface Props {
 /** Everything about one site. */
 export function SitePage(props: Props) {
   const { site, others, kinds, hidden, onFind, login, software, readSoftware } = props;
-  const [open, setOpen] = useState<"edit" | "remove" | "ssh" | undefined>(login && "ssh");
+  const [open, setOpen] = useState<"edit" | "remove" | "ssh" | "agent" | undefined>(
+    login && "ssh",
+  );
+  const [removedAgent, setRemovedAgent] = useState<AgentRemovedView>();
   const [request, setRequest] = useState<string>();
   const { busy, error, run } = useAction();
   const reading = useAction();
@@ -190,6 +195,7 @@ export function SitePage(props: Props) {
           name={site.name}
           isLive={site.environment === "production"}
           canBackUp={canRead}
+          hasSsh={hasSsh(site)}
           onRestored={() => void readDetails()}
         />
 
@@ -200,12 +206,34 @@ export function SitePage(props: Props) {
           {site.profiles.length > 0 && (
             <ul className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
               {site.profiles.map((profile) => (
-                <ProfileRow key={profile.id} profile={profile} paused={site.paused} />
+                <ProfileRow
+                  key={profile.id}
+                  profile={profile}
+                  site={site}
+                  onNewAgent={() => setOpen("agent")}
+                  onAgentRemoved={setRemovedAgent}
+                />
               ))}
             </ul>
           )}
           {error && <ErrorNote>{error}</ErrorNote>}
 
+          {removedAgent && (
+            <div className="notice" role="status">
+              <p>
+                {removedAgent.is_gone
+                  ? "The agent is gone from the site."
+                  : `WPKeep deleted its key, so nobody can use the agent, but its files may still be on the site. Delete the folder ${removedAgent.folder} next to wp-load.php.`}
+              </p>
+              <button className="btn" onClick={() => setRemovedAgent(undefined)}>
+                Close
+              </button>
+            </div>
+          )}
+
+          {open === "agent" && (
+            <AgentForm site={site} hasSsh={hasSsh(site)} onClose={() => setOpen(undefined)} />
+          )}
           {open === "ssh" && (
             <SshForm
               login={login}
@@ -220,6 +248,12 @@ export function SitePage(props: Props) {
                 itself doesn't change. Backup files stay on this computer, but WPKeep no longer
                 lists them.
               </p>
+              {site.profiles.some((profile) => profile.kind === "agent") && (
+                <p>
+                  The WPKeep agent stays on the website, where nobody can use it. To delete it too,
+                  remove it under Connection first.
+                </p>
+              )}
               <div className="toolbar">
                 <button
                   className="btn btn-danger"
@@ -241,7 +275,9 @@ export function SitePage(props: Props) {
                   className="btn"
                   disabled={busy}
                   onClick={() =>
-                    kind === "ssh" ? setOpen("ssh") : run(() => profileAdd(site.id, kind, {}))
+                    kind === "ssh" || kind === "agent"
+                      ? setOpen(kind)
+                      : run(() => profileAdd(site.id, kind, {}))
                   }
                 >
                   <Icon name="plus" />

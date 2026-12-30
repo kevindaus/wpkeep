@@ -7,9 +7,10 @@ use std::{fs, path::Path};
 
 use ts_rs::{Config, TS};
 use wpkeep::views::{
-    AppInfo, BackupProgress, BackupSettingsView, BackupStage, BackupView, ErrorView, HostKeyView,
-    LogLineView, OtherSiteView, ProfileView, RecoveryCodeView, RestoreStage, RestoreView, RunView,
-    SiteBackupView, SiteForm, SiteView, SoftwareView, UpdateView, VaultView,
+    AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
+    BackupStage, BackupView, ErrorView, HostKeyView, LogLineView, OtherSiteView, ProfileView,
+    RecoveryCodeView, RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
+    SoftwareView, UpdateView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
@@ -47,6 +48,9 @@ fn check<T: TS + 'static>() {
 
 #[test]
 fn generated_types_are_current() {
+    check::<AgentRemovedView>();
+    check::<AgentSiteView>();
+    check::<AgentView>();
     check::<AppInfo>();
     check::<BackupProgress>();
     check::<BackupSchedule>();

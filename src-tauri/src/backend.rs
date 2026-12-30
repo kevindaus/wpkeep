@@ -14,6 +14,8 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use wpkeep_agent::{AgentClient, AgentRelease, SiteAgents, agent_zip};
 use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, OtherSite, Services},
     contracts::{
@@ -42,6 +44,8 @@ const LARGEST_KEY_FILE: u64 = 64 * 1024;
 pub struct Backend {
     pub connections: Arc<ConnectionManager>,
     pub backups: Arc<Backups>,
+    /// Nothing if this computer can't make secure connections to websites.
+    agents: Option<SiteAgents>,
     host_keys: Arc<HostKeys>,
     dispatcher: Arc<Dispatcher>,
     database: Database,
@@ -106,10 +110,23 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
                 .with_backup([(BackupPart::Database, b"-- A pretend database\n".to_vec())]),
             )
         };
-        vec![fake(AdapterKind::SSH), fake(AdapterKind::AGENT)]
+        vec![fake(AdapterKind::SSH)]
     }
     #[cfg(not(feature = "fake-adapters"))]
-    vec![Arc::new(wpkeep_ssh::SshAdapter::new(host_keys.clone()))]
+    {
+        let ssh = wpkeep_ssh::SshAdapter::new(host_keys.clone());
+        let mut adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(ssh)];
+        if let Some(client) = agent_client() {
+            adapters.push(Arc::new(wpkeep_agent::AgentAdapter::new(client)));
+        }
+        adapters
+    }
+}
+
+fn agent_client() -> Option<AgentClient> {
+    AgentClient::new()
+        .inspect_err(|error| tracing::error!(code = ?error.code, "agents can't be used"))
+        .ok()
 }
 
 impl Backend {
@@ -176,6 +193,17 @@ impl Backend {
             })
             .await?,
         );
+        let agents = agent_client().map(|client| {
+            SiteAgents::new(
+                client,
+                connections.clone(),
+                credentials.clone(),
+                credentials.clone(),
+                AgentRelease::shipped()
+                    .inspect_err(|error| tracing::warn!(%error, "agents can't be updated"))
+                    .ok(),
+            )
+        });
         let registry = Registry::standard().map_err(|error| {
             tracing::error!(%error, "an operation is defined wrongly");
             WpKeepError::harmless(ErrorCode::Unsupported, "This copy of WPKeep is faulty.")
@@ -197,6 +225,7 @@ impl Backend {
             dispatcher,
             database,
             connections,
+            agents,
             host_keys,
             vault,
             passphrase,
@@ -265,6 +294,56 @@ impl Backend {
         })
     }
 
+    /// The user agreed that this is the site. Its agent has to know it too.
+    pub async fn accept_other_site(&self, profile: ProfileId, finding: Uuid) -> Result<()> {
+        let found = self
+            .connections
+            .other_site(profile)
+            .filter(|other| other.finding == finding)
+            .map(|other| other.found);
+        let used = self.connections.profile(profile)?;
+        let is_agent = used.kind == AdapterKind::AGENT;
+        if let (true, Some(agents), Some(found)) = (is_agent, &self.agents, &found) {
+            agents.accept_site(profile, found).await?;
+        }
+        self.connections.accept_other_site(profile, finding).await?;
+        if let (false, Some(agents), Some(found)) = (is_agent, &self.agents, &found) {
+            agents.accept_too(used.site_id, found).await;
+        }
+        Ok(())
+    }
+
+    /// Adds and removes the agents of sites.
+    pub fn agents(&self) -> Result<&SiteAgents> {
+        self.agents.as_ref().ok_or_else(|| {
+            WpKeepError::harmless(
+                ErrorCode::Unsupported,
+                "This computer can't use WPKeep's agent. The log says why.",
+            )
+        })
+    }
+
+    /// Makes a new agent for a site, and saves it as a ZIP file.
+    pub async fn save_agent(&self, site: SiteId, address: &str, target: &Path) -> Result<()> {
+        let bundle = self.agents()?.make(site, address).await?;
+        fs::write(target, agent_zip(&bundle)?).map_err(|_| {
+            WpKeepError::harmless(
+                ErrorCode::FilesystemError,
+                "WPKeep can't save the file there. Choose another folder.",
+            )
+        })
+    }
+
+    /// Connects again from the beginning.
+    pub async fn test_profile(&self, profile: ProfileId) -> Result<()> {
+        let site = self.connections.profile(profile)?.site_id;
+        let _using = match &self.agents {
+            Some(agents) => Some(agents.ready(site).await),
+            None => None,
+        };
+        self.connections.test_profile(profile).await
+    }
+
     /// Saves a private key for an SSH connection. The file stays as it is, and
     /// the passphrase isn't kept.
     pub async fn import_key(
@@ -314,6 +393,10 @@ impl Backend {
         confirmation: Option<ConfirmationToken>,
     ) -> Result<Outcome<Value>> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        let _using = match &self.agents {
+            Some(agents) => Some(agents.ready(site).await),
+            None => None,
+        };
         let connection = self.dispatcher.connection(site)?;
         let options = ExecuteOptions {
             confirmation,

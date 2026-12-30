@@ -16,8 +16,7 @@ pub(super) fn reconcile(
         (_, IdentityStrength::PathOnly) => Some(known.clone()),
         (IdentityStrength::PathOnly, IdentityStrength::Verified) => Some(found),
         (IdentityStrength::Verified, IdentityStrength::Verified) => {
-            let same = same_address(&known.home_url, &found.home_url)
-                && agree(known.database_hash.as_ref(), found.database_hash.as_ref())
+            let same = is_same_site(known, &found)
                 && agree(known.agent_id.as_ref(), found.agent_id.as_ref());
             same.then(|| InstallationIdentity {
                 home_url: known.home_url.clone(),
@@ -27,6 +26,14 @@ pub(super) fn reconcile(
             })
         }
     }
+}
+
+/// Whether both have the same address and database. For a new agent, whose
+/// own ID can't be known yet.
+#[must_use]
+pub fn is_same_site(known: &InstallationIdentity, found: &InstallationIdentity) -> bool {
+    same_address(&known.home_url, &found.home_url)
+        && agree(known.database_hash.as_ref(), found.database_hash.as_ref())
 }
 
 /// A value that only one side knows proves nothing.

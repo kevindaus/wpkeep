@@ -75,6 +75,7 @@ function show(answers: Answers, canBackUp = true, forAll = false) {
         name="Corner Bakery"
         isLive
         canBackUp={canBackUp}
+        hasSsh
         onRestored={() => calls.push(["restored", null])}
       />
     ),

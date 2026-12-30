@@ -79,12 +79,13 @@ interface Props {
   name: string;
   isLive: boolean;
   canBackUp: boolean;
+  hasSsh: boolean;
   /** The site is another one now, so what is known about it is out of date. */
   onRestored: () => void;
 }
 
 /** What a site's backups are, and what the user can do with them. */
-export function Backups({ site, name, isLive, canBackUp, onRestored }: Props) {
+export function Backups({ site, name, isLive, canBackUp, hasSsh, onRestored }: Props) {
   const [backups, setBackups] = useState<BackupView[]>();
   const [open, setOpen] = useState<"first" | "code" | "file" | "settings">();
   const [settings, setSettings] = useState<BackupSettingsView>();
@@ -161,7 +162,7 @@ export function Backups({ site, name, isLive, canBackUp, onRestored }: Props) {
         ) : (
           <button
             className="btn btn-primary"
-            disabled={!canBackUp || busy || !backups || restores}
+            disabled={!canBackUp || !hasSsh || busy || !backups || restores}
             onClick={() => void start()}
           >
             <Icon name="archive" />
@@ -226,6 +227,9 @@ export function Backups({ site, name, isLive, canBackUp, onRestored }: Props) {
           backups && "This site has no backup yet."
         )}
       </p>
+      {!hasSsh && (
+        <p className="meta">Backing up and restoring need an SSH connection to this site.</p>
+      )}
       {planned && settings && (
         <p className="meta">
           Backed up {planned} while WPKeep is open. The newest {settings.settings.keep} stay.
@@ -304,7 +308,7 @@ export function Backups({ site, name, isLive, canBackUp, onRestored }: Props) {
               key={backup.id}
               backup={backup}
               busy={busy || restores}
-              canRestore={canBackUp && !running}
+              canRestore={canBackUp && hasSsh && !running}
               onAsk={(about) => setQuestion({ about, backup })}
               onRun={(action) => void run(action)}
             />

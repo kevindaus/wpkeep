@@ -4,6 +4,7 @@ import type { PluginsDeactivateInput } from "./generated/PluginsDeactivateInput"
 import type { ThemesActivateInput } from "./generated/ThemesActivateInput";
 import type { UpdateInput } from "./generated/UpdateInput";
 import type { Chip, ListedSite, Software } from "./search";
+import { hasSsh } from "./words";
 
 export type SoftwareChip = Extract<Chip, { kind: "plugin" | "theme" }>;
 
@@ -53,6 +54,7 @@ const versionOf = ({ plugins, themes }: Software, kind: SoftwareChip["kind"], na
 export function plan(site: ListedSite, { verb, target }: Change): Plan {
   const reason = whyNotNow(site) ?? (site.status === "offline" ? "Offline" : undefined);
   if (reason) return { skip: reason };
+  if (!hasSsh(site)) return { skip: "Needs an SSH connection" };
   // A backup reads the site by itself.
   if (target === "site") {
     const last = site.backup?.last_at;
