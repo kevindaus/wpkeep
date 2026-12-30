@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use wpkeep_core::contracts::{ErrorCode, Result, WpKeepError};
 
-use crate::AgentAddress;
+use crate::{AgentAddress, AgentPlace, signing::encode};
 
 /// The names of the settings in a connection profile.
 pub const URL: &str = "url";
@@ -37,5 +37,14 @@ pub fn read(settings: &BTreeMap<String, String>) -> Result<AgentAddress> {
     let key = BASE64_URL_SAFE_NO_PAD
         .decode(get(KEY)?)
         .map_err(|_| invalid())?;
-    AgentAddress::new(get(URL)?, agent, &key)
+    AgentAddress::new(AgentPlace::new(get(URL)?, agent)?, &key)
+}
+
+pub fn write(address: &AgentAddress) -> BTreeMap<String, String> {
+    let place = address.place();
+    BTreeMap::from([
+        (URL.to_owned(), place.url().to_string()),
+        (AGENT.to_owned(), place.agent().to_string()),
+        (KEY.to_owned(), encode(address.key().as_bytes())),
+    ])
 }

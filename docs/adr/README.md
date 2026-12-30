@@ -25,3 +25,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 21. [Copy sites over SSH into encrypted files on this computer](0021-backups.md)
 23. [How the agent decides what to trust](0023-agent-requests.md)
 24. [Read WordPress by starting it quietly](0024-reading-through-the-agent.md)
+25. [Install, pair and remove the agent](0025-installing-the-agent.md)

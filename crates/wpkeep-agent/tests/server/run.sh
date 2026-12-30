@@ -40,13 +40,14 @@ jobs=($!)
 background() { "$@" >"$files/log-${#jobs[@]}" 2>&1 & jobs+=($!); }
 finish() {
   local job
-  for job in "${jobs[@]}"; do wait "$job" || { tail -20 "$files"/log-*; return 1; }; done
+  for job in "${jobs[@]}"; do wait "$job" || { tail -n 20 "$files"/log-*; return 1; }; done
   jobs=()
 }
 for image in "$nginx" "$apache" "$database"; do background docker pull --quiet "$image"; done
 for version in 7.4 8.1 8.3 8.5; do
   background docker build --build-arg "PHP=$version" -t "wpkeep-agent-php:$version" tests/server
 done
+background docker build -f tests/server/ssh.Dockerfile -t wpkeep-agent-ssh ../wpkeep-ssh/tests/keys
 background curl -fsSL -o "$files/wp.phar" https://github.com/wp-cli/wp-cli/releases/download/v3.0.1/wp-cli-3.0.1.phar
 get_wordpress() { # version
   curl -fsSL "https://github.com/WordPress/WordPress/archive/refs/tags/$1.tar.gz" | tar -xz -C "$files"
@@ -126,6 +127,8 @@ docker network create "$network" >/dev/null
 start db --env MARIADB_ROOT_PASSWORD=wpkeep-fake-secret-password --env MARIADB_DATABASE=wp --tmpfs /var/lib/mysql "$database"
 start maker --volume "$agent:/agent:ro" --volume "$here/tests/server:/server:ro" wpkeep-agent-php:8.3
 maker=${containers[-1]}
+# PHP may write beside the websites of Nginx only.
+docker exec "$maker" sh -c 'chown -R www-data /files/wordpress-* && mkdir -m 755 /files/nginx /files/apache && chown www-data /files/nginx'
 docker exec "$maker" php /agent/tests/forbidden.php
 timeout 60 bash -c "until docker exec $maker php -r 'exit(@mysqli_connect(\"db\", \"root\", \"wpkeep-fake-secret-password\", \"wp\") ? 0 : 1);' >/dev/null 2>&1; do sleep 0.5; done"
 for kind in "${kinds[@]}"; do
@@ -148,6 +151,8 @@ for kind in "${kinds[@]}"; do
   docker run --rm "${bare[@]}" --volume "$agent:/agent:ro" --volume "$files:/files:ro" \
     --env "SITE=/files/nginx/$kind" "wpkeep-agent-php:${kind%-bare}" php /agent/tests/vectors.php
 done
+start ssh --publish 127.0.0.1::22 wpkeep-agent-ssh
+ssh=$(docker port "${containers[-1]}" 22)
 ports=()
 for ((i = 1; i <= ${#kinds[@]}; i++)); do ports+=(--publish "127.0.0.1::$((8100 + i))"); done
 start nginx "${ports[@]}" --publish 127.0.0.1::8100 --volume "$files/nginx.conf:/etc/nginx/nginx.conf:ro" "$nginx"
@@ -166,7 +171,7 @@ done
 
 address=$(docker port "${containers[-2]}" 8100)
 [[ $(curl -s -o /dev/null -w '%{http_code}' --data '{}' "http://$address/agent/agent.php") == 401 ]]
-grep -q 'refused: not https' "$files/nginx/8.3/agent/state/log.php"
+grep -q 'refused: not https' "$files/nginx/8.3/agent/state/agent-log.php"
 
-WPKEEP_AGENT_TARGETS=$targets WPKEEP_AGENT_PROBLEMS=${with_problems[*]} WPKEEP_AGENT_FILES=$files \
+WPKEEP_AGENT_TARGETS=$targets WPKEEP_AGENT_PROBLEMS=${with_problems[*]} WPKEEP_AGENT_SSH=$ssh WPKEEP_AGENT_FILES=$files \
   cargo test -p wpkeep-agent --lib --locked real_server -- --ignored

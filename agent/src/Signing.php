@@ -63,6 +63,15 @@ final class Signing
         return \ParagonIE_Sodium_Compat::crypto_sign_detached($text, $secretKey);
     }
 
+    /** The second half of it is the public key. */
+    public static function newSecretKey(): string
+    {
+        if (self::hasSodium()) {
+            return sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair());
+        }
+        return \ParagonIE_Sodium_Compat::crypto_sign_secretkey(\ParagonIE_Sodium_Compat::crypto_sign_keypair());
+    }
+
     /** Base64 for addresses and headers, without the "=" at the end. */
     public static function encode(string $bytes): string
     {

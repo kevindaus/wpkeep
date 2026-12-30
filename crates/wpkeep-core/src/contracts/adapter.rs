@@ -12,9 +12,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AdapterKind, Authentication, BackupSink, BackupSource, CapabilityReport, ConnectionProfile,
-    Effect, ErrorCode, InstallationIdentity, OperationId, Result, Risk, RunId, SecretBytes,
-    WpKeepError,
+    AdapterKind, AgentInstaller, Authentication, BackupSink, BackupSource, CapabilityReport,
+    ConnectionProfile, Effect, ErrorCode, InstallationIdentity, OperationId, Result, Risk, RunId,
+    SecretBytes, WpKeepError,
 };
 
 /// Speaks one protocol. Adapters never call each other and never ask the user
@@ -93,6 +93,11 @@ pub trait AdapterSession: Send + Sync {
         input: Value,
         context: &RunContext,
     ) -> Result<Value>;
+
+    /// For a session that can put the agent on its site.
+    fn installer(&self) -> Option<&dyn AgentInstaller> {
+        None
+    }
 
     /// Safe to call more than once.
     async fn close(&self);

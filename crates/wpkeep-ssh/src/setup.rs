@@ -1,6 +1,6 @@
 //! Replaces a password with a key, like `ssh-copy-id`.
 //!
-//! This is the only place where WPKeep writes to a server over SSH.
+//! This is the only place where WPKeep writes outside a site's folders.
 
 use std::sync::Arc;
 

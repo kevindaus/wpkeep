@@ -10,6 +10,7 @@ publish.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
+getrandom.workspace = true
 # The updater already brings both, with the same features.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
@@ -21,11 +22,13 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 wpkeep-core.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+wpkeep-ssh.workspace = true
 wpkeep-testkit.workspace = true
 
 [lints]

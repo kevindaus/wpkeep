@@ -21,6 +21,8 @@ require __DIR__ . '/src/Refused.php';
 require __DIR__ . '/src/PrivateFile.php';
 require __DIR__ . '/src/Settings.php';
 require __DIR__ . '/src/State.php';
+require __DIR__ . '/src/Pairing.php';
+require __DIR__ . '/src/Removal.php';
 require __DIR__ . '/src/Signing.php';
 require __DIR__ . '/src/Request.php';
 require __DIR__ . '/src/WordPress.php';

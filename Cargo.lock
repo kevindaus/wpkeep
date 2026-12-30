@@ -6141,6 +6141,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "ed25519-dalek",
+ "getrandom 0.4.4",
  "rcgen",
  "reqwest",
  "rustls",
@@ -6154,7 +6155,9 @@ dependencies = [
  "url",
  "uuid",
  "wpkeep-core",
+ "wpkeep-ssh",
  "wpkeep-testkit",
+ "zip",
 ]
 
 [[package]]
