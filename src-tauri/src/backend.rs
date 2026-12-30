@@ -12,7 +12,10 @@ use std::{
 use jiff::ZonedDateTime;
 use serde_json::Value;
 use time::OffsetDateTime;
-use tokio::sync::{RwLock, RwLockWriteGuard};
+use tokio::{
+    sync::{RwLock, RwLockWriteGuard},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use wpkeep_agent::{AgentClient, AgentRelease, SiteAgents, agent_zip};
@@ -21,7 +24,8 @@ use wpkeep_core::{
     contracts::{
         Adapter, AdapterKind, BackupId, ConfirmationToken, Connection, CredentialKind,
         CredentialVault, ErrorCode, ExecuteOptions, Operation, OperationId, Outcome, ProfileId,
-        Result, RunStore, SecretBytes, ServerAddress, SiteId, VaultStatus, WpKeepError,
+        Result, RunContext, RunId, RunStore, SecretBytes, ServerAddress, SiteId, VaultStatus,
+        WpKeepError,
     },
     operations::{Dispatcher, PluginsList, Registry, SiteCheck, SystemInfo, ThemesList},
 };
@@ -29,7 +33,8 @@ use wpkeep_infra::{
     Database, EncryptedCredentials, OsVault, PassphraseVault, SavedAnswer, StartedBy,
 };
 
-use wpkeep_ssh::{SshSettings, unlock_key};
+use wpkeep_sftp::{FoundFolder, find_sites};
+use wpkeep_ssh::{Destination, unlock_key};
 
 use crate::{
     backups::Backups,
@@ -38,6 +43,8 @@ use crate::{
 };
 
 const LOOK_AT_SCHEDULE_EVERY: Duration = Duration::from_secs(60);
+/// Includes logging in.
+const LOOK_FOR_SITES: Duration = Duration::from_secs(60);
 /// Larger than any private key.
 const LARGEST_KEY_FILE: u64 = 64 * 1024;
 
@@ -49,6 +56,7 @@ pub struct Backend {
     agents: Option<SiteAgents>,
     pub uptime: Arc<Uptime>,
     host_keys: Arc<HostKeys>,
+    credentials: Arc<EncryptedCredentials>,
     dispatcher: Arc<Dispatcher>,
     database: Database,
     vault: Arc<dyn CredentialVault>,
@@ -117,7 +125,8 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
     #[cfg(not(feature = "fake-adapters"))]
     {
         let ssh = wpkeep_ssh::SshAdapter::new(host_keys.clone());
-        let mut adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(ssh)];
+        let sftp = wpkeep_sftp::SftpAdapter::new(host_keys.clone());
+        let mut adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(ssh), Arc::new(sftp)];
         if let Some(client) = agent_client() {
             adapters.push(Arc::new(wpkeep_agent::AgentAdapter::new(client)));
         }
@@ -220,9 +229,10 @@ impl Backend {
             dispatcher.clone(),
             connections.clone(),
             database.clone(),
-            credentials,
+            credentials.clone(),
         );
         Ok(Self {
+            credentials,
             backups: Arc::new(backups.await?),
             uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
             dispatcher,
@@ -347,7 +357,7 @@ impl Backend {
         self.connections.test_profile(profile).await
     }
 
-    /// Saves a private key for an SSH connection. The file stays as it is, and
+    /// Saves a private key for an SSH or SFTP connection. The file stays as it is, and
     /// the passphrase isn't kept.
     pub async fn import_key(
         &self,
@@ -376,13 +386,51 @@ impl Backend {
 
     fn server(&self, profile: ProfileId) -> Result<ServerAddress> {
         let profile = self.connections.profile(profile)?;
-        if profile.kind != AdapterKind::SSH {
+        if ![AdapterKind::SSH, AdapterKind::SFTP].contains(&profile.kind) {
             return Err(WpKeepError::harmless(
                 ErrorCode::InvalidInput,
-                "This isn't an SSH connection.",
+                "This isn't an SSH or SFTP connection.",
             ));
         }
-        Ok(SshSettings::read(&profile.settings)?.server)
+        Ok(Destination::read(&profile.settings)?.server)
+    }
+
+    /// Looks for WordPress where an SFTP login starts, so that the user can
+    /// choose the site's folder.
+    pub async fn find_sites(&self, profile: ProfileId) -> Result<Vec<FoundFolder>> {
+        let profile = self.connections.profile(profile)?;
+        let context = RunContext::new(RunId::random(), Instant::now() + LOOK_FOR_SITES);
+        find_sites(
+            &profile,
+            self.credentials.as_ref(),
+            &self.host_keys,
+            &context,
+        )
+        .await
+    }
+
+    /// Adds SFTP to a site with the server, folder and login of its SSH
+    /// connection. The two don't depend on each other after that.
+    pub async fn add_sftp_like_ssh(&self, site: SiteId) -> Result<ProfileId> {
+        let ssh = self
+            .connections
+            .site(site)?
+            .profiles
+            .into_iter()
+            .find(|profile| profile.kind == AdapterKind::SSH)
+            .ok_or_else(|| {
+                WpKeepError::harmless(
+                    ErrorCode::InvalidInput,
+                    "This site has no SSH connection to copy.",
+                )
+            })?;
+        let mut settings = ssh.settings;
+        settings.remove("wp_cli");
+        let added = self
+            .connections
+            .add_with_same_login(ssh.id, AdapterKind::SFTP, settings)
+            .await?;
+        Ok(added.id)
     }
 
     /// Runs an operation. `request` is the caller's own name for it, for use

@@ -31,4 +31,4 @@ mod support;
 pub use adapter::SshAdapter;
 pub use connection::SshConnection;
 pub use keys::unlock_key;
-pub use settings::SshSettings;
+pub use settings::{Destination, SshSettings};

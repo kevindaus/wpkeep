@@ -4,7 +4,7 @@ import type { PluginsDeactivateInput } from "./generated/PluginsDeactivateInput"
 import type { ThemesActivateInput } from "./generated/ThemesActivateInput";
 import type { UpdateInput } from "./generated/UpdateInput";
 import type { Chip, ListedSite, Software } from "./search";
-import { hasSsh } from "./words";
+import { canReadSoftware, hasSsh } from "./words";
 
 export type SoftwareChip = Extract<Chip, { kind: "plugin" | "theme" }>;
 
@@ -41,6 +41,7 @@ const activeTheme = ({ themes }: Software) =>
 export function whyNotNow({ paused, status, profiles }: ListedSite): string | undefined {
   if (paused) return "Paused";
   if (!profiles.some((profile) => profile.enabled && profile.has_credential)) return "No login";
+  if (!canReadSoftware({ profiles })) return "Needs SSH or the agent";
   if (status === "action_needed") return "Needs your attention first";
   return undefined;
 }

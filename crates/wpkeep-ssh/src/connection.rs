@@ -1,25 +1,26 @@
 use std::{borrow::Cow, net::Shutdown, sync::Arc, time::Duration};
 
 use russh::{
-    AlgorithmKind, Disconnect, Error,
+    AlgorithmKind, ChannelMsg, Disconnect, Error,
     client::{self, Handle},
     keys::Algorithm,
 };
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::{TcpStream, lookup_host},
     sync::{OnceCell, Semaphore},
 };
 use wpkeep_core::{
     connections::HostKeys,
     contracts::{
-        AdapterKind, Authentication, ConnectionProfile, Effect, ErrorCode, Purpose, Result,
-        RunContext, UserAction, WpKeepError,
+        Authentication, ConnectionProfile, Effect, ErrorCode, Purpose, Result, RunContext,
+        UserAction, WpKeepError,
     },
 };
 
 use crate::{
-    SshSettings,
-    errors::Stop,
+    Destination,
+    errors::{Stop, connection_error},
     host_key::{Gate, algorithms},
     login::Login,
     run::Account,
@@ -65,30 +66,30 @@ impl SshConnection {
     ) -> Result<Self> {
         context
             .limit(Effect::None, async {
-                let settings = SshSettings::read(&profile.settings)?;
+                let to = Destination::read(&profile.settings)?;
                 context.step("Reading the saved login.");
                 // Read first. A locked vault must not cost a connection.
                 let login = login(profile, authentication).await?;
-                Self::log_in(&settings, login, host_keys, context).await
+                Self::log_in(&to, login, host_keys, context).await
             })
             .await
     }
 
     /// Connects with a login that was already read. The caller sets the limits.
     pub(crate) async fn log_in(
-        settings: &SshSettings,
+        to: &Destination,
         login: Login,
         host_keys: &Arc<HostKeys>,
         context: &RunContext,
     ) -> Result<Self> {
-        context.step(format!("Connecting to {}.", settings.server));
-        let mut server = connect(settings, host_keys).await?;
+        context.step(format!("Connecting to {}.", to.server));
+        let mut server = connect(to, host_keys).await?;
         context.step(format!(
             "The server showed the key you accepted. Logging in as {} with {}.",
-            settings.user,
+            to.user,
             login.name()
         ));
-        login.perform(&mut server.handle, &settings.user).await?;
+        login.perform(&mut server.handle, &to.user).await?;
         context.step("Logged in.");
         Ok(Self {
             handle: server.handle,
@@ -96,6 +97,33 @@ impl SshConnection {
             account: OnceCell::new(),
             _socket: server.socket,
         })
+    }
+
+    /// Opens a stream that speaks SFTP. No command runs for it, so this also
+    /// works for accounts that may only transfer files.
+    pub async fn open_sftp(&self) -> Result<impl AsyncRead + AsyncWrite + Unpin + Send + use<>> {
+        let mut channel = self
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(|error| connection_error(&error))?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(|error| connection_error(&error))?;
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Success) => return Ok(channel.into_stream()),
+                Some(ChannelMsg::WindowAdjusted { .. }) => {}
+                None if self.is_closed() => return Err(connection_error(&Error::Disconnect)),
+                _ => {
+                    return Err(WpKeepError::harmless(
+                        ErrorCode::Unsupported,
+                        "This server doesn't offer SFTP to this account.",
+                    ));
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -123,28 +151,28 @@ async fn login(profile: &ConnectionProfile, authentication: &dyn Authentication)
     let purpose = Purpose {
         site_id: profile.site_id,
         profile_id: profile.id,
-        adapter: AdapterKind::SSH,
+        adapter: profile.kind.clone(),
     };
     Login::read(authentication.lease(credential, &purpose).await?)
 }
 
-async fn connect(settings: &SshSettings, host_keys: &Arc<HostKeys>) -> Result<Connected> {
-    let trusted = host_keys.trusted(&settings.server).await?;
-    let first = connect_with(settings, host_keys, algorithms(trusted.as_ref())).await;
+async fn connect(to: &Destination, host_keys: &Arc<HostKeys>) -> Result<Connected> {
+    let trusted = host_keys.trusted(&to.server).await?;
+    let first = connect_with(to, host_keys, algorithms(trusted.as_ref())).await;
     match first {
         // The server no longer has the kind of key that WPKeep knows. Asking
         // for any kind shows the new key, which is then reported as a change.
         Err(Stop::Library(Error::NoCommonAlgo {
             kind: AlgorithmKind::Key,
             ..
-        })) if trusted.is_some() => connect_with(settings, host_keys, algorithms(None)).await,
+        })) if trusted.is_some() => connect_with(to, host_keys, algorithms(None)).await,
         other => other,
     }
     .map_err(Stop::report)
 }
 
 async fn connect_with(
-    settings: &SshSettings,
+    to: &Destination,
     host_keys: &Arc<HostKeys>,
     algorithms: Cow<'static, [Algorithm]>,
 ) -> std::result::Result<Connected, Stop> {
@@ -154,16 +182,16 @@ async fn connect_with(
     config.keepalive_max = MISSED_ANSWERS;
 
     let gate = Gate {
-        server: settings.server.clone(),
+        server: to.server.clone(),
         host_keys: host_keys.clone(),
     };
-    let (stream, socket) = reach(settings).await.map_err(Stop::Refused)?;
+    let (stream, socket) = reach(to).await.map_err(Stop::Refused)?;
     let handle = client::connect_stream(Arc::new(config), stream, gate).await?;
     Ok(Connected { handle, socket })
 }
 
-async fn reach(settings: &SshSettings) -> Result<(TcpStream, Socket)> {
-    let server = &settings.server;
+async fn reach(to: &Destination) -> Result<(TcpStream, Socket)> {
+    let server = &to.server;
     let addresses: Vec<_> = lookup_host((server.host(), server.port()))
         .await
         .map_err(|_| no_such_name())?

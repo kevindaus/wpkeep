@@ -59,7 +59,8 @@ pub async fn set_up_key(
 
     context
         .limit(Effect::Unknown, async {
-            let first = SshConnection::log_in(settings, with_password, host_keys, context).await?;
+            let first =
+                SshConnection::log_in(&settings.to, with_password, host_keys, context).await?;
             context.step("Adding WPKeep's key to ~/.ssh/authorized_keys, for this account only.");
             let added = add(&first, &command, context).await;
             first.close().await;
@@ -68,7 +69,7 @@ pub async fn set_up_key(
             } else {
                 "The key was already there."
             });
-            SshConnection::log_in(settings, with_key, host_keys, context)
+            SshConnection::log_in(&settings.to, with_key, host_keys, context)
                 .await
                 .map_err(after_adding)
         })

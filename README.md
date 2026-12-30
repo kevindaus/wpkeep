@@ -4,7 +4,7 @@ A desktop application for managing many WordPress installations across different
 
 WPKeep is in early development. It connects to WordPress sites over SSH and shows their versions, plugins and themes, and which of them have updates. It can update plugins and themes, switch plugins on and off, and change the theme, on several sites at once. Nothing else on a site can be changed yet.
 
-A server needs WP-CLI 2.10 or newer and an account that can run commands.
+For that, a server needs WP-CLI 2.10 or newer and an account that can run commands. Where that isn't possible, the WPKeep Agent can read a site over HTTPS. Over SFTP, WPKeep can connect to a site's files, which no part of the interface shows yet.
 
 ## Run it
 
@@ -37,6 +37,12 @@ With Docker, this checks SSH and WP-CLI against real servers in containers:
 crates/wpkeep-ssh/tests/server/run.sh
 ```
 
+This checks SFTP against OpenSSH and ProFTPD:
+
+```sh
+crates/wpkeep-sftp/tests/server/run.sh
+```
+
 And this checks the WPKeep Agent on Apache and Nginx, with PHP 7.4 to 8.5:
 
 ```sh
@@ -58,6 +64,7 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 | `agent` | The WPKeep Agent, the PHP program for sites without SSH |
 | `crates/wpkeep-core` | Contracts and rules. Knows no protocol, storage or interface |
 | `crates/wpkeep-infra` | Storage, the operating system vault and logging |
+| `crates/wpkeep-sftp` | Works with a site's files over SFTP. The only crate that knows the SFTP library |
 | `crates/wpkeep-ssh` | Connections over SSH. The only crate that knows the SSH library |
 | `crates/wpkeep-agent` | Reads sites through the agent, with signed requests over HTTPS |
 | `crates/wpkeep-testkit` | Fakes and shared test suites |

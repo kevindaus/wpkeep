@@ -29,3 +29,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 25. [Install, pair and remove the agent](0025-installing-the-agent.md)
 26. [Signed updates of the agent](0026-agent-updates.md)
 27. [The agent in the app](0027-agent-in-the-app.md)
+28. [Work with files over SFTP, inside the site's folder only](0028-sftp.md)

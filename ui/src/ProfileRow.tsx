@@ -7,6 +7,7 @@ import { credentialDelete, profileRemove, profileTest, profileUpdate } from "./c
 import type { AgentRemovedView } from "./generated/AgentRemovedView";
 import type { ProfileView } from "./generated/ProfileView";
 import type { SiteView } from "./generated/SiteView";
+import { FolderChoice } from "./SftpSetup";
 import { Icon } from "./Icon";
 import { LoginForm } from "./LoginForm";
 import { ErrorNote } from "./Note";
@@ -27,6 +28,7 @@ interface Props {
 export function ProfileRow({ profile, site, onNewAgent, onAgentRemoved }: Props) {
   // A connection without a login can't do anything, so ask for it at once.
   const isAgent = profile.kind === "agent";
+  const isServer = profile.kind === "ssh" || profile.kind === "sftp";
   const unpaired = isUnpaired(profile);
   const [open, setOpen] = useState<"login" | "settings" | "details" | "remove" | undefined>(
     profile.has_credential || isAgent ? undefined : "login",
@@ -36,6 +38,7 @@ export function ProfileRow({ profile, site, onNewAgent, onAgentRemoved }: Props)
   const name = kindName(profile.kind);
   const problem = profile.enabled ? profile.last_error : null;
   const asksAboutServer = problem === "HOST_KEY_UNKNOWN" || problem === "HOST_KEY_CHANGED";
+  const asksForFolder = problem === "INVALID_INPUT" && profile.kind === "sftp" && !open;
   const asksAboutSite = problem === "IDENTITY_MISMATCH";
   const toggle = (part: typeof open) => setOpen(open === part ? undefined : part);
 
@@ -78,7 +81,7 @@ export function ProfileRow({ profile, site, onNewAgent, onAgentRemoved }: Props)
               {profile.has_credential ? "Change login" : "Add login"}
             </button>
           )}
-          {profile.kind === "ssh" && (
+          {isServer && (
             <button className="btn" onClick={() => toggle("settings")}>
               Change connection
             </button>
@@ -120,8 +123,9 @@ export function ProfileRow({ profile, site, onNewAgent, onAgentRemoved }: Props)
           onClose={() => setOpen(undefined)}
         />
       )}
-      {open === "settings" && (
+      {open === "settings" && isServer && (
         <SshForm
+          kind={profile.kind === "sftp" ? "sftp" : "ssh"}
           settings={profile.settings}
           save={(settings) => profileUpdate(profile.id, settings, profile.enabled)}
           onClose={() => setOpen(undefined)}
@@ -138,6 +142,7 @@ export function ProfileRow({ profile, site, onNewAgent, onAgentRemoved }: Props)
         unpaired && <AgentPairing profile={profile} site={site} onStartAgain={onNewAgent} />
       )}
       {asksAboutServer && <HostKeyCheck profile={profile} />}
+      {asksForFolder && <FolderChoice profile={profile} />}
       {asksAboutSite && <OtherSiteCheck profile={profile} />}
       {showLog && <ConnectionLog profile={profile.id} name={name} />}
       {/* The state above already explains what these two ask about. */}

@@ -1,0 +1,122 @@
+//! Tests against OpenSSH and ProFTPD in a container. Both refuse every
+//! command. They only run through `tests/server/run.sh`.
+#![allow(clippy::unwrap_used)]
+
+mod support;
+
+use std::{net::SocketAddr, sync::Arc};
+
+use serde_json::json;
+use support::{Client, context, password};
+use wpkeep_core::{
+    contracts::{AdapterSession, ErrorCode, IdentityStrength, Operation, Result},
+    operations::{FileKind, FilesInfo, FilesInfoOutput, FilesList, FilesListOutput, LinkLeads},
+};
+use wpkeep_sftp::find_sites;
+use wpkeep_testkit::{AdapterUnderTest, broken_adapter_rules};
+
+const SITE: &str = "/www/public_html";
+
+async fn client() -> Client {
+    let address: SocketAddr = std::env::var("WPKEEP_TEST_SFTP").unwrap().parse().unwrap();
+    let mut client = Client::new(&address.ip().to_string(), address.port(), "site", SITE);
+    client.use_password(&password());
+    client.accept_server().await;
+    client
+}
+
+async fn list(session: &dyn AdapterSession, path: &str) -> Result<FilesListOutput> {
+    let input = json!({ "path": path });
+    let value = session.run(&FilesList::ID, input, &context()).await?;
+    Ok(serde_json::from_value(value).unwrap())
+}
+
+#[tokio::test]
+#[ignore = "needs the test servers"]
+async fn every_adapter_rule_is_followed() {
+    let mut client = client().await;
+    let right = client.profile.clone();
+    client.use_password("wpkeep-fake-secret-wrong");
+    let test = AdapterUnderTest {
+        adapter: Arc::new(client.adapter()),
+        profile: right,
+        authentication: client.logins.clone(),
+        wrong_credential: client.profile.credential.unwrap(),
+        read: FilesList::ID,
+        input: json!({ "path": "wp-content" }),
+    };
+    assert_eq!(broken_adapter_rules(&test).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+#[ignore = "needs the test servers"]
+async fn a_site_is_found_and_shown() {
+    let mut client = client().await;
+    client.set("path", "");
+    let found = find_sites(
+        &client.profile,
+        client.logins.as_ref(),
+        &client.host_keys,
+        &context(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].folder, SITE);
+    assert_eq!(found[0].wordpress_version.as_deref(), Some("7.0"));
+
+    client.set("path", SITE);
+    let session = client.open().await.unwrap();
+    let identity = session.identify(&context()).await.unwrap();
+    assert_eq!(identity.strength, IdentityStrength::PathOnly);
+    assert!(identity.database_hash.is_some());
+
+    let top = list(session.as_ref(), "").await.unwrap().entries;
+    let entry = |name: &str| top.iter().find(|entry| entry.name == name).unwrap();
+    assert_eq!(entry("wp-config.php").rights, Some(0o640));
+    assert_eq!(entry("wp-config.php").kind, FileKind::File);
+    assert_eq!(entry("wp-content").kind, FileKind::Folder);
+    let leads = |name| entry(name).link.as_ref().unwrap().leads;
+    assert_eq!(leads("media"), LinkLeads::ToFolder);
+    assert_eq!(leads("gone"), LinkLeads::Nowhere);
+    assert_eq!(leads("out"), LinkLeads::Outside);
+    assert_eq!(leads("secret"), LinkLeads::Outside);
+
+    let mut names: Vec<_> = list(session.as_ref(), "media")
+        .await
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|entry| (entry.name, entry.is_exact_name))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            ("caf\u{fffd}.txt".to_owned(), false),
+            ("it's \"é\" 日本.txt".to_owned(), true),
+        ]
+    );
+    let cache = list(session.as_ref(), "wp-content/cache").await.unwrap();
+    assert_eq!((cache.entries.len(), cache.has_more), (3000, false));
+}
+
+#[tokio::test]
+#[ignore = "needs the test servers"]
+async fn nothing_outside_the_site_can_be_reached() {
+    let session = client().await.open().await.unwrap();
+    for path in ["out", "out/secret.txt", "secret"] {
+        let error = list(session.as_ref(), path).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::PathOutsideRoot, "{path}");
+    }
+    let input = json!({ "path": "out/secret.txt" });
+    let error = session.run(&FilesInfo::ID, input, &context()).await;
+    assert_eq!(error.unwrap_err().code, ErrorCode::PathOutsideRoot);
+
+    let error = list(session.as_ref(), "wp-content/private").await;
+    assert_eq!(error.unwrap_err().code, ErrorCode::PermissionDenied);
+    let input = json!({ "path": "wp-content/missing.txt" });
+    let missing = session.run(&FilesInfo::ID, input, &context()).await;
+    let missing: FilesInfoOutput = serde_json::from_value(missing.unwrap()).unwrap();
+    assert_eq!(missing.entry, None);
+}
