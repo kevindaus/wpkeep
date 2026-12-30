@@ -6115,6 +6115,9 @@ name = "wpkeep"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "rcgen",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -6124,9 +6127,11 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
  "ts-rs",
+ "url",
  "uuid",
  "wpkeep-core",
  "wpkeep-infra",
