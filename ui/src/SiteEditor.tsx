@@ -3,36 +3,37 @@ import { type FormEvent, useState } from "react";
 import type { Environment } from "./generated/Environment";
 import type { SiteForm } from "./generated/SiteForm";
 import type { SiteView } from "./generated/SiteView";
-import { allTags, LabelFields, type Labels } from "./LabelFields";
+import { allTags, CategoryField, type Labels, noLabels, TagsField } from "./LabelFields";
 import { useAction } from "./useAction";
 import { environments } from "./words";
 
 interface Props {
   site?: SiteView;
   others: SiteView[];
+  /** What a new site starts with. */
+  labels?: Labels;
   save: (details: SiteForm) => Promise<unknown>;
   onClose: () => void;
 }
 
 /** Adds a site, or changes one. */
-export function SiteEditor({ site, others, save, onClose }: Props) {
+export function SiteEditor({ site, others, labels: start = noLabels, save, onClose }: Props) {
   const [details, setDetails] = useState<Omit<SiteForm, "category" | "tags">>({
     name: site?.name ?? "",
     url: site?.url ?? "https://",
     environment: site?.environment ?? "production",
     linked_site: site?.linked_site ?? null,
   });
-  const [labels, setLabels] = useState<Labels>({
-    category: site?.category ?? "",
-    tags: site?.tags ?? [],
-    typed: "",
-  });
+  const [labels, setLabels] = useState<Labels>(
+    site ? { category: site.category ?? "", tags: site.tags, typed: "" } : start,
+  );
   const { busy, error, run } = useAction();
   const change = (part: Partial<typeof details>) => setDetails({ ...details, ...part });
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (await run(() => save({ ...details, category: labels.category || null, tags: allTags(labels) }))) onClose();
+    const form = { ...details, category: labels.category || null, tags: allTags(labels) };
+    if (await run(() => save(form))) onClose();
   }
 
   return (
@@ -70,7 +71,8 @@ export function SiteEditor({ site, others, save, onClose }: Props) {
           ))}
         </select>
       </label>
-      <LabelFields labels={labels} sites={others} onChange={setLabels} />
+      <CategoryField labels={labels} sites={others} onChange={setLabels} />
+      <TagsField labels={labels} sites={others} onChange={setLabels} />
       {others.length > 0 && (
         <label>
           Related site

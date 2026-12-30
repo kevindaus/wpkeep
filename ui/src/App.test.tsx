@@ -12,6 +12,7 @@ afterEach(async () => {
   // The app stops listening a moment after it closes, and needs the fake core.
   await new Promise((resolve) => setTimeout(resolve));
   clearMocks();
+  localStorage.clear();
 });
 
 const site: SiteView = {
@@ -67,16 +68,22 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
   return calls;
 }
 
+/** Starts the app and opens the site above. */
+async function openBakery() {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Bakery/ }));
+}
+
 const failWith = (code: string, message: string) => () => {
   throw { code, message, action: null };
 };
 
 test("lists each site with its status", async () => {
   core();
-  render(<App />);
-  const card = await screen.findByRole("listitem", { name: "Bakery" });
-  expect(within(card).getByText("Connected")).toBeTruthy();
-  expect(within(card).getByText("Working")).toBeTruthy();
+  await openBakery();
+  const page = screen.getByRole("main", { name: "Bakery" });
+  expect(within(page).getByText("Connected")).toBeTruthy();
+  expect(within(page).getByText("Working")).toBeTruthy();
   expect(screen.getByText("WPKeep 1.2.3")).toBeTruthy();
 });
 
@@ -96,14 +103,15 @@ test("adds a site, and keeps the form open when it is refused", async () => {
   });
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Add site" }));
+  const form = within(screen.getByRole("complementary", { name: "Add a site" }));
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Shop" } });
   fireEvent.change(screen.getByLabelText("Address"), { target: { value: "https://shop.test" } });
   fireEvent.change(screen.getByLabelText("Environment"), { target: { value: "staging" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add site" }));
+  fireEvent.click(form.getByRole("button", { name: "Add site" }));
   expect(await screen.findByText("Enter a full address.")).toBeTruthy();
 
   refuse = false;
-  fireEvent.click(screen.getByRole("button", { name: "Add site" }));
+  fireEvent.click(form.getByRole("button", { name: "Add site" }));
   await waitFor(() => expect(screen.queryByLabelText("Name")).toBeNull());
   expect(calls.filter(([command]) => command === "site_add").pop()?.[1]).toEqual({
     details: {
@@ -120,9 +128,8 @@ test("adds a site, and keeps the form open when it is refused", async () => {
 test("gives a site a category and tags, and suggests the ones in use", async () => {
   const other = { ...site, id: "site-2", name: "Shop", category: "RunCloud", tags: ["live"] };
   const calls = core({ site_list: () => [{ ...site, tags: ["old"] }, other] });
-  render(<App />);
-  const card = await screen.findByRole("listitem", { name: "Bakery" });
-  fireEvent.click(within(card).getByRole("button", { name: "Change" }));
+  await openBakery();
+  fireEvent.click(screen.getByRole("button", { name: "Change" }));
   fireEvent.click(screen.getByRole("button", { name: "RunCloud" }));
   fireEvent.click(screen.getByRole("button", { name: "Remove tag old" }));
   fireEvent.click(screen.getByRole("button", { name: "Add tag live" }));
@@ -142,7 +149,7 @@ test("gives a site a category and tags, and suggests the ones in use", async () 
 
 test("sets up a key with the password unless the user wants it saved", async () => {
   const calls = core({ site_list: withProfile({ has_credential: false, state: "unverified" }) });
-  render(<App />);
+  await openBakery();
   const field = (await screen.findByLabelText("Password for SSH")) as HTMLInputElement;
   expect(field.type).toBe("password");
   fireEvent.change(field, { target: { value: "demo" } });
@@ -159,7 +166,7 @@ test("sets up a key with the password unless the user wants it saved", async () 
 
 test("sends a password once and then forgets it", async () => {
   const calls = core();
-  render(<App />);
+  await openBakery();
   fireEvent.click(await screen.findByRole("button", { name: "Change login" }));
   fireEvent.click(screen.getByLabelText("Password, saved in WPKeep"));
   const field = screen.getByLabelText("Password for SSH") as HTMLInputElement;
@@ -177,14 +184,14 @@ test("sends a password once and then forgets it", async () => {
 
 test("shows why a test failed", async () => {
   core({ profile_test: failWith("AUTH_REJECTED", "The server rejected the password.") });
-  render(<App />);
+  await openBakery();
   fireEvent.click(await screen.findByRole("button", { name: "Test SSH" }));
   expect((await screen.findByRole("alert")).textContent).toContain("rejected");
 });
 
 test("removes a site only after a second click", async () => {
   const calls = core();
-  render(<App />);
+  await openBakery();
   fireEvent.click(await screen.findByRole("button", { name: "Remove site" }));
   expect(calls.some(([command]) => command === "site_remove")).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Remove Bakery" }));
@@ -193,7 +200,7 @@ test("removes a site only after a second click", async () => {
 
 test("cancels the operation that is running", async () => {
   const calls = core({ operation_run: () => new Promise(() => {}) });
-  render(<App />);
+  await openBakery();
   fireEvent.click(await screen.findByRole("button", { name: "Show versions and plugins" }));
   fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   const started = calls.find(([command]) => command === "operation_run")?.[1];
@@ -289,7 +296,7 @@ test("adds an SSH connection and keeps the form when a setting is refused", asyn
       return "profile-2";
     },
   });
-  render(<App />);
+  await openBakery();
   fireEvent.click(await screen.findByRole("button", { name: "Add SSH" }));
   const fill = (label: string, value: string) =>
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -316,7 +323,7 @@ test("asks for a login at once, and the core picks the key file", async () => {
     site_list: withProfile({ has_credential: false, state: "unverified" }),
     credential_import_key: () => chosen,
   });
-  render(<App />);
+  await openBakery();
   fireEvent.click(await screen.findByLabelText("Private key file"));
   const passphrase = screen.getByLabelText(/Passphrase of the key/) as HTMLInputElement;
   fireEvent.change(passphrase, { target: { value: "open" } });
@@ -347,7 +354,7 @@ test("connects to a new server only after the user accepts its fingerprint", asy
     site_list: withProfile({ state: "action_needed", last_error: "HOST_KEY_UNKNOWN" }),
     host_key_offered: () => offered,
   });
-  render(<App />);
+  await openBakery();
   expect(await screen.findByText("SHA256:new")).toBeTruthy();
   expect(calls.some(([command]) => command === "host_key_accept")).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "It matches, connect" }));
@@ -364,7 +371,7 @@ test("shows both fingerprints when a server has changed", async () => {
     site_list: withProfile({ state: "action_needed", last_error: "HOST_KEY_CHANGED" }),
     host_key_offered: () => ({ ...offered, known_fingerprint: "SHA256:old" }),
   });
-  render(<App />);
+  await openBakery();
   expect(await screen.findByText("SHA256:old")).toBeTruthy();
   expect(screen.getByText("SHA256:new")).toBeTruthy();
   expect(screen.getByText(/Someone may be posing as/)).toBeTruthy();
@@ -379,7 +386,7 @@ test("shows which site answers before accepting it", async () => {
       found_address: "https://other.example.com",
     }),
   });
-  render(<App />);
+  await openBakery();
   expect(await screen.findByText("https://other.example.com")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "This is the right site" }));
   await waitFor(() =>
@@ -397,7 +404,7 @@ test("shows the exact problem, and a site with another address", async () => {
       { found_address: "https://shop.example.com" },
     ),
   });
-  render(<App />);
+  await openBakery();
   expect(await screen.findByText("WP-CLI is too old.")).toBeTruthy();
   expect(screen.getByText(/its address is https:\/\/shop.example.com/)).toBeTruthy();
 });
@@ -424,7 +431,7 @@ test("lists versions and plugins as plain text, until the connection breaks", as
       return { adapter: "ssh", attempts: 1, result };
     },
   });
-  render(<App />);
+  await openBakery();
   fireEvent.click(await screen.findByRole("button", { name: "Show versions and plugins" }));
   const row = await screen.findByRole("row", { name: /<b>A<\/b>/ });
   expect(within(row).getByText("2.0 available")).toBeTruthy();
@@ -439,7 +446,7 @@ test("lists versions and plugins as plain text, until the connection breaks", as
 test("shows the steps of connecting while they happen", async () => {
   let lines = [{ at: "2026-12-30T01:00:00Z", kind: "step", text: "Logged in." }];
   core({ connection_log: () => lines });
-  render(<App />);
+  await openBakery();
   fireEvent.click(await screen.findByRole("button", { name: "Test SSH" }));
   const log = await screen.findByRole("log", { name: "Connection log for SSH" });
   expect(within(log).getByText(/Logged in\./)).toBeTruthy();
@@ -450,4 +457,133 @@ test("shows the steps of connecting while they happen", async () => {
 
   fireEvent.click(screen.getByRole("button", { name: "Hide log" }));
   expect(screen.queryByRole("log")).toBeNull();
+});
+
+const shop = { ...site, id: "site-2", name: "Shop", category: "RunCloud", tags: ["live"] };
+const studio = { ...site, id: "site-3", name: "Studio", tags: ["live", "old"] };
+const three = () => [{ ...site, category: "RunCloud" }, shop, studio];
+const listed = () =>
+  within(screen.getByRole("list", { name: "Found sites" }))
+    .queryAllByRole("listitem")
+    .map((card) => card.getAttribute("aria-label"));
+
+test("searches with Tab and chips, and leaves Tab alone otherwise", async () => {
+  core({ site_list: three });
+  render(<App />);
+  const box = (await screen.findByRole("combobox", { name: "Find a site" })) as HTMLInputElement;
+  const type = (value: string) => fireEvent.change(box, { target: { value } });
+  // fireEvent returns false when the app used the key.
+  const tab = () => !fireEvent.keyDown(box, { key: "Tab" });
+
+  type("cat");
+  expect(tab()).toBe(true);
+  expect(box.value).toBe("category: ");
+  fireEvent.keyDown(box, { key: "ArrowDown" });
+  expect(screen.getByRole("option", { selected: true }).textContent).toContain("none");
+  fireEvent.keyDown(box, { key: "ArrowUp" });
+  expect(tab()).toBe(true);
+  expect(box.value).toBe("");
+  expect(screen.getByRole("button", { name: "Remove Category: RunCloud" })).toBeTruthy();
+  expect(listed()).toEqual(["Bakery", "Shop"]);
+  expect(tab()).toBe(false);
+
+  type("sho");
+  expect(listed()).toEqual(["Shop"]);
+  type("");
+  fireEvent.keyDown(box, { key: "Backspace" });
+  expect(listed()).toEqual(["Bakery", "Shop", "Studio"]);
+});
+
+test("a new search clears the selection", async () => {
+  core({ site_list: three });
+  render(<App />);
+  expect(await screen.findByRole("list", { name: "Found sites" })).toBeTruthy();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^live 2/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select all 2" }));
+  expect(screen.getByText("2 selected")).toBeTruthy();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Shop" }));
+  expect(screen.getByText("1 selected")).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "s" } });
+  expect(screen.queryByText(/selected$/)).toBeNull();
+
+  // A form for one selection never comes back for another.
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Shop" }));
+  fireEvent.click(screen.getByRole("button", { name: "Tags and category" }));
+  expect(screen.getByRole("button", { name: "Save on 1 site" })).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "st" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Studio" }));
+  expect(screen.queryByRole("button", { name: /^Save on/ })).toBeNull();
+});
+
+test("labels the selected sites and keeps the rest of their details", async () => {
+  const calls = core({ site_list: three });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /^live 2/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select all 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Tags and category" }));
+  const save = screen.getByRole("button", { name: "Save on 2 sites" }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Tags"), { target: { value: "VIP" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(screen.queryByLabelText("Tags")).toBeNull());
+  const { url, environment } = site;
+  const same = { url, environment, linked_site: null };
+  expect(calls.filter(([command]) => command === "site_update").map(([, args]) => args)).toEqual([
+    {
+      site: "site-2",
+      details: { ...same, name: "Shop", category: "RunCloud", tags: ["live", "vip"] },
+    },
+    {
+      site: "site-3",
+      details: { ...same, name: "Studio", category: null, tags: ["live", "old", "vip"] },
+    },
+  ]);
+});
+
+test("restores tabs without connecting, and connects a site that is opened", async () => {
+  const waiting = () => three().map((site) => ({ ...site, status: "registered" }));
+  const calls = core({ site_list: waiting });
+  const connected = () => calls.filter(([command]) => command === "site_connect").length;
+  const { unmount } = render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Bakery/ }));
+  await waitFor(() => expect(connected()).toBe(1));
+  unmount();
+
+  render(<App />);
+  expect(await screen.findByRole("main", { name: "Bakery" })).toBeTruthy();
+  expect(connected()).toBe(1);
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(connected()).toBe(2));
+
+  fireEvent.click(screen.getByRole("button", { name: "Close Bakery" }));
+  expect(screen.getByRole("main", { name: "Sites" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Close Bakery" })).toBeNull();
+});
+
+test("keeps running and keeps its results while another tab is in front", async () => {
+  let answer = (_: unknown) => {};
+  core({ site_list: three, profile_test: () => new Promise((resolve) => (answer = resolve)) });
+  await openBakery();
+  fireEvent.click(screen.getByRole("button", { name: "Test SSH" }));
+  fireEvent.click(screen.getByRole("button", { name: "Sites" }));
+  expect(screen.queryByRole("main", { name: "Bakery" })).toBeNull();
+  const tabs = within(screen.getByRole("navigation", { name: "Open sites" }));
+  fireEvent.click(tabs.getByRole("button", { name: "Bakery" }));
+  expect(screen.getByRole("button", { name: "Test SSH" }).textContent).toBe("Working…");
+  answer(null);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Test SSH" }).textContent).toBe("Test"),
+  );
+  expect(screen.getByRole("button", { name: "Hide log" })).toBeTruthy();
+});
+
+test("lists 170 sites", async () => {
+  const many = Array.from({ length: 170 }, (_, n) => ({ ...site, id: `${n}`, name: `Site ${n}` }));
+  core({ site_list: () => many });
+  render(<App />);
+  await screen.findByRole("list", { name: "Found sites" });
+  expect(listed()).toHaveLength(170);
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "site 16" } });
+  expect(listed()).toHaveLength(12);
 });

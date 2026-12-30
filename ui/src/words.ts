@@ -10,6 +10,12 @@ export const environments: Record<Environment, string> = {
   development: "Development",
 };
 
+/** The user has to look at these sites. */
+export const needsAttention = (status: ConnectionStatus) =>
+  status === "offline" || status === "action_needed";
+
+export const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`;
+
 export const statuses: Record<ConnectionStatus, string> = {
   registered: "Not connected yet",
   testing: "Connecting",

@@ -359,7 +359,7 @@ async fn a_paused_site_is_left_alone_and_running_work_can_finish() {
     assert_eq!(error.code, ErrorCode::PolicyBlocked);
 
     let restarted = world.manager().await;
-    restarted.connect_all();
+    restarted.connect(site);
     sleep(Duration::from_secs(3600)).await;
     assert_eq!(status(&restarted, site), ConnectionStatus::Paused);
     assert_eq!(world.ssh.opens(), 1);
@@ -383,7 +383,7 @@ async fn pausing_stops_the_retries() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_restart_reconnects_but_never_repeats_a_rejected_login() {
+async fn only_opening_a_site_connects_it_and_never_repeats_a_rejected_login() {
     let world = World::new();
     let (good, bad) = {
         let manager = world.manager().await;
@@ -402,9 +402,20 @@ async fn a_restart_reconnects_but_never_repeats_a_rejected_login() {
 
     let manager = world.manager().await;
     assert_eq!(status(&manager, good), ConnectionStatus::Registered);
-    manager.connect_all();
+    // Starting WPKeep logs in nowhere.
+    let before = world.ssh.opens();
+    sleep(Duration::from_secs(3600)).await;
+    assert_eq!(world.ssh.opens(), before);
+    assert_eq!(status(&manager, good), ConnectionStatus::Registered);
+
+    manager.connect(good);
+    manager.connect(bad);
     reach(&manager, good, ConnectionStatus::Ready).await;
     sleep(Duration::from_secs(3600)).await;
+    // Opening a site that works already doesn't log in again.
+    manager.connect(good);
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(world.ssh.opens(), before + 1);
     assert_eq!(status(&manager, bad), ConnectionStatus::ActionNeeded);
     assert_eq!(world.agent.opens(), 1);
 }
@@ -716,7 +727,7 @@ async fn one_key_replaces_the_password_on_every_server() {
     // The key alone is enough after a restart.
     drop(manager);
     let manager = world.manager().await;
-    manager.connect_all();
+    manager.connect(first);
     reach(&manager, first, ConnectionStatus::Ready).await;
     assert_eq!(world.ssh.installed_keys().len(), 2);
 }

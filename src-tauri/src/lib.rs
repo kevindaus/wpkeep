@@ -64,6 +64,7 @@ pub fn run() -> tauri::Result<()> {
             commands::site_list,
             commands::site_add,
             commands::site_update,
+            commands::site_connect,
             commands::site_pause,
             commands::site_remove,
             commands::profile_add,

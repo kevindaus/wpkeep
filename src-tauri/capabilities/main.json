@@ -14,6 +14,7 @@
     "allow-site-list",
     "allow-site-add",
     "allow-site-update",
+    "allow-site-connect",
     "allow-site-pause",
     "allow-site-remove",
     "allow-profile-add",
