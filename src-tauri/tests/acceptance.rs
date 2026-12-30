@@ -12,7 +12,7 @@ use wpkeep_core::{
         Adapter, AdapterKind, ConnectionStatus, CredentialKind, Environment, ErrorCode, Operation,
         ProfileId, SecretBytes, SiteId, VaultStatus,
     },
-    operations::{PluginsList, SystemInfo, ThemesList},
+    operations::{PluginsDeactivate, PluginsList, SiteCheck, SystemInfo, ThemesList},
 };
 use wpkeep_testkit::{FakeAdapter, FakeVault, SECRET_MARKER};
 
@@ -42,6 +42,8 @@ impl Computer {
                 (SystemInfo::ID, info),
                 (PluginsList::ID, plugins),
                 (ThemesList::ID, themes),
+                (SiteCheck::ID, json!({ "problem": "It broke." })),
+                (PluginsDeactivate::ID, json!({ "before": ["a/a.php"] })),
             ];
             FakeAdapter::new(kind, answers).with_password(&format!("{SECRET_MARKER}-{password}"))
         };
@@ -90,7 +92,7 @@ async fn add(app: &Backend, name: &str, adapter: &FakeAdapter) -> (SiteId, Profi
 }
 
 async fn php_version(app: &Backend, site: SiteId) -> Result<String, ErrorCode> {
-    app.run("test".to_owned(), site, SystemInfo::ID, json!({}))
+    app.run("test".to_owned(), site, SystemInfo::ID, json!({}), None)
         .await
         .unwrap()
         .result
@@ -146,7 +148,9 @@ async fn plugins_and_themes_are_remembered_after_a_restart() {
     let (site, _) = add(&app, "a", &computer.ssh).await;
     add(&app, "unread", &computer.agent).await;
     let read = async |operation| {
-        let outcome = app.run("test".to_owned(), site, operation, json!({})).await;
+        let outcome = app
+            .run("test".to_owned(), site, operation, json!({}), None)
+            .await;
         assert!(outcome.unwrap().result.is_ok());
     };
     // Versions are not searched, so they are not kept.
@@ -155,6 +159,7 @@ async fn plugins_and_themes_are_remembered_after_a_restart() {
     read(PluginsList::ID).await;
     assert!(app.software().await.unwrap()[0].themes.is_none());
     read(ThemesList::ID).await;
+    read(SiteCheck::ID).await;
     drop(app);
 
     let app = computer.start().await;
@@ -163,8 +168,40 @@ async fn plugins_and_themes_are_remembered_after_a_restart() {
     assert_eq!(software[0].site, site);
     assert_eq!(software[0].plugins.as_ref().unwrap()[0].name, "A");
     assert_eq!(software[0].themes.as_ref().unwrap()[0].folder, "b");
+    assert_eq!(software[0].problem.as_deref(), Some("It broke."));
     app.connections.remove_site(site).await.unwrap();
     assert!(app.software().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_site_changes_only_as_the_user_confirmed() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    let input = |file| json!({ "files": [file], "all": false });
+    let change = async |file, confirmation| {
+        let id = PluginsDeactivate::ID;
+        let outcome = app.run("test".to_owned(), site, id, input(file), confirmation);
+        outcome.await.unwrap().result.map_err(|error| error.code)
+    };
+    let changes = || {
+        let runs = computer.ssh.runs();
+        runs.iter()
+            .filter(|(id, _)| *id == PluginsDeactivate::ID)
+            .count()
+    };
+    let refused = Err(ErrorCode::ConfirmationRequired);
+
+    assert_eq!(change("a/a.php", None).await, refused);
+    let confirm = || app.confirm(site, &PluginsDeactivate::ID, input("a/a.php"));
+    let other = Some(confirm().unwrap());
+    assert_eq!(change("b/b.php", other).await, refused);
+    assert_eq!(changes(), 0);
+
+    let token = Some(confirm().unwrap());
+    assert!(change("a/a.php", token.clone()).await.is_ok());
+    assert_eq!(change("a/a.php", token).await, refused);
+    assert_eq!(changes(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -236,7 +273,7 @@ async fn an_update_waits_for_running_work_and_holds_back_new_work() {
     let early = tokio::time::timeout(Duration::from_millis(50), &mut waiting).await;
     assert!(early.is_err(), "the operation was still running");
 
-    let run = || app.run("new".to_owned(), site, SystemInfo::ID, json!({}));
+    let run = || app.run("new".to_owned(), site, SystemInfo::ID, json!({}), None);
     assert_eq!(run().await.unwrap_err().code, ErrorCode::UpdateFailed);
     let idle = waiting.await;
     assert!(running.await.unwrap().is_ok());

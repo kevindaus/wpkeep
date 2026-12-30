@@ -11,7 +11,8 @@ interface Props {
   selected: boolean | undefined;
   onSelect: () => void;
   onOpen: () => void;
-  onChange: () => void;
+  /** Nothing while something else is going on. */
+  onChange: (() => void) | undefined;
 }
 
 /** One site in the list. */
@@ -21,6 +22,7 @@ export function SiteCard({ site, search, selected, onSelect, onOpen, onChange }:
     .map((tag) => ({ tag, found: asksForTag(search, tag) }))
     .sort((a, b) => Number(b.found) - Number(a.found));
   const software = asksForSoftware(search) ? foundSoftware(site, search) : [];
+  const broken = site.software?.problem;
   const alarming = needsAttention(site.status);
 
   return (
@@ -43,6 +45,11 @@ export function SiteCard({ site, search, selected, onSelect, onOpen, onChange }:
             {(alarming || site.paused) && (
               <span className={`status ${site.status}`}>{statuses[site.status]}</span>
             )}
+            {broken && (
+              <span className="status offline" title={broken}>
+                WordPress doesn't start
+              </span>
+            )}
             {site.environment !== "production" && !site.tags.includes(site.environment) && (
               <span>{environments[site.environment]}</span>
             )}
@@ -59,7 +66,7 @@ export function SiteCard({ site, search, selected, onSelect, onOpen, onChange }:
           </small>
         </span>
       </button>
-      <button className="icon" aria-label={`Change ${site.name}`} onClick={onChange}>
+      <button className="icon" aria-label={`Change ${site.name}`} disabled={!onChange} onClick={onChange}>
         ✎
       </button>
     </li>

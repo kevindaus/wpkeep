@@ -1,0 +1,253 @@
+//! Changes a WordPress site through WP-CLI. Every change follows the same steps:
+//! see that the site is as the user saw it, change it, and read the result.
+
+use std::collections::BTreeSet;
+
+use wpkeep_core::{
+    contracts::{Effect, ErrorCode, Result, RunContext, WpKeepError},
+    operations::{
+        NoInput, PluginsSwitchOutput, SiteCheckOutput, ThemeState, ThemesActivateInput,
+        ThemesListOutput,
+    },
+};
+
+use crate::{
+    SshConnection,
+    run::Output,
+    wordpress::{Site, failure, find_address, why_php_stopped},
+};
+
+/// What to do with which plugins.
+#[derive(Clone, Copy)]
+pub enum Switch<'a> {
+    On(&'a [String]),
+    Off { files: &'a [String], all: bool },
+}
+
+impl Site {
+    /// Whether WordPress starts with everything that is switched on.
+    pub async fn check(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<SiteCheckOutput> {
+        let home = self.wp_with_plugins(&["option", "get", "home", "--format=json"])?;
+        let output = connection.run(&home, context).await?;
+        // A plugin can end PHP early without an error.
+        let started = output.exit_code == Some(0) && find_address(&output.stdout).is_some();
+        let problem = (!started).then(|| {
+            let error = failure(&output);
+            if error.code == ErrorCode::WordpressError {
+                error.message
+            } else {
+                "WordPress didn't finish starting on this site. A plugin or the theme may have stopped it.".to_owned()
+            }
+        });
+        Ok(SiteCheckOutput { problem })
+    }
+
+    /// Switches plugins on or off, all of them or none if the site isn't as
+    /// the user saw it.
+    pub async fn switch(
+        &self,
+        switch: Switch<'_>,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<PluginsSwitchOutput> {
+        self.refuse_a_network(connection, context).await?;
+        let before = self.plugins(connection, context).await?.plugins;
+        let (files, on) = match switch {
+            Switch::On(files) => (files, true),
+            Switch::Off { files, .. } => (files, false),
+        };
+        let fit = files.iter().all(|file| {
+            before
+                .iter()
+                .any(|plugin| plugin.file == *file && plugin.active != on)
+        });
+        let active: BTreeSet<_> = before
+            .into_iter()
+            .filter(|plugin| plugin.active)
+            .map(|plugin| plugin.file)
+            .collect();
+        let others = matches!(switch, Switch::Off { all: true, .. }) && active.len() != files.len();
+        if others || !fit {
+            return Err(changed_since());
+        }
+
+        let words = if on {
+            ["plugin", "activate"]
+        } else {
+            ["plugin", "deactivate"]
+        };
+        let mut left: Vec<_> = files.iter().collect();
+        let mut one_by_one = false;
+        let mut started = self.starts(connection, context).await?;
+        loop {
+            // A plugin can need another one that comes later, so what is left
+            // gets another turn for as long as that helps. One that fails can
+            // also end the whole command, so then each gets its own.
+            let size = if one_by_one { 1 } else { left.len() };
+            let mut last = None;
+            for names in left.chunks(size) {
+                let output = self
+                    .change(started, &words, names, connection, context)
+                    .await?;
+                last = Some(output);
+            }
+            let now: BTreeSet<_> = self
+                .plugins(connection, context)
+                .await
+                .map_err(after_a_change)?
+                .plugins
+                .into_iter()
+                .filter(|plugin| plugin.active)
+                .map(|plugin| plugin.file)
+                .collect();
+            let count = left.len();
+            left.retain(|file| now.contains(*file) != on);
+            if left.is_empty() {
+                return Ok(PluginsSwitchOutput {
+                    before: active.into_iter().collect(),
+                });
+            }
+            let helped = left.len() < count;
+            if helped || (count > 1 && !one_by_one) {
+                one_by_one |= !helped;
+                started = self
+                    .starts(connection, context)
+                    .await
+                    .map_err(after_a_change)?;
+                continue;
+            }
+            return Err(if now == active {
+                refused(last.as_ref())
+            } else {
+                partly_done(left.len(), last.as_ref())
+            });
+        }
+    }
+
+    pub async fn use_theme(
+        &self,
+        ThemesActivateInput { folder, instead_of }: &ThemesActivateInput,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<NoInput> {
+        self.refuse_a_network(connection, context).await?;
+        let before = self.themes(connection, context).await?;
+        let installed = before.themes.iter().any(|theme| theme.folder == *folder);
+        if !installed || active_theme(&before) != Some(instead_of) || folder == instead_of {
+            return Err(changed_since());
+        }
+        let starts = self.starts(connection, context).await?;
+        let output = self
+            .change(
+                starts,
+                &["theme", "activate"],
+                &[folder],
+                connection,
+                context,
+            )
+            .await?;
+        let after = self
+            .themes(connection, context)
+            .await
+            .map_err(after_a_change)?;
+        if active_theme(&after) == Some(folder) {
+            Ok(NoInput {})
+        } else {
+            Err(refused(Some(&output)))
+        }
+    }
+
+    /// Whether a change can load the plugins and the theme, which lets plugins
+    /// set things up and clean up. If they keep WordPress from starting,
+    /// switching them must work without.
+    async fn starts(&self, connection: &SshConnection, context: &RunContext) -> Result<bool> {
+        let starts = self.check(connection, context).await?.problem.is_none();
+        if !starts {
+            context.step("WordPress doesn't start with its plugins, so they are left out.");
+        }
+        Ok(starts)
+    }
+
+    /// Runs one change. How it ended counts for little, because a plugin can
+    /// break the end of a change that worked. The caller reads the site.
+    async fn change(
+        &self,
+        starts: bool,
+        words: &[&'static str],
+        names: &[&String],
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<Output> {
+        let mut command = if starts {
+            self.wp_with_plugins(words)?
+        } else {
+            self.wp(words)?
+        };
+        for name in names {
+            command = command.value("", name)?;
+        }
+        let output = connection.run(&command.finishes(), context).await;
+        output.map_err(after_a_change)
+    }
+
+    async fn refuse_a_network(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<()> {
+        if self.is_multisite(connection, context).await? {
+            return Err(WpKeepError::harmless(
+                ErrorCode::Unsupported,
+                "This is a network of several sites. WPKeep can't switch its plugins and themes yet.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn active_theme(list: &ThemesListOutput) -> Option<&String> {
+    list.themes
+        .iter()
+        .find(|theme| theme.state == ThemeState::Active)
+        .map(|theme| &theme.folder)
+}
+
+fn changed_since() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::InvalidInput,
+        "This site has changed since WPKeep last read it.",
+    )
+}
+
+/// The command was sent, so whatever goes wrong now says nothing about it.
+fn after_a_change(mut error: WpKeepError) -> WpKeepError {
+    error.effect = Effect::Unknown;
+    error
+}
+
+fn refused(output: Option<&Output>) -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::WordpressError,
+        with_reason("WordPress didn't make this change.", output),
+    )
+}
+
+fn partly_done(left: usize, output: Option<&Output>) -> WpKeepError {
+    let message = format!("{left} of the plugins could not be switched.");
+    WpKeepError::new(
+        ErrorCode::PartialFailure,
+        Effect::Partial,
+        with_reason(&message, output),
+    )
+}
+
+fn with_reason(message: &str, output: Option<&Output>) -> String {
+    match output.and_then(why_php_stopped) {
+        Some(reason) => format!("{message} {reason}"),
+        None => message.to_owned(),
+    }
+}

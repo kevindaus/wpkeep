@@ -11,6 +11,10 @@ export type SoftwareView = { site: string,
  */
 plugins: Array<Plugin> | null, themes: Array<Theme> | null, 
 /**
+ * Why WordPress didn't start when that was last checked.
+ */
+problem: string | null, 
+/**
  * When the older of the two was read.
  */
 read_at: string, };

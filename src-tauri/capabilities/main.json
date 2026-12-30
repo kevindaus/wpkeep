@@ -30,6 +30,7 @@
     "allow-host-key-accept",
     "allow-identity-offered",
     "allow-identity-accept",
+    "allow-operation-confirm",
     "allow-operation-run",
     "allow-operation-cancel",
     "allow-software-list",

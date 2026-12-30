@@ -667,3 +667,139 @@ test("stops reading at once", async () => {
   expect(waiting.size).toBe(3);
   expect(screen.queryByText(/couldn't be read/)).toBeNull();
 });
+
+/** Sites with plugins that can be switched. Answers like the core would. */
+function switchable(names: string[], interfere: (site: string) => void | Promise<void> = () => {}) {
+  const active = new Map(names.map((name) => [name, new Set([yoast.file, "b/b.php"])]));
+  const broken = new Set<string>();
+  const software = (name: string) => ({
+    ...lists(name),
+    plugins: [
+      { ...yoast, active: active.get(name)?.has(yoast.file), update: null },
+      { file: "b/b.php", name: "B", version: "2", active: active.get(name)?.has("b/b.php") },
+    ],
+    problem: broken.has(name) ? "WordPress couldn't start on this site." : null,
+  });
+  const calls = core({
+    site_list: () => names.map((name) => ({ ...site, id: name, name })),
+    software_list: () => names.map(software),
+    operation_confirm: () => "token",
+    operation_run: async (args) => {
+      const { site, operation, input, confirmation } = args as {
+        site: string;
+        operation: string;
+        input: { files: string[] };
+        confirmation?: string;
+      };
+      if (!operation.endsWith("activate")) return { result: software(site) };
+      expect(confirmation).toBe("token");
+      const before = [...(active.get(site) ?? [])];
+      await interfere(site);
+      for (const file of input.files) {
+        if (operation === "plugins.activate") active.get(site)?.add(file);
+        else active.get(site)?.delete(file);
+      }
+      return { result: { before } };
+    },
+  });
+  const changes = () =>
+    calls.flatMap(([command, args]) => {
+      const { site, operation, input } = args as Record<string, unknown>;
+      return command === "operation_run" && String(operation).endsWith("activate")
+        ? [[site, operation, input]]
+        : [];
+    });
+  return { active, broken, changes };
+}
+
+async function selectAll(search: string) {
+  render(<App />);
+  const box = await screen.findByRole("combobox");
+  fireEvent.change(box, { target: { value: search } });
+  if (search.includes(":")) fireEvent.keyDown(box, { key: "Tab" });
+  fireEvent.click(await screen.findByRole("checkbox", { name: /^Select all/ }));
+}
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+const results = () =>
+  within(screen.getByRole("list", { name: "Results" }))
+    .getAllByRole("listitem")
+    .map((item) => item.textContent);
+
+test("changes nothing before the user agrees, and then goes back exactly", async () => {
+  const { active, changes } = switchable(["Shop", "Studio"]);
+  active.get("Studio")?.delete(yoast.file);
+  await selectAll("plugin: yoast");
+  expect(screen.getByRole("button", { name: "Activate (1)" })).toBeTruthy();
+  click("Deactivate (1)");
+  const skipped = screen.getByRole("list", { name: "Skipped sites" });
+  expect(skipped.textContent).toBe("StudioAlready inactive");
+  expect(screen.getByText("1 site will change, 1 of them live.")).toBeTruthy();
+  click("Cancel");
+  expect(changes()).toEqual([]);
+
+  click("Deactivate all plugins (2)");
+  click("Deactivate on 2 sites");
+  expect(await screen.findByText("Deactivated all plugins on 2 sites")).toBeTruthy();
+  expect(changes()).toEqual([
+    ["Shop", "plugins.deactivate", { files: [yoast.file, "b/b.php"], all: true }],
+    ["Studio", "plugins.deactivate", { files: ["b/b.php"], all: true }],
+  ]);
+  click("Put back as before");
+  expect(await screen.findByText("Put back as before on 2 sites")).toBeTruthy();
+  expect(changes().slice(2)).toEqual([
+    ["Shop", "plugins.activate", { files: [yoast.file, "b/b.php"] }],
+    ["Studio", "plugins.activate", { files: ["b/b.php"] }],
+  ]);
+  expect(screen.queryByRole("button", { name: "Put back as before" })).toBeNull();
+});
+
+test("needs an exact plugin, but can always switch all of them off", async () => {
+  switchable(["Shop"]);
+  await selectAll("shop");
+  expect(screen.queryByRole("button", { name: /^Activate/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Deactivate all plugins (1)" })).toBeTruthy();
+});
+
+test("tells the truth about each site", async () => {
+  const { active, broken } = switchable(["Broken", "Lost", "Never", "Refused"], (site) => {
+    if (site === "Broken") broken.add(site);
+    if (site === "Lost") {
+      // It worked, although the answer never came.
+      active.get(site)?.delete(yoast.file);
+      failWith("OUTCOME_UNKNOWN", "Lost contact.")();
+    }
+    if (site === "Never") failWith("OUTCOME_UNKNOWN", "Lost contact.")();
+    if (site === "Refused") failWith("WORDPRESS_ERROR", "WordPress refused.")();
+  });
+  await selectAll("plugin: yoast");
+  click("Deactivate (4)");
+  click("Deactivate on 4 sites");
+  expect(await screen.findByText("Deactivated Yoast SEO on 2 sites")).toBeTruthy();
+  expect(results()).toEqual([
+    "BrokenDoneWordPress couldn't start on this site.",
+    "NeverPlease check. Lost contact. The site shows no change so far.",
+    "RefusedNothing changed. WordPress refused.",
+    "LostDone",
+  ]);
+  expect(screen.getByRole("alert").textContent).toContain("doesn't start on 1 site");
+  click(/^Needs attention/);
+  expect(listed()).toEqual(["Broken"]);
+});
+
+test("stops before the next sites and finishes the ones that began", async () => {
+  const finish: (() => void)[] = [];
+  const names = Array.from({ length: 5 }, (_, n) => `Site ${n}`);
+  const { changes } = switchable(names, () => new Promise((resolve) => finish.push(resolve)));
+  await selectAll("plugin: yoast");
+  click("Deactivate (5)");
+  click("Deactivate on 5 sites");
+  await waitFor(() => expect(finish).toHaveLength(3));
+  expect((screen.getByRole("button", { name: "Add site" }) as HTMLButtonElement).disabled).toBe(true);
+  // Another search must not hide what is going on.
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "nothing" } });
+  click("Stop after the current sites");
+  for (const end of finish) end();
+  expect(await screen.findByText("Deactivated Yoast SEO on 3 sites")).toBeTruthy();
+  expect(screen.getByText("2 sites not started.")).toBeTruthy();
+  expect(changes()).toHaveLength(3);
+});

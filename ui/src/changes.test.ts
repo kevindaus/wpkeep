@@ -1,0 +1,118 @@
+import { expect, test } from "vitest";
+
+import { type Change, isReached, plan, type SoftwareChip, steps, wayBack } from "./changes";
+import type { ListedSite, Software } from "./search";
+
+const plugin = (name: string, active: boolean) => ({
+  file: `${name}/${name}.php`,
+  name,
+  version: "1.0",
+  active,
+  update: null,
+});
+const theme = (folder: string, state: "active" | "parent" | "inactive") => ({
+  folder,
+  name: folder,
+  version: "1.0",
+  state,
+  update: null,
+});
+const software = (active: string[], current = "astra"): Software => ({
+  plugins: ["a", "b", "c"].map((name) => plugin(name, active.includes(name))),
+  themes: ["astra", "divi"].map((name) => theme(name, name === current ? "active" : "inactive")),
+  problem: null,
+  read_at: "2026-12-29T01:00:00Z",
+});
+const site: ListedSite = {
+  id: "1",
+  name: "Bakery",
+  url: "https://bakery.example.com",
+  environment: "production",
+  linked_site: null,
+  category: null,
+  tags: [],
+  found_address: null,
+  paused: false,
+  status: "registered",
+  profiles: [
+    {
+      id: "p",
+      kind: "ssh",
+      enabled: true,
+      has_credential: true,
+      settings: {},
+      state: "ok",
+      last_error: null,
+      problem: null,
+      last_checked_at: null,
+    },
+  ],
+  software: software(["a", "c"]),
+};
+const chip = (kind: "plugin" | "theme", value: string): SoftwareChip => ({
+  kind,
+  value,
+  label: value,
+});
+const on = (name: string): Change => ({
+  verb: "activate",
+  target: chip("plugin", `${name}/${name}.php`),
+});
+const off = (name: string): Change => ({ ...on(name), verb: "deactivate" });
+const everythingOff: Change = { verb: "deactivate", target: "all" };
+
+test("says why a site is left alone", () => {
+  const reason = (other: Partial<ListedSite>, change = off("a")) => {
+    const result = plan({ ...site, ...other }, change);
+    return "skip" in result ? result.skip : undefined;
+  };
+  expect(reason({})).toBeUndefined();
+  expect(reason({ paused: true })).toBe("Paused");
+  expect(reason({ profiles: [] })).toBe("No login");
+  expect(reason({ status: "action_needed" })).toBe("Needs your attention first");
+  expect(reason({ status: "offline" })).toBe("Offline");
+  expect(reason({ software: undefined })).toBe("Not read yet");
+  expect(reason({}, off("b"))).toBe("Already inactive");
+  expect(reason({}, on("a"))).toBe("Already active");
+  expect(reason({}, on("gone"))).toBe("Not installed");
+  expect(reason({ software: software([]) }, everythingOff)).toBe("No active plugins");
+  expect(reason({}, { verb: "activate", target: chip("theme", "astra") })).toBe("Already active");
+});
+
+test("asks the core for exactly what the user saw", () => {
+  const asked = (change: Change) => {
+    const result = plan(site, change);
+    return "goal" in result ? steps(result.goal) : [];
+  };
+  expect(asked(on("b"))).toEqual([["plugins.activate", { files: ["b/b.php"] }]]);
+  expect(asked(off("a"))).toEqual([["plugins.deactivate", { files: ["a/a.php"], all: false }]]);
+  expect(asked(everythingOff)).toEqual([
+    ["plugins.deactivate", { files: ["a/a.php", "c/c.php"], all: true }],
+  ]);
+  expect(asked({ verb: "activate", target: chip("theme", "divi") })).toEqual([
+    ["themes.activate", { folder: "divi", instead_of: "astra" }],
+  ]);
+});
+
+test("goes back to exactly the plugins that were active", () => {
+  const goal = { on: [], off: ["a/a.php", "c/c.php"], all: true };
+  const now = software([]);
+  expect(isReached(goal, now)).toBe(true);
+  expect(wayBack(goal, now, ["a/a.php", "c/c.php"])).toEqual({
+    on: ["a/a.php", "c/c.php"],
+    off: [],
+    all: false,
+  });
+  // One is still on, and nobody knows what else was.
+  expect(isReached(goal, software(["b", "c"]))).toBe(false);
+  expect(wayBack(goal, software(["b", "c"]))).toEqual({ on: ["a/a.php"], off: [], all: false });
+  // The change also switched another one on.
+  expect(wayBack(goal, software(["b"]), ["a/a.php", "c/c.php"])).toMatchObject({
+    off: ["b/b.php"],
+  });
+  expect(wayBack(goal, software(["a", "c"]))).toBeUndefined();
+
+  const theme = { theme: "divi", insteadOf: "astra" };
+  expect(wayBack(theme, software([], "divi"))).toEqual({ theme: "astra", insteadOf: "divi" });
+  expect(wayBack(theme, software([]))).toBeUndefined();
+});

@@ -759,3 +759,50 @@ button:disabled {
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
+
+.outcomes {
+  gap: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.outcomes li {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.outcomes .done small:first-of-type {
+  color: var(--good);
+}
+
+.outcomes .failed small,
+.outcomes .unsure small {
+  color: var(--bad);
+}
+
+.panel h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.panel h2:focus {
+  outline: none;
+}
+
+.warning {
+  padding: 0.6rem 0.75rem;
+  border-left: 3px solid var(--warn);
+  background: var(--card);
+}
+
+/* Stopping must be possible at once, however long the list is. */
+.panel .outcomes ~ .actions {
+  position: sticky;
+  bottom: -1rem;
+  margin: 0 -1rem -1rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--line);
+  background: var(--soft);
+}

@@ -12,12 +12,13 @@ use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, Services, SiteDetails},
     contracts::{
         Adapter, AdapterKind, AdapterSession, CapabilityState, ConnectionExt, CredentialKind,
-        Environment, ErrorCode, ExecuteOptions, IdentityStrength, KeySetup, Operation, Result,
-        RunContext, SecretBytes, WpKeepError,
+        Effect, Environment, ErrorCode, ExecuteOptions, IdentityStrength, KeySetup, Operation,
+        Result, RunContext, SecretBytes, WpKeepError,
     },
     operations::{
-        Dispatcher, NoInput, PhpSource, PluginsList, PluginsListOutput, Registry, SystemInfo,
-        SystemInfoOutput, ThemeState, ThemesList, ThemesListOutput,
+        Dispatcher, NoInput, PhpSource, PluginsActivate, PluginsDeactivate, PluginsList,
+        PluginsListOutput, Registry, SiteCheck, SystemInfo, SystemInfoOutput, ThemeState,
+        ThemesActivate, ThemesList, ThemesListOutput,
     },
 };
 use wpkeep_testkit::{AdapterUnderTest, FakeAuthentication, FakeStore, broken_adapter_rules};
@@ -424,4 +425,186 @@ async fn real_server_explains_when_an_account_takes_no_key() {
         .err()
         .unwrap();
     assert_eq!(error.code, ErrorCode::Unsupported);
+}
+
+/// A site that a test may change, and shortcuts for doing so.
+struct Changing(Box<dyn AdapterSession>);
+
+impl Changing {
+    async fn open(user: &str, folder: &str) -> Self {
+        Self(open(&client(user, folder).await).await.unwrap())
+    }
+
+    async fn run<O: Operation>(&self, input: serde_json::Value) -> Result<serde_json::Value> {
+        self.0.run(&O::ID, input, &context(LIMIT)).await
+    }
+
+    async fn on(&self, files: &[&str]) -> Result<serde_json::Value> {
+        self.run::<PluginsActivate>(json!({ "files": files })).await
+    }
+
+    async fn off(&self, files: &[&str], all: bool) -> Result<serde_json::Value> {
+        self.run::<PluginsDeactivate>(json!({ "files": files, "all": all }))
+            .await
+    }
+
+    async fn active(&self) -> Vec<String> {
+        let list = plugins(self.0.as_ref(), &context(LIMIT)).await.unwrap();
+        let active = list.plugins.into_iter().filter(|plugin| plugin.active);
+        active.map(|plugin| plugin.file).collect()
+    }
+
+    async fn problem(&self) -> Option<String> {
+        let check = self.run::<SiteCheck>(json!({})).await.unwrap();
+        check["problem"].as_str().map(str::to_owned)
+    }
+
+    async fn theme(&self) -> String {
+        let list = self.run::<ThemesList>(json!({})).await.unwrap();
+        let list: ThemesListOutput = serde_json::from_value(list).unwrap();
+        let active = |theme: &&wpkeep_core::operations::Theme| theme.state == ThemeState::Active;
+        list.themes.iter().find(active).unwrap().folder.clone()
+    }
+}
+
+async fn option(name: &'static str) -> String {
+    let command = Command::site_code("wp", "/home/site/switch")
+        .unwrap()
+        .option("--path=/home/site/switch")
+        .option("option")
+        .option("get")
+        .option(name)
+        .owned_by(crate::command::Owner::new("site"));
+    as_root(command).await.trim().to_owned()
+}
+
+const PLAIN: &str = "plain/plain.php";
+const ADDON: &str = "addon/addon.php";
+const BASE: &str = "zbase/zbase.php";
+const BREAKS: &str = "breaks/breaks.php";
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_switches_plugins_and_themes() {
+    for user in ["site", "root"] {
+        let site = Changing::open(user, "/home/site/switch").await;
+        assert_eq!(site.active().await, Vec::<String>::new(), "{user}");
+        assert_eq!(site.problem().await, None);
+
+        // The plugin's own steps run, as they do in the dashboard.
+        assert_eq!(site.on(&[PLAIN]).await.unwrap()["before"], json!([]));
+        assert_eq!(option("plain").await, "on");
+        let done = site.off(&[PLAIN], false).await.unwrap();
+        assert_eq!(done["before"], json!([PLAIN]));
+        assert_eq!(option("plain").await, "off");
+
+        // Nothing happens unless the site is as the user saw it.
+        site.on(&[PLAIN, BASE]).await.unwrap();
+        for result in [
+            site.on(&[PLAIN]).await,
+            site.on(&["gone/gone.php"]).await,
+            site.on(&["plain"]).await,
+            site.off(&[ADDON], false).await,
+            site.off(&[PLAIN], true).await,
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(
+                (error.code, error.effect),
+                (ErrorCode::InvalidInput, Effect::None)
+            );
+        }
+        assert_eq!(site.active().await, [PLAIN, BASE]);
+
+        // Everything off, and exactly the same back on. One of them needs
+        // another that comes later.
+        site.on(&[ADDON]).await.unwrap();
+        let before = site.off(&[ADDON, PLAIN, BASE], true).await.unwrap()["before"].clone();
+        assert_eq!(before, json!([ADDON, PLAIN, BASE]));
+        assert_eq!(site.active().await, Vec::<String>::new());
+        site.on(&[ADDON, PLAIN, BASE]).await.unwrap();
+        assert_eq!(site.active().await, [ADDON, PLAIN, BASE]);
+        site.off(&[ADDON, PLAIN, BASE], true).await.unwrap();
+
+        // Refused by WordPress, with and without a part that worked.
+        let error = site.on(&["fatal/fatal.php"]).await.unwrap_err();
+        assert_eq!(
+            (error.code, error.effect),
+            (ErrorCode::WordpressError, Effect::None)
+        );
+        assert!(
+            error.message.contains("missing_at_once()"),
+            "{}",
+            error.message
+        );
+        let error = site.on(&[PLAIN, "fatal/fatal.php"]).await.unwrap_err();
+        assert_eq!(
+            (error.code, error.effect),
+            (ErrorCode::PartialFailure, Effect::Partial)
+        );
+        assert_eq!(site.active().await, [PLAIN]);
+        site.off(&[PLAIN], true).await.unwrap();
+
+        // A plugin that breaks the site is noticed, and can be switched off.
+        for (file, reason) in [
+            (BREAKS, "missing_later()"),
+            ("quits/quits.php", "didn't finish"),
+        ] {
+            site.on(&[file]).await.unwrap();
+            let problem = site.problem().await.unwrap();
+            assert!(problem.contains(reason), "{problem}");
+            assert_eq!(site.active().await, [file]);
+            site.off(&[file], false).await.unwrap();
+            assert_eq!(site.problem().await, None);
+        }
+
+        let old = site.theme().await;
+        let theme = |folder: &str, instead_of: &str| {
+            site.run::<ThemesActivate>(json!({ "folder": folder, "instead_of": instead_of }))
+        };
+        let error = theme("broken-theme", "another").await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(site.theme().await, old);
+        theme("broken-theme", &old).await.unwrap();
+        assert!(site.problem().await.unwrap().contains("missing_in_theme()"));
+        theme(&old, "broken-theme").await.unwrap();
+        assert_eq!(site.theme().await, old);
+        assert_eq!(site.problem().await, None);
+    }
+
+    let network = Changing::open("root", NETWORK).await;
+    let error = network.on(&["hello.php"]).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported);
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_finishes_a_change_after_the_connection_is_lost() {
+    for user in ["site", "root"] {
+        let site = Changing::open(user, "/home/site/lost").await;
+        let (result, ()) = tokio::join!(site.on(&["slow/slow.php"]), async {
+            let running = || {
+                Command::tool("pgrep")
+                    .option("-f")
+                    .option("home/site/lost.*activat[e]")
+            };
+            while as_root(running()).await.lines().count() < 2 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            // Long enough for the plugin's own slow step to have begun.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            site.0.close().await;
+        });
+        assert_eq!(result.unwrap_err().effect, Effect::Unknown, "{user}");
+
+        // The plugin prints before and after the loss, to nobody.
+        let again = Changing::open(user, "/home/site/lost").await;
+        assert_eq!(again.active().await, Vec::<String>::new(), "still working");
+        let finished = tokio::time::timeout(Duration::from_secs(30), async {
+            while again.active().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        });
+        assert!(finished.await.is_ok(), "{user}");
+        again.off(&["slow/slow.php"], true).await.unwrap();
+    }
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-operation-confirm"
+description = "Enables the operation_confirm command without any pre-configured scope."
+commands.allow = ["operation_confirm"]
+
+[[permission]]
+identifier = "deny-operation-confirm"
+description = "Denies the operation_confirm command without any pre-configured scope."
+commands.deny = ["operation_confirm"]

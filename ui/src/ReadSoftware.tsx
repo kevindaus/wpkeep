@@ -1,3 +1,4 @@
+import { whyNotNow } from "./changes";
 import type { ListedSite } from "./search";
 import type { SoftwareReader } from "./useSoftware";
 import { count } from "./words";
@@ -9,11 +10,7 @@ interface Props {
   software: SoftwareReader;
 }
 
-/** Connecting must have a chance, and must not repeat a rejected login. */
-const canRead = ({ paused, status, profiles }: ListedSite) =>
-  !paused &&
-  status !== "action_needed" &&
-  profiles.some((profile) => profile.enabled && profile.has_credential);
+const canRead = (site: ListedSite) => !whyNotNow(site);
 
 /** Says what a plugin or theme search can't know, and reads it if asked. */
 export function ReadSoftware({ sites, all, software: { reading, error, readMany, stop } }: Props) {
