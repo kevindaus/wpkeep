@@ -8,7 +8,7 @@ WPKeep used to connect to every site that isn't paused each time it started. Wit
 
 ## Decision
 
-- Starting WPKeep logs in nowhere.
+- Starting WPKeep logs in nowhere, except for scheduled backups (ADR 21).
 - Opening a site from the list connects it. So does running something on it.
 - Tabs that were open before a restart open again, but wait for a click on **Connect**.
 - A login that was rejected is still never repeated without the user.

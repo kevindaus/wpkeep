@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 
+import { BackupSettings } from "./BackupSettings";
 import {
   backupCancel,
   backupDelete,
   backupKeep,
   backupList,
   backupSaveCopy,
+  backupSettings,
   backupShow,
   backupStart,
   errorMessage,
@@ -14,6 +16,7 @@ import {
   recoveryCode,
 } from "./core";
 import type { BackupProgress } from "./generated/BackupProgress";
+import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
 import { Icon } from "./Icon";
 import { Menu } from "./Menu";
@@ -21,7 +24,7 @@ import { ErrorNote } from "./Note";
 import { OpenBackup } from "./OpenBackup";
 import { RecoveryCode } from "./RecoveryCode";
 import { useAction } from "./useAction";
-import { count, duration, size } from "./words";
+import { count, duration, rhythm, size } from "./words";
 
 const startedBy: Record<BackupView["started_by"], string> = {
   hand: "Started by hand",
@@ -70,7 +73,8 @@ type Question = { about: "delete" | "copy"; backup: BackupView };
 /** What a site's backups are, and what the user can do with them. */
 export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean }) {
   const [backups, setBackups] = useState<BackupView[]>();
-  const [open, setOpen] = useState<"first" | "code" | "file">();
+  const [open, setOpen] = useState<"first" | "code" | "file" | "settings">();
+  const [settings, setSettings] = useState<BackupSettingsView>();
   const [question, setQuestion] = useState<Question>();
   /** The copy that is being saved. */
   const [saving, setSaving] = useState<string>();
@@ -80,10 +84,11 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
   useEffect(() => {
     let current = true;
     const read = () =>
-      backupList(site).then(
-        (list) => {
+      Promise.all([backupList(site), backupSettings(site)]).then(
+        ([list, settings]) => {
           if (!current) return;
           setBackups(list);
+          setSettings(settings);
           setLoadError(undefined);
         },
         (problem) => current && setLoadError(errorMessage(problem)),
@@ -98,6 +103,8 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
 
   const running = backups?.find((backup) => backup.state === "running");
   const last = backups?.find((backup) => backup.state === "complete" && !backup.is_missing);
+
+  const planned = settings && rhythm(settings.settings.schedule);
 
   const start = () =>
     run(async () => {
@@ -144,6 +151,16 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
                 className="menu-item"
                 onClick={() => {
                   close();
+                  setOpen("settings");
+                }}
+              >
+                <Icon name="clock" />
+                Backup settings
+              </button>
+              <button
+                className="menu-item"
+                onClick={() => {
+                  close();
                   setOpen("code");
                 }}
               >
@@ -185,6 +202,11 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
           backups && "This site has no backup yet."
         )}
       </p>
+      {planned && settings && (
+        <p className="meta">
+          Backed up {planned} while WPKeep is open. The newest {settings.settings.keep} stay.
+        </p>
+      )}
       {(error ?? loadError) && <ErrorNote>{error ?? loadError}</ErrorNote>}
 
       {(open === "first" || open === "code") && (
@@ -197,6 +219,7 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
           onClose={() => setOpen(undefined)}
         />
       )}
+      {open === "settings" && <BackupSettings site={site} onClose={() => setOpen(undefined)} />}
       {open === "file" && <OpenBackup onClose={() => setOpen(undefined)} />}
       {question && (
         <div className="notice" role="group" aria-label="Please confirm">

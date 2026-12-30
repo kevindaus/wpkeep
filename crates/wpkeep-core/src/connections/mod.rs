@@ -180,6 +180,12 @@ impl ConnectionManager {
         });
     }
 
+    /// Closes what is open to a site. Whoever uses it next connects again. A
+    /// running operation is allowed to finish.
+    pub fn disconnect(&self, site: SiteId) {
+        self.inner.stop_site(site);
+    }
+
     /// Tries again where the only problem was the locked vault.
     pub fn vault_unlocked(&self) {
         self.inner

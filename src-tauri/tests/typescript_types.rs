@@ -7,18 +7,18 @@ use std::{fs, path::Path};
 
 use ts_rs::{Config, TS};
 use wpkeep::views::{
-    AppInfo, BackupProgress, BackupStage, BackupView, ErrorView, HostKeyView, LogLineView,
-    OtherSiteView, ProfileView, RecoveryCodeView, RunView, SiteForm, SiteView, SoftwareView,
-    UpdateView, VaultView,
+    AppInfo, BackupProgress, BackupSettingsView, BackupStage, BackupView, ErrorView, HostKeyView,
+    LogLineView, OtherSiteView, ProfileView, RecoveryCodeView, RunView, SiteForm, SiteView,
+    SoftwareView, UpdateView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
         ConnectionStatus, CredentialKind, Environment, ErrorCode, ProfileState, UserAction,
     },
     operations::{
-        BackupScope, PhpSource, Plugin, PluginsActivateInput, PluginsDeactivateInput,
-        PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput, SystemInfoOutput, Theme,
-        ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
+        BackupSchedule, BackupScope, BackupSettings, PhpSource, Plugin, PluginsActivateInput,
+        PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput,
+        SystemInfoOutput, Theme, ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
     },
 };
 
@@ -49,7 +49,10 @@ fn check<T: TS + 'static>() {
 fn generated_types_are_current() {
     check::<AppInfo>();
     check::<BackupProgress>();
+    check::<BackupSchedule>();
     check::<BackupScope>();
+    check::<BackupSettings>();
+    check::<BackupSettingsView>();
     check::<BackupStage>();
     check::<BackupView>();
     check::<RecoveryCodeView>();

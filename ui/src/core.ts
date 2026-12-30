@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { AppInfo } from "./generated/AppInfo";
+import type { BackupSettings } from "./generated/BackupSettings";
+import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
 import type { CredentialKind } from "./generated/CredentialKind";
 import type { ErrorView } from "./generated/ErrorView";
@@ -117,6 +119,18 @@ export const backupSaveCopy = (backup: string, request: string) =>
 /** Like `backupSaveCopy`, for a file that the user chooses. */
 export const backupOpenFile = (code: string, request: string) =>
   invoke<boolean>("backup_open_file", { code, request });
+/** Without a site, those of all sites that have none of their own. */
+export const backupSettings = (site?: string) =>
+  invoke<BackupSettingsView>("backup_settings", { site });
+export const backupSettingsSave = (site: string | undefined, settings: BackupSettings) =>
+  invoke<void>("backup_settings_save", { site, settings });
+/** The site then uses the settings for all sites. */
+export const backupSettingsShare = (site: string) =>
+  invoke<void>("backup_settings_share", { site });
+/** The core asks which one. Answers false if the user chose nothing. */
+export const backupFolderChoose = (site?: string) =>
+  invoke<boolean>("backup_folder_choose", { site });
+export const backupFolderReset = (site?: string) => invoke<void>("backup_folder_reset", { site });
 export const recoveryCode = () => invoke<RecoveryCodeView>("recovery_code");
 export const recoveryCodeSaved = () => invoke<void>("recovery_code_saved");
 export const recoveryCodeEnter = (code: string) => invoke<void>("recovery_code_enter", { code });

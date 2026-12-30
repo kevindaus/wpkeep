@@ -151,7 +151,14 @@ impl BackupSink for BackupFile {
 }
 
 fn room_at(file: &Path) -> Option<u64> {
-    fs4::available_space(file.parent()?).ok()
+    free_space(file.parent()?)
+}
+
+/// How much fits on the disk with this folder, which may not exist yet.
+#[must_use]
+pub fn free_space(folder: &Path) -> Option<u64> {
+    let folder = folder.ancestors().find(|folder| folder.is_dir())?;
+    fs4::available_space(folder).ok()
 }
 
 /// Removes a backup's file. One that is already gone is fine.

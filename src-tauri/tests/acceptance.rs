@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
+use jiff::{ToSpan, ZonedDateTime};
 use serde_json::json;
 use wpkeep::{backend::Backend, views::BackupView};
 use wpkeep_core::{
@@ -12,9 +13,12 @@ use wpkeep_core::{
         Adapter, AdapterKind, BackupPart, ConnectionStatus, CredentialKind, Environment, ErrorCode,
         Operation, ProfileId, SecretBytes, SiteId, VaultStatus,
     },
-    operations::{PluginsDeactivate, PluginsList, SiteBackup, SiteCheck, SystemInfo, ThemesList},
+    operations::{
+        BackupSchedule, BackupScope, BackupSettings, PluginsDeactivate, PluginsList, SiteBackup,
+        SiteCheck, SystemInfo, ThemesList,
+    },
 };
-use wpkeep_infra::BackupState;
+use wpkeep_infra::{BackupState, StartedBy};
 use wpkeep_testkit::{FakeAdapter, FakeVault, SECRET_MARKER};
 
 struct Computer {
@@ -354,8 +358,9 @@ async fn a_key_file_is_saved_encrypted_and_only_for_ssh() {
 async fn ended(app: &Backend, site: SiteId) -> BackupView {
     for _ in 0..500 {
         let newest = app.backups.list(site).await.unwrap().swap_remove(0);
-        if newest.state != BackupState::Running {
-            assert!(newest.progress.is_none());
+        // The history is written just before the backup stops counting as
+        // running.
+        if newest.state != BackupState::Running && newest.progress.is_none() {
             return newest;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -502,4 +507,142 @@ async fn a_backup_that_was_cut_off_is_tidied_up_at_the_next_start() {
     assert_eq!(cut.state, BackupState::Failed);
     assert!(cut.problem.unwrap().contains("was closed"));
     assert_eq!(backup_files(&computer), 0);
+}
+
+async fn ready_for_backups(app: &Backend) {
+    app.backups.recovery_code().await.unwrap();
+    app.backups.recovery_code_was_saved().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_follows_the_settings_for_all_or_its_own() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    let (other, _) = add(&app, "b", &computer.ssh).await;
+    ready_for_backups(&app).await;
+
+    let with = |keep, scope| BackupSettings {
+        keep,
+        scope,
+        ..BackupSettings::default()
+    };
+    let shared = with(3, BackupScope::Everything);
+    app.backups.set_settings(None, shared).await.unwrap();
+    let own = with(1, BackupScope::Database);
+    app.backups.set_settings(Some(site), own).await.unwrap();
+    let seen = async |site| app.backups.settings(site).await.unwrap();
+    assert!(seen(Some(site)).await.is_own);
+    assert!(!seen(Some(other)).await.is_own);
+    assert_eq!(seen(Some(other)).await.settings.keep, 3);
+    let wrong = with(0, BackupScope::Database);
+    assert!(app.backups.set_settings(None, wrong).await.is_err());
+
+    // Only the newest stays, and the one that the user keeps.
+    let mut last = Vec::new();
+    for round in 0..3 {
+        let id = app.start_backup(site).await.unwrap();
+        let done = ended(&app, site).await;
+        assert_eq!(
+            (done.state, done.scope),
+            (BackupState::Complete, BackupScope::Database)
+        );
+        if round == 0 {
+            app.backups.keep(id, true).await.unwrap();
+        }
+        last.push(id);
+    }
+    let left: Vec<_> = app.backups.list(site).await.unwrap();
+    let left: Vec<_> = left.iter().map(|backup| backup.id).collect();
+    assert_eq!(left, [last[2], last[0]]);
+    assert_eq!(backup_files(&computer), 2);
+    let used = seen(Some(site)).await.used;
+    assert!(used > 0);
+    assert_eq!(seen(None).await.used, used);
+    assert_eq!(seen(Some(other)).await.used, 0);
+
+    // A copy of the database doesn't push the only copy of the files out.
+    let everything = with(1, BackupScope::Everything);
+    app.backups
+        .set_settings(Some(site), everything)
+        .await
+        .unwrap();
+    app.start_backup(site).await.unwrap();
+    ended(&app, site).await;
+    assert_eq!(app.backups.list(site).await.unwrap().len(), 3);
+
+    app.backups.share_settings(site).await.unwrap();
+    assert_eq!(seen(Some(site)).await.settings.keep, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_on_a_missing_disk_fails_and_creates_nothing() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    ready_for_backups(&app).await;
+    let disk = tempfile::tempdir().unwrap();
+    let folder = disk.path().join("my backups");
+    let choose = async || app.backups.set_folder(None, Some(folder.clone())).await;
+    assert!(choose().await.is_err());
+    std::fs::create_dir(&folder).unwrap();
+    choose().await.unwrap();
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+    app.start_backup(site).await.unwrap();
+    assert_eq!(ended(&app, site).await.state, BackupState::Complete);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    assert_eq!(backup_files(&computer), 0);
+
+    std::fs::rename(&folder, disk.path().join("away")).unwrap();
+    assert_eq!(app.backups.settings(None).await.unwrap().free, None);
+    app.start_backup(site).await.unwrap();
+    let failed = ended(&app, site).await;
+    assert!(failed.problem.unwrap().contains("disk connected"));
+    assert!(!folder.exists());
+    // What is away is not deleted for being old.
+    assert!(app.backups.list(site).await.unwrap()[1].is_missing);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_backups_start_when_their_time_has_come() {
+    let computer = Computer::new();
+    let app = Arc::new(computer.start().await);
+    let mut sites = Vec::new();
+    for name in ["a", "b", "c", "d", "e"] {
+        sites.push(add(&app, name, &computer.ssh).await.0);
+    }
+    app.connections.set_paused(sites[4], true).await.unwrap();
+    let daily = BackupSettings {
+        schedule: BackupSchedule::Day { at: 0 },
+        ..BackupSettings::default()
+    };
+    app.backups.set_settings(None, daily).await.unwrap();
+    app.backups
+        .set_settings(Some(sites[3]), BackupSettings::default())
+        .await
+        .unwrap();
+    let count = async |site| app.backups.list(site).await.unwrap().len();
+    let today = ZonedDateTime::now();
+    let tomorrow = &today + 24.hours();
+
+    // Nothing was missed, because the schedule is new.
+    app.backups.start_due(&today).await.unwrap();
+    assert_eq!(count(sites[0]).await, 0);
+    // Nobody saved the code yet.
+    app.backups.recovery_code().await.unwrap();
+    app.backups.start_due(&tomorrow).await.unwrap();
+    assert_eq!(count(sites[0]).await, 0);
+
+    app.backups.recovery_code_was_saved().await.unwrap();
+    app.backups.start_due(&tomorrow).await.unwrap();
+    for &site in &sites[..3] {
+        let done = ended(&app, site).await;
+        assert_eq!(done.state, BackupState::Complete);
+        assert_eq!(done.started_by, StartedBy::Schedule);
+    }
+    // By hand only, and paused.
+    for site in [sites[3], sites[4]] {
+        assert_eq!(count(site).await, 0);
+    }
 }

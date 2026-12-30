@@ -52,6 +52,8 @@ pub struct SiteBackupInput {
     pub scope: BackupScope,
     /// Folders inside `wp-content`. A `*` stands for any text.
     pub leave_out: Vec<String>,
+    /// Tables of the database. A `*` stands for any text.
+    pub leave_out_tables: Vec<String>,
 }
 
 impl SiteBackupInput {
@@ -60,6 +62,7 @@ impl SiteBackupInput {
         Self {
             scope,
             leave_out: USUALLY_LEFT_OUT.iter().map(|&s| s.to_owned()).collect(),
+            leave_out_tables: Vec::new(),
         }
     }
 }
@@ -72,8 +75,19 @@ pub struct SiteBackupOutput {
 
 impl Validate for SiteBackupInput {
     fn validate(&self) -> Result<(), String> {
-        if self.leave_out.len() > MOST_LEFT_OUT {
-            return Err("too many folders are left out".to_owned());
+        if self.leave_out.len().max(self.leave_out_tables.len()) > MOST_LEFT_OUT {
+            return Err("too much is left out".to_owned());
+        }
+        let is_table = |name: &String| {
+            (1..=64).contains(&name.len())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-' | '*'))
+                // Without the tables themselves, there is no backup.
+                && name.chars().any(|c| c.is_ascii_alphanumeric())
+        };
+        if !self.leave_out_tables.iter().all(is_table) {
+            return Err("a table name has letters, digits and _ only".to_owned());
         }
         let is_inside = |path: &String| {
             path.chars().count() <= 255
@@ -124,8 +138,17 @@ mod tests {
             let input = SiteBackupInput {
                 scope: BackupScope::Content,
                 leave_out: vec![bad.to_owned()],
+                leave_out_tables: Vec::new(),
             };
             assert!(input.validate().is_err(), "{bad:?}");
+        }
+        let tables = |name: &str| SiteBackupInput {
+            leave_out_tables: vec![name.to_owned()],
+            ..SiteBackupInput::usual(BackupScope::Content)
+        };
+        assert!(tables("*_actionscheduler_logs").validate().is_ok());
+        for bad in ["", "*", "a,b", "a b", "a.b"] {
+            assert!(tables(bad).validate().is_err(), "{bad:?}");
         }
     }
 }

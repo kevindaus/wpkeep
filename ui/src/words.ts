@@ -1,3 +1,4 @@
+import type { BackupSchedule } from "./generated/BackupSchedule";
 import type { ConnectionStatus } from "./generated/ConnectionStatus";
 import type { Environment } from "./generated/Environment";
 import type { ErrorCode } from "./generated/ErrorCode";
@@ -92,3 +93,24 @@ export const vaultProblems: Partial<Record<VaultView, string>> = {
   locked: "Unlock your computer's password store, then try again.",
   absent: "WPKeep can't find your computer's password store, so it can't save credentials.",
 };
+
+export const days = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+] as const;
+
+/** Minutes after midnight, as a time input wants them. */
+export const clock = (at: number) =>
+  [Math.floor(at / 60), at % 60].map((part) => String(part).padStart(2, "0")).join(":");
+
+/** Such as "every Sunday at 02:00". Nothing if backups only start by hand. */
+export function rhythm(schedule: BackupSchedule): string | undefined {
+  if (schedule.every === "never") return undefined;
+  const day = schedule.every === "day" ? "day" : days[schedule.day];
+  return `every ${day} at ${clock(schedule.at)}`;
+}

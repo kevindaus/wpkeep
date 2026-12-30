@@ -14,8 +14,8 @@ use wpkeep_core::{
         ProfileState, SiteId, UserAction, WpKeepError,
     },
     operations::{
-        BackupScope, Plugin, PluginsList, PluginsListOutput, SiteCheck, SiteCheckOutput,
-        SystemInfo, SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
+        BackupScope, BackupSettings, Plugin, PluginsList, PluginsListOutput, SiteCheck,
+        SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
     },
 };
 use wpkeep_infra::{BackupRecord, BackupState, SavedAnswer, StartedBy};
@@ -281,6 +281,23 @@ impl BackupView {
             progress,
         }
     }
+}
+
+/// How one site, or every site without its own settings, is backed up.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct BackupSettingsView {
+    pub settings: BackupSettings,
+    /// This site has settings of its own.
+    pub is_own: bool,
+    pub folder: String,
+    /// WPKeep's own folder, not one that the user chose.
+    pub is_usual_folder: bool,
+    /// What the backups of this site, or of all sites, take on this computer.
+    #[ts(type = "number")]
+    pub used: u64,
+    /// Where new backups go. Unknown if the folder isn't there.
+    #[ts(type = "number | null")]
+    pub free: Option<u64>,
 }
 
 /// The one secret that WPKeep shows, so that the user can keep it elsewhere.

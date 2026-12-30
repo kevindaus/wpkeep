@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-backup-settings-share"
+description = "Enables the backup_settings_share command without any pre-configured scope."
+commands.allow = ["backup_settings_share"]
+
+[[permission]]
+identifier = "deny-backup-settings-share"
+description = "Denies the backup_settings_share command without any pre-configured scope."
+commands.deny = ["backup_settings_share"]

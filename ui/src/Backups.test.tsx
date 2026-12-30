@@ -6,6 +6,8 @@ import { afterEach, expect, test } from "vitest";
 
 import { Backups } from "./Backups";
 import type { BackupView } from "./generated/BackupView";
+import { BackupSettings } from "./BackupSettings";
+import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import { duration, size } from "./words";
 
 afterEach(async () => {
@@ -35,10 +37,26 @@ const backup: BackupView = {
 
 type Answers = Record<string, (args: Record<string, unknown>) => unknown>;
 
-function show(answers: Answers, canBackUp = true) {
+const settings: BackupSettingsView = {
+  settings: {
+    scope: "content",
+    leave_out: ["cache"],
+    leave_out_tables: [],
+    schedule: { every: "never" },
+    keep: 7,
+  },
+  is_own: false,
+  folder: "/data/backups",
+  is_usual_folder: true,
+  used: 3_000_000,
+  free: 90_000_000_000,
+};
+
+function show(answers: Answers, canBackUp = true, forAll = false) {
   const calls: [string, unknown][] = [];
   const standard: Answers = {
     backup_list: () => [],
+    backup_settings: () => settings,
     recovery_code: () => ({ code: "AAAA-BBBB", is_saved: true }),
   };
   mockIPC(
@@ -48,7 +66,11 @@ function show(answers: Answers, canBackUp = true) {
     },
     { shouldMockEvents: true },
   );
-  render(<Backups site="site-1" canBackUp={canBackUp} />);
+  render(
+    forAll ? <BackupSettings onClose={() => calls.push(["closed", null])} /> : (
+      <Backups site="site-1" canBackUp={canBackUp} />
+    ),
+  );
   return calls;
 }
 
@@ -168,4 +190,79 @@ test("sizes and times are easy to read", () => {
   expect(duration(from, "2026-12-30T00:00:00Z")).toBe("1 second");
   expect(duration(from, "2026-12-30T00:02:05Z")).toBe("2 minutes");
   expect(duration(from, "2026-12-30T01:01:00Z")).toBe("1 hour 1 minute");
+});
+
+const pick = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+test("a schedule for all sites needs a saved code first", async () => {
+  let isSaved = false;
+  const calls = show(
+    {
+      recovery_code: () => ({ code: "AAAA-BBBB", is_saved: isSaved }),
+      recovery_code_saved: () => void (isSaved = true),
+    },
+    true,
+    true,
+  );
+  await screen.findByText(/All backups take 3 MB on this computer, and 90 GB is free/);
+  expect(screen.queryByLabelText("Time")).toBeNull();
+  pick("When", "week");
+  pick("Day", "2");
+  pick("Time", "21:30");
+  pick("How many to keep for each site", "3");
+  pick("Folders inside wp-content, one on each line", " /cache/ \n\nold copies\n");
+  pick("Tables of the database, one on each line", "*_logs");
+  fireEvent.click(await button("Save settings"));
+
+  await screen.findByText("AAAA-BBBB");
+  expect(called(calls, "backup_settings_save")).toEqual([]);
+  fireEvent.click(await button("I saved it"));
+  await waitFor(() => expect(called(calls, "closed")).toHaveLength(1));
+  expect(called(calls, "backup_settings_save")).toEqual([
+    {
+      site: undefined,
+      settings: {
+        scope: "content",
+        leave_out: ["cache", "old copies"],
+        leave_out_tables: ["*_logs"],
+        schedule: { every: "week", day: 2, at: 1290 },
+        keep: 3,
+      },
+    },
+  ]);
+});
+
+test("a site can have its own settings and give them up again", async () => {
+  let view: BackupSettingsView = {
+    ...settings,
+    settings: { ...settings.settings, schedule: { every: "day", at: 125 } },
+  };
+  const calls = show({ backup_settings: () => view });
+  await screen.findByText(/Backed up every day at 02:05/);
+  const open = async () => {
+    fireEvent.click(await button("More about backups"));
+    fireEvent.click(await button("Backup settings"));
+    await screen.findByLabelText("Settings");
+  };
+  await open();
+  expect(screen.queryByLabelText("What to copy")).toBeNull();
+  pick("Settings", "own");
+  pick("What to copy", "database");
+  fireEvent.click(await button("Save settings"));
+  await waitFor(() => expect(called(calls, "backup_settings_save")).toHaveLength(1));
+  expect(called(calls, "backup_settings_save")[0]).toMatchObject({
+    site: "site-1",
+    settings: { scope: "database", schedule: { every: "day", at: 125 } },
+  });
+
+  view = { ...view, is_own: true, free: null };
+  await waitFor(() => expect(screen.queryByLabelText("Settings")).toBeNull());
+  await open();
+  expect(screen.getByText(/This folder isn't there now/)).toBeDefined();
+  pick("Settings", "shared");
+  fireEvent.click(await button("Save settings"));
+  await waitFor(() =>
+    expect(called(calls, "backup_settings_share")).toEqual([{ site: "site-1" }]),
+  );
 });

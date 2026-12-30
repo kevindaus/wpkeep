@@ -127,6 +127,12 @@ impl Database {
         self.find_backups("state = ?1", "running".to_owned()).await
     }
 
+    /// Of every site, the oldest first.
+    pub async fn all_backups(&self) -> Result<Vec<BackupRecord>> {
+        self.find_backups("?1 = '' ORDER BY started_at, rowid", String::new())
+            .await
+    }
+
     pub async fn keep_backup(&self, id: BackupId, keep: bool) -> Result<()> {
         self.with(move |sql| {
             sql.execute(
@@ -247,6 +253,10 @@ mod tests {
         assert_eq!(
             database.backups(site).await.unwrap(),
             [new.clone(), old.clone()]
+        );
+        assert_eq!(
+            database.all_backups().await.unwrap(),
+            [old.clone(), new.clone()]
         );
         assert!(database.backups(SiteId::random()).await.unwrap().is_empty());
 

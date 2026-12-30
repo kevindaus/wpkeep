@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use jiff::ZonedDateTime;
 use time::{OffsetDateTime, macros::format_description};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -14,26 +15,36 @@ use wpkeep_core::{
     connections::ConnectionManager,
     contracts::{
         AdapterKind, BackupId, ConnectionExt, ErrorCode, ExecuteOptions, Operation, Progress,
-        Result, SiteId, WpKeepError,
+        Result, SiteId, Validate, WpKeepError,
     },
     operations::{
-        BackupScope, Dispatcher, NoInput, PluginsList, SiteBackup, SiteBackupInput, SystemInfo,
+        BackupSchedule, BackupSettings, Dispatcher, NoInput, PluginsList, SiteBackup,
+        SiteBackupInput, SystemInfo,
     },
 };
 use wpkeep_infra::{
     BackupAbout, BackupContents, BackupFile, BackupRecord, BackupState, Database,
-    EncryptedCredentials, RecoveryCode, StartedBy, about_backup, check_backup, not_a_code,
-    remove_backup_file, save_backup_as_zip,
+    EncryptedCredentials, RecoveryCode, SavedBackupSettings, StartedBy, about_backup, check_backup,
+    free_space, not_a_code, remove_backup_file, save_backup_as_zip,
 };
 use wpkeep_ssh::SshSettings;
 
-use crate::views::{BackupProgress, BackupStage, BackupView, RecoveryCodeView};
+use crate::{
+    backup_schedule::is_due,
+    views::{BackupProgress, BackupSettingsView, BackupStage, BackupView, RecoveryCodeView},
+};
 
 const FOLDER: &str = "backups";
 const ENDING: &str = "wpkeep-backup";
 const LONGEST_FOLDER_NAME: usize = 40;
 /// How often the window hears about progress.
 const TELL_EVERY: Duration = Duration::from_millis(400);
+
+/// Scheduled ones. The others wait until one of them ends, so that a backup
+/// that the user starts never waits behind a hundred of them.
+const MOST_AT_ONCE: usize = 3;
+/// Asking a locked vault can put a question on the screen each time.
+const ASK_VAULT_EVERY: Duration = Duration::from_secs(30 * 60);
 
 pub struct Backups {
     dispatcher: Arc<Dispatcher>,
@@ -45,10 +56,15 @@ pub struct Backups {
     /// Two backups at once would slow every site on a server down.
     servers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     changes: broadcast::Sender<()>,
+    ended: broadcast::Sender<()>,
+    /// When the vault last kept the recovery code from a scheduled backup.
+    vault_refused: Mutex<Option<Instant>>,
 }
 
 struct Running {
     site: SiteId,
+    server: String,
+    started_by: StartedBy,
     progress: BackupProgress,
     cancel: CancellationToken,
     told_at: Instant,
@@ -86,6 +102,8 @@ impl Backups {
             running: Mutex::default(),
             servers: Mutex::default(),
             changes: broadcast::channel(16).0,
+            ended: broadcast::channel(16).0,
+            vault_refused: Mutex::default(),
         })
     }
 
@@ -93,6 +111,12 @@ impl Backups {
     #[must_use]
     pub fn changes(&self) -> broadcast::Receiver<()> {
         self.changes.subscribe()
+    }
+
+    /// Says that a backup ended, so that the next one can start.
+    #[must_use]
+    pub fn ended(&self) -> broadcast::Receiver<()> {
+        self.ended.subscribe()
     }
 
     #[must_use]
@@ -106,6 +130,7 @@ impl Backups {
         if !self.credentials.recovery_code().await?.is_saved {
             return Err(refused("Save your recovery code before the first backup."));
         }
+        let saved = self.settings_for(site).await?;
         let id = BackupId::random();
         let started_at = OffsetDateTime::now_utc();
         let backup = BackupRecord {
@@ -113,12 +138,14 @@ impl Backups {
             site_id: site,
             site_name: snapshot.site.name.clone(),
             started_by: by,
-            scope: BackupScope::Content,
+            scope: saved.settings.scope,
             state: BackupState::Running,
             problem: None,
             started_at,
             ended_at: None,
-            file: self.file_for(&snapshot.site.name, site, id, started_at),
+            file: self
+                .folder(&saved)
+                .join(file_name(&snapshot.site.name, site, id, started_at)),
             size: 0,
             contents: BackupContents::default(),
             changed_files: 0,
@@ -136,6 +163,8 @@ impl Backups {
                 id,
                 Running {
                     site,
+                    server: self.server(site),
+                    started_by: by,
                     progress: BackupProgress::at(BackupStage::Waiting),
                     cancel: cancel.clone(),
                     told_at: Instant::now(),
@@ -148,7 +177,7 @@ impl Backups {
         }
         self.tell();
         let backups = self.clone();
-        tokio::spawn(async move { backups.work(backup, cancel).await });
+        tokio::spawn(async move { backups.work(backup, saved, cancel).await });
         Ok(id)
     }
 
@@ -259,7 +288,182 @@ impl Backups {
         self.credentials.replace_recovery_code().await
     }
 
-    async fn work(&self, mut backup: BackupRecord, cancel: CancellationToken) {
+    /// Starts the scheduled backups whose time has come.
+    pub async fn start_due(self: &Arc<Self>, now: &ZonedDateTime) -> Result<()> {
+        let settings = self.database.backup_settings().await?;
+        let has_schedule =
+            |saved: &SavedBackupSettings| saved.settings.schedule != BackupSchedule::Never;
+        if !settings.values().any(has_schedule) {
+            return Ok(());
+        }
+        let backups = self.database.all_backups().await?;
+        let mut attempts = HashMap::<SiteId, Vec<&BackupRecord>>::new();
+        for backup in &backups {
+            attempts.entry(backup.site_id).or_default().push(backup);
+        }
+        let mut due = Vec::new();
+        for snapshot in self.connections.sites() {
+            let site = snapshot.site.id;
+            let Some(saved) = settings.get(&Some(site)).or_else(|| settings.get(&None)) else {
+                continue;
+            };
+            let can_be_copied = snapshot.profiles.iter().any(|profile| {
+                profile.enabled && self.connections.handles(&profile.kind, &SiteBackup::ID)
+            });
+            let so_far = attempts.get(&site).map_or(&[][..], Vec::as_slice);
+            if !snapshot.site.paused
+                && can_be_copied
+                && is_due(saved.settings.schedule, saved.scheduled_at, so_far, now)
+            {
+                due.push(site);
+            }
+        }
+        if due.is_empty() || !self.vault_may_answer() {
+            return Ok(());
+        }
+        match self.credentials.recovery_code().await {
+            // Without a saved code, nobody could open the backups.
+            Ok(code) if !code.is_saved => return Ok(()),
+            Ok(_) => {}
+            Err(error) => {
+                *self.vault_refused() = Some(Instant::now());
+                return Err(error);
+            }
+        }
+        for site in due {
+            let server = self.server(site);
+            let (scheduled, is_busy) = {
+                let running = self.running();
+                let scheduled = |one: &&Running| one.started_by == StartedBy::Schedule;
+                (
+                    running.values().filter(scheduled).count(),
+                    running.values().any(|one| one.server == server),
+                )
+            };
+            if scheduled >= MOST_AT_ONCE {
+                break;
+            }
+            // It starts when the other one on its server has ended.
+            if !is_busy {
+                self.start(site, StartedBy::Schedule).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn vault_unlocked(&self) {
+        *self.vault_refused() = None;
+    }
+
+    fn vault_may_answer(&self) -> bool {
+        self.vault_refused()
+            .is_none_or(|refused| refused.elapsed() >= ASK_VAULT_EVERY)
+    }
+
+    fn vault_refused(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.vault_refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Of one site, or of all sites that have none of their own.
+    pub async fn settings(&self, site: Option<SiteId>) -> Result<BackupSettingsView> {
+        let mut settings = self.database.backup_settings().await?;
+        let own = site.and_then(|site| settings.remove(&Some(site)));
+        let is_own = own.is_some();
+        let saved = own.or_else(|| settings.remove(&None)).unwrap_or_default();
+        let backups = match site {
+            Some(site) => self.database.backups(site).await?,
+            None => self.database.all_backups().await?,
+        };
+        let folder = self.folder(&saved);
+        Ok(BackupSettingsView {
+            is_own,
+            free: free_space(&folder).filter(|_| saved.folder.is_none() || folder.is_dir()),
+            folder: folder.display().to_string(),
+            is_usual_folder: saved.folder.is_none(),
+            used: backups
+                .iter()
+                .filter(|one| is_here(one))
+                .map(|one| one.size)
+                .sum(),
+            settings: saved.settings,
+        })
+    }
+
+    pub async fn set_settings(&self, site: Option<SiteId>, settings: BackupSettings) -> Result<()> {
+        settings.validate().map_err(|problem| {
+            WpKeepError::harmless(
+                ErrorCode::InvalidInput,
+                format!("WPKeep can't use these settings: {problem}."),
+            )
+        })?;
+        self.change_settings(site, |saved| {
+            if saved.settings.schedule != settings.schedule {
+                saved.scheduled_at = OffsetDateTime::now_utc();
+            }
+            saved.settings = settings;
+        })
+        .await
+    }
+
+    /// Where new backups go. The ones from before stay where they are.
+    pub async fn set_folder(&self, site: Option<SiteId>, folder: Option<PathBuf>) -> Result<()> {
+        if let Some(folder) = &folder {
+            can_write(folder)?;
+        }
+        self.change_settings(site, |saved| saved.folder = folder)
+            .await
+    }
+
+    /// The site then uses the settings for all sites.
+    pub async fn share_settings(&self, site: SiteId) -> Result<()> {
+        self.database.forget_backup_settings(site).await?;
+        self.tell();
+        Ok(())
+    }
+
+    async fn change_settings(
+        &self,
+        site: Option<SiteId>,
+        change: impl FnOnce(&mut SavedBackupSettings),
+    ) -> Result<()> {
+        let mut saved = match site {
+            Some(site) => {
+                self.connections.site(site)?;
+                self.settings_for(site).await?
+            }
+            None => self.shared_settings().await?,
+        };
+        change(&mut saved);
+        self.database.save_backup_settings(site, saved).await?;
+        self.tell();
+        Ok(())
+    }
+
+    async fn settings_for(&self, site: SiteId) -> Result<SavedBackupSettings> {
+        match self.database.backup_settings().await?.remove(&Some(site)) {
+            Some(own) => Ok(own),
+            None => self.shared_settings().await,
+        }
+    }
+
+    async fn shared_settings(&self) -> Result<SavedBackupSettings> {
+        let mut settings = self.database.backup_settings().await?;
+        Ok(settings.remove(&None).unwrap_or_default())
+    }
+
+    fn folder(&self, saved: &SavedBackupSettings) -> PathBuf {
+        saved.folder.clone().unwrap_or_else(|| self.folder.clone())
+    }
+
+    async fn work(
+        &self,
+        mut backup: BackupRecord,
+        saved: SavedBackupSettings,
+        cancel: CancellationToken,
+    ) {
+        let was_open = !self.connections.open_sessions(backup.site_id).is_empty();
         let turn = self.turn(backup.site_id);
         let result = tokio::select! {
             biased;
@@ -267,7 +471,7 @@ impl Backups {
                 ErrorCode::Cancelled,
                 "This was cancelled.",
             )),
-            _turn = turn.lock() => self.copy(&mut backup, &cancel).await,
+            _turn = turn.lock() => self.copy(&mut backup, &saved, &cancel).await,
         };
         backup.ended_at = Some(OffsetDateTime::now_utc());
         match result {
@@ -289,12 +493,44 @@ impl Backups {
         if self.database.save_backup(&backup).await.is_err() {
             // The next start finds it unfinished and removes the file.
             tracing::error!(backup = %backup.id, "the backup could not be added to the history");
+        } else if backup.state == BackupState::Complete {
+            self.make_room(backup.site_id, saved.settings.keep).await;
         }
         self.running().remove(&backup.id);
+        // A night with a hundred sites must not leave a hundred connections.
+        if backup.started_by == StartedBy::Schedule && !was_open {
+            self.connections.disconnect(backup.site_id);
+        }
         self.tell();
+        let _ = self.ended.send(());
     }
 
-    async fn copy(&self, backup: &mut BackupRecord, cancel: &CancellationToken) -> Result<Done> {
+    /// Deletes the oldest backups of a site beyond those that stay.
+    async fn make_room(&self, site: SiteId, keep: u32) {
+        let Ok(backups) = self.database.backups(site).await else {
+            return;
+        };
+        for old in too_many(&backups, keep) {
+            // If it doesn't work now, it does after the next backup.
+            if let Err(error) = self.delete(old).await {
+                tracing::warn!(backup = %old, code = ?error.code, "an old backup stays");
+            }
+        }
+    }
+
+    async fn copy(
+        &self,
+        backup: &mut BackupRecord,
+        saved: &SavedBackupSettings,
+        cancel: &CancellationToken,
+    ) -> Result<Done> {
+        // Creating it would fill this computer's own disk instead.
+        if saved.folder.as_ref().is_some_and(|folder| !folder.is_dir()) {
+            return Err(WpKeepError::harmless(
+                ErrorCode::StorageFailed,
+                "The folder for backups isn't there. Is its disk connected?",
+            ));
+        }
         let site = backup.site_id;
         self.progress(backup.id, BackupProgress::at(BackupStage::Copying));
         let connection = self.dispatcher.connection(site)?;
@@ -316,7 +552,9 @@ impl Backups {
         };
         let code = self.credentials.recovery_code().await?.code;
         let file = Arc::new(BackupFile::create(backup.file.clone(), code, about).await?);
-        let result = self.fill(backup, &file, cancel).await;
+        let result = self
+            .fill(backup, saved.settings.input(), &file, cancel)
+            .await;
         if result.is_err() {
             file.discard().await;
         }
@@ -326,11 +564,11 @@ impl Backups {
     async fn fill(
         &self,
         backup: &BackupRecord,
+        input: SiteBackupInput,
         file: &Arc<BackupFile>,
         cancel: &CancellationToken,
     ) -> Result<Done> {
         let site = backup.site_id;
-        let input = SiteBackupInput::usual(backup.scope);
         let question =
             serde_json::to_value(&input).map_err(|_| refused("This backup can't be described."))?;
         let (seen, mut progress) = tokio::sync::watch::channel(None::<Progress>);
@@ -403,37 +641,81 @@ impl Backups {
 
     /// Shared by all sites on the same server.
     fn turn(&self, site: SiteId) -> Arc<tokio::sync::Mutex<()>> {
-        let server = self.connections.site(site).ok().and_then(|snapshot| {
-            snapshot
-                .profiles
-                .iter()
-                .filter(|profile| profile.enabled && profile.kind == AdapterKind::SSH)
-                .find_map(|profile| SshSettings::read(&profile.settings).ok())
-                .map(|settings| settings.server.to_string())
-        });
         let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
-        servers
-            .entry(server.unwrap_or_else(|| site.to_string()))
-            .or_default()
-            .clone()
+        servers.entry(self.server(site)).or_default().clone()
     }
 
-    /// A name that says which backup it is, also without WPKeep.
-    fn file_for(&self, name: &str, site: SiteId, id: BackupId, at: OffsetDateTime) -> PathBuf {
-        let short = |id: String| id.chars().take(8).collect::<String>();
-        let at = at
-            .format(format_description!(
-                "[year]-[month]-[day] [hour][minute] UTC"
-            ))
-            .unwrap_or_default();
-        self.folder
-            .join(format!("{} {}", plain_name(name), short(site.to_string())))
-            .join(format!("{at} {}.{ENDING}", short(id.to_string())))
+    /// The server's name, or something else that no other site shares.
+    fn server(&self, site: SiteId) -> String {
+        self.connections
+            .site(site)
+            .ok()
+            .and_then(|snapshot| {
+                snapshot
+                    .profiles
+                    .iter()
+                    .filter(|profile| profile.enabled && profile.kind == AdapterKind::SSH)
+                    .find_map(|profile| SshSettings::read(&profile.settings).ok())
+                    .map(|settings| settings.server.to_string())
+            })
+            .unwrap_or_else(|| site.to_string())
     }
 
     fn running(&self) -> MutexGuard<'_, HashMap<BackupId, Running>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// A name that says which backup it is, also without WPKeep. In a folder for
+/// the site.
+fn file_name(name: &str, site: SiteId, id: BackupId, at: OffsetDateTime) -> PathBuf {
+    let short = |id: String| id.chars().take(8).collect::<String>();
+    let at = at
+        .format(format_description!(
+            "[year]-[month]-[day] [hour][minute] UTC"
+        ))
+        .unwrap_or_default();
+    Path::new(&format!("{} {}", plain_name(name), short(site.to_string())))
+        .join(format!("{at} {}.{ENDING}", short(id.to_string())))
+}
+
+/// A complete backup whose file is where it was. Its disk may be away.
+fn is_here(backup: &BackupRecord) -> bool {
+    backup.state == BackupState::Complete && backup.file.is_file()
+}
+
+/// Which of a site's backups, the newest first, are more than should stay. The
+/// newest of each kind always stays, so that a row of copies of the database
+/// never pushes the last copy of the files out.
+fn too_many(backups: &[BackupRecord], keep: u32) -> Vec<BackupId> {
+    let mut kinds = Vec::new();
+    let mut stay = 0;
+    backups
+        .iter()
+        .filter(|backup| is_here(backup) && !backup.is_kept)
+        .filter(|backup| {
+            let is_newest = !kinds.contains(&backup.scope);
+            if is_newest {
+                kinds.push(backup.scope);
+            }
+            stay += 1;
+            stay > keep && !is_newest
+        })
+        .map(|backup| backup.id)
+        .collect()
+}
+
+/// Finds out now, not in the middle of the night.
+fn can_write(folder: &Path) -> Result<()> {
+    let trial = folder.join(format!(".wpkeep-{}", BackupId::random()));
+    std::fs::File::create_new(&trial)
+        .and_then(|_| std::fs::remove_file(&trial))
+        .map_err(|_| {
+            WpKeepError::harmless(
+                ErrorCode::StorageFailed,
+                "WPKeep can't write in this folder. Choose another one.",
+            )
+        })
 }
 
 /// Every system accepts this as part of a file name.
