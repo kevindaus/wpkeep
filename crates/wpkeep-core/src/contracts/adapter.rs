@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     AdapterKind, Authentication, CapabilityReport, ConnectionProfile, Effect, ErrorCode,
-    InstallationIdentity, OperationId, Result, Risk, RunId, WpKeepError,
+    InstallationIdentity, OperationId, Result, Risk, RunId, SecretBytes, WpKeepError,
 };
 
 /// Speaks one protocol. Adapters never call each other and never ask the user
@@ -39,6 +39,37 @@ pub trait Adapter: Send + Sync {
         authentication: Arc<dyn Authentication>,
         context: &RunContext,
     ) -> Result<Box<dyn AdapterSession>>;
+
+    /// Makes a private key that [`Self::open_with_new_key`] can set up.
+    fn new_key(&self) -> Result<SecretBytes> {
+        Err(no_key_setup())
+    }
+
+    /// Logs in once with a password, adds the public half of a key to the
+    /// account, and then connects with that key. Adding a key that is already
+    /// there changes nothing.
+    async fn open_with_new_key(
+        &self,
+        _profile: &ConnectionProfile,
+        _setup: KeySetup,
+        _context: &RunContext,
+    ) -> Result<Box<dyn AdapterSession>> {
+        Err(no_key_setup())
+    }
+}
+
+/// What it takes to replace a password with a key.
+#[derive(Debug)]
+pub struct KeySetup {
+    pub password: SecretBytes,
+    pub key: SecretBytes,
+}
+
+fn no_key_setup() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::Unsupported,
+        "This kind of connection can't set up a key.",
+    )
 }
 
 /// An open connection to one site.

@@ -29,8 +29,8 @@ use status::site_status;
 
 use crate::contracts::{
     Adapter, AdapterKind, Authentication, ConnectionProfile, ConnectionStatus, CredentialKind,
-    CredentialStore, Environment, ErrorCode, InstallationIdentity, OperationId, ProfileId,
-    ProfileState, Result, SecretBytes, Site, SiteId, SitePolicy, SiteStore, WpKeepError,
+    CredentialRef, CredentialStore, Environment, ErrorCode, InstallationIdentity, OperationId,
+    ProfileId, ProfileState, Result, SecretBytes, Site, SiteId, SitePolicy, SiteStore, WpKeepError,
 };
 
 const LONGEST_NAME: usize = 100;
@@ -84,6 +84,8 @@ struct Inner {
     entries: Mutex<HashMap<SiteId, Entry>>,
     /// Held while something is changed and stored.
     writing: tokio::sync::Mutex<()>,
+    /// Stops two sites from each making a key.
+    making_key: tokio::sync::Mutex<()>,
     changes: broadcast::Sender<SiteId>,
     shutdown: CancellationToken,
 }
@@ -99,6 +101,8 @@ struct Slot {
     problem: Option<String>,
     /// Waits for the user, who decides whether this is the right site.
     other: Option<OtherSite>,
+    /// For setting up a key. Only ever kept here.
+    password: Option<Arc<SecretBytes>>,
     log: Log,
 }
 
@@ -109,6 +113,7 @@ impl Slot {
             link: Link::default(),
             problem: None,
             other: None,
+            password: None,
             log: Log::default(),
         }
     }
@@ -151,6 +156,7 @@ impl ConnectionManager {
                 adapters,
                 entries: Mutex::new(entries),
                 writing: tokio::sync::Mutex::new(()),
+                making_key: tokio::sync::Mutex::new(()),
                 changes: broadcast::channel(256).0,
                 shutdown: CancellationToken::new(),
             }),
@@ -366,37 +372,32 @@ impl ConnectionManager {
         {
             let _writing = self.inner.writing.lock().await;
             let (site, profile) = self.inner.profile(id)?;
-            let credentials = &self.inner.credentials;
-            let replaced = match profile.credential {
-                Some(credential) => {
-                    match credentials
-                        .replace(site.id, credential, kind, secret_copy(&secret))
-                        .await
-                    {
-                        // It was lost, so a new one takes its place.
-                        Err(error) if error.code == ErrorCode::CredentialNotFound => false,
-                        other => {
-                            other?;
-                            true
-                        }
-                    }
-                }
-                None => false,
-            };
-            if replaced {
-                self.inner.change_profile(id, |_| {}).await?;
-            } else {
-                let credential = credentials.add(site.id, kind, secret).await?;
-                let saved = self
-                    .inner
-                    .change_profile(id, |profile| profile.credential = Some(credential))
-                    .await;
-                if saved.is_err() {
-                    // Nothing points at it, so it must not stay behind.
-                    let _ = credentials.remove(site.id, credential).await;
-                }
-                saved?;
-            }
+            let credential = self
+                .inner
+                .store_secret(site.id, profile.credential, kind, secret)
+                .await?;
+            let saved = self
+                .inner
+                .change_profile(id, |profile| profile.credential = Some(credential))
+                .await;
+            self.inner
+                .undo_unless_saved(&saved, &profile, credential)
+                .await;
+            saved?;
+        }
+        self.inner.start(id);
+        Ok(())
+    }
+
+    /// Sets up WPKeep's own key on the server, with a password that is used for
+    /// this and never stored. It waits in memory while the user checks the
+    /// server's fingerprint, and is forgotten when the login is refused.
+    pub async fn set_up_key(&self, id: ProfileId, password: SecretBytes) -> Result<()> {
+        {
+            let _writing = self.inner.writing.lock().await;
+            self.inner.change_profile(id, |_| {}).await?;
+            self.inner
+                .with_slot(id, |slot| slot.password = Some(Arc::new(password)));
         }
         self.inner.start(id);
         Ok(())
@@ -683,9 +684,45 @@ impl Inner {
             slot.profile = profile;
             slot.problem = None;
             slot.other = None;
+            // It was meant for the old details.
+            slot.password = None;
         });
         self.announce(id);
         Ok(())
+    }
+
+    /// Stores a secret in the place of `existing`, or in a new place if there
+    /// is none or it was lost. Returns the place.
+    async fn store_secret(
+        &self,
+        site: SiteId,
+        existing: Option<CredentialRef>,
+        kind: CredentialKind,
+        secret: SecretBytes,
+    ) -> Result<CredentialRef> {
+        if let Some(existing) = existing {
+            let replaced = self
+                .credentials
+                .replace(site, existing, kind, secret_copy(&secret))
+                .await;
+            match replaced {
+                Err(error) if error.code == ErrorCode::CredentialNotFound => {}
+                other => return other.map(|()| existing),
+            }
+        }
+        self.credentials.add(site, kind, secret).await
+    }
+
+    /// A new credential that no profile points at must not stay behind.
+    async fn undo_unless_saved(
+        &self,
+        saved: &Result<()>,
+        before: &ConnectionProfile,
+        credential: CredentialRef,
+    ) {
+        if saved.is_err() && before.credential != Some(credential) {
+            let _ = self.credentials.remove(before.site_id, credential).await;
+        }
     }
 
     fn note(&self, profile: ProfileId, kind: LogKind, text: &str) {

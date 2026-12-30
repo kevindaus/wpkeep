@@ -69,23 +69,33 @@ impl SshConnection {
                 context.step("Reading the saved login.");
                 // Read first. A locked vault must not cost a connection.
                 let login = login(profile, authentication).await?;
-                context.step(format!("Connecting to {}.", settings.server));
-                let mut server = connect(&settings, host_keys).await?;
-                context.step(format!(
-                    "The server showed the key you accepted. Logging in as {} with {}.",
-                    settings.user,
-                    login.name()
-                ));
-                login.perform(&mut server.handle, &settings.user).await?;
-                context.step("Logged in.");
-                Ok(Self {
-                    handle: server.handle,
-                    turns: Semaphore::new(COMMANDS_AT_ONCE),
-                    account: OnceCell::new(),
-                    _socket: server.socket,
-                })
+                Self::log_in(&settings, login, host_keys, context).await
             })
             .await
+    }
+
+    /// Connects with a login that was already read. The caller sets the limits.
+    pub(crate) async fn log_in(
+        settings: &SshSettings,
+        login: Login,
+        host_keys: &Arc<HostKeys>,
+        context: &RunContext,
+    ) -> Result<Self> {
+        context.step(format!("Connecting to {}.", settings.server));
+        let mut server = connect(settings, host_keys).await?;
+        context.step(format!(
+            "The server showed the key you accepted. Logging in as {} with {}.",
+            settings.user,
+            login.name()
+        ));
+        login.perform(&mut server.handle, &settings.user).await?;
+        context.step("Logged in.");
+        Ok(Self {
+            handle: server.handle,
+            turns: Semaphore::new(COMMANDS_AT_ONCE),
+            account: OnceCell::new(),
+            _socket: server.socket,
+        })
     }
 
     #[must_use]

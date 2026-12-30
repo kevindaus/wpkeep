@@ -113,10 +113,28 @@ test("adds a site, and keeps the form open when it is refused", async () => {
   });
 });
 
+test("sets up a key with the password unless the user wants it saved", async () => {
+  const calls = core({ site_list: withProfile({ has_credential: false, state: "unverified" }) });
+  render(<App />);
+  const field = (await screen.findByLabelText("Password for SSH")) as HTMLInputElement;
+  expect(field.type).toBe("password");
+  fireEvent.change(field, { target: { value: "demo" } });
+  fireEvent.click(screen.getByRole("button", { name: "Set up key" }));
+  await waitFor(() => expect(screen.queryByLabelText("Password for SSH")).toBeNull());
+  expect(calls).toContainEqual([
+    "credential_set_up_key",
+    { profile: "profile-1", password: "demo" },
+  ]);
+  expect(calls.some(([command]) => command === "credential_set")).toBe(false);
+  // The log shows what WPKeep does on the server.
+  expect(screen.getByRole("button", { name: "Hide log" })).toBeTruthy();
+});
+
 test("sends a password once and then forgets it", async () => {
   const calls = core();
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Change login" }));
+  fireEvent.click(screen.getByLabelText("Password, saved in WPKeep"));
   const field = screen.getByLabelText("Password for SSH") as HTMLInputElement;
   expect(field.type).toBe("password");
   fireEvent.change(field, { target: { value: "demo" } });
@@ -131,7 +149,7 @@ test("sends a password once and then forgets it", async () => {
 });
 
 test("shows why a test failed", async () => {
-  core({ profile_test: failWith("AUTH_REJECTED", "The server rejected the saved password.") });
+  core({ profile_test: failWith("AUTH_REJECTED", "The server rejected the password.") });
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Test SSH" }));
   expect((await screen.findByRole("alert")).textContent).toContain("rejected");

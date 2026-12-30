@@ -15,6 +15,7 @@ type Entry = (SiteId, CredentialKind, String);
 #[derive(Default)]
 pub struct FakeAuthentication {
     secrets: Mutex<HashMap<CredentialRef, Entry>>,
+    own_key: Mutex<Option<String>>,
 }
 
 impl FakeAuthentication {
@@ -136,6 +137,19 @@ impl CredentialStore for FakeAuthentication {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|_, (owner, ..)| *owner != site);
+        Ok(())
+    }
+
+    async fn own_key(&self) -> Result<Option<SecretBytes>> {
+        let key = self.own_key.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(key
+            .as_ref()
+            .map(|key| SecretBytes::new(key.clone().into_bytes())))
+    }
+
+    async fn save_own_key(&self, key: SecretBytes) -> Result<()> {
+        let key = String::from_utf8_lossy(key.expose()).into_owned();
+        *self.own_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
         Ok(())
     }
 }

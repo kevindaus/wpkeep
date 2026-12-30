@@ -17,3 +17,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 13. [Confirm every new server, and copy keys into the vault](0013-ssh-trust-and-keys.md)
 14. [Run fixed commands, never as root on a site's code](0014-running-commands.md)
 15. [Read WordPress through WP-CLI and trust none of its output](0015-reading-wordpress.md)
+16. [Replace passwords with one WPKeep key for all servers](0016-one-key-for-all-servers.md)

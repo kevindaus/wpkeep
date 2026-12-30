@@ -170,6 +170,17 @@ pub async fn credential_set(
         .await?)
 }
 
+/// Replaces the password with WPKeep's own key. The password is never stored.
+#[tauri::command]
+pub async fn credential_set_up_key(
+    app: State<'_, Started>,
+    profile: ProfileId,
+    password: String,
+) -> Answer {
+    let password = SecretBytes::new(password.into_bytes());
+    Ok(app.backend()?.set_up_key(profile, password).await?)
+}
+
 /// Lets the user choose a key file and saves the key. The interface never
 /// sees the file or its name. Answers `false` if the user chose nothing.
 #[tauri::command]

@@ -16,4 +16,4 @@ Store every secret directly in the vault. This fails for large keys on Windows.
 
 ## Consequences
 
-Losing the vault entry means entering that site's credentials again. The encryption must come from an established library.
+WPKeep's own SSH key belongs to no site and has a vault entry of its own. See decision 16. Losing the vault entry means entering that site's credentials again. The encryption must come from an established library.

@@ -12,8 +12,8 @@ use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, Services, SiteDetails},
     contracts::{
         Adapter, AdapterKind, AdapterSession, CapabilityState, ConnectionExt, CredentialKind,
-        Environment, ErrorCode, ExecuteOptions, IdentityStrength, Operation, Result, RunContext,
-        WpKeepError,
+        Environment, ErrorCode, ExecuteOptions, IdentityStrength, KeySetup, Operation, Result,
+        RunContext, SecretBytes, WpKeepError,
     },
     operations::{
         Dispatcher, NoInput, PhpSource, PluginsList, PluginsListOutput, Registry, SystemInfo,
@@ -232,18 +232,23 @@ async fn real_server_stops_a_slow_command() {
         let session = open(&client(user, SLOW).await).await.unwrap();
         session.identify(&context(LIMIT)).await.unwrap();
 
+        // The search finds its own shell too, which has the pattern in it.
+        let idle = as_root(slow()).await.lines().count();
         let limited = context(Duration::from_secs(5));
         let (result, running) = tokio::join!(plugins(session.as_ref(), &limited), async {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            as_root(slow()).await
+            as_root(slow()).await.lines().count()
         });
         assert_eq!(result.unwrap_err().code, ErrorCode::OperationTimedOut);
-        // The search finds its own shell too, which has the pattern in it.
-        let still = as_root(slow()).await;
-        assert!(running.lines().count() > still.lines().count(), "{user}");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let idle = as_root(slow()).await.lines().count();
-        assert_eq!(still.lines().count(), idle, "{user}");
+        assert!(running > idle, "{user}");
+        // The server needs a moment to hear about it. On its own, the command
+        // would go on for minutes.
+        let stopped = tokio::time::timeout(Duration::from_secs(5), async {
+            while as_root(slow()).await.lines().count() > idle {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        });
+        assert!(stopped.await.is_ok(), "{user}");
     }
 }
 
@@ -350,4 +355,61 @@ async fn real_server_works_through_the_whole_app() {
         .await
         .unwrap();
     manager.test_profile(profile).await.unwrap();
+}
+
+/// `other` has no key of WPKeep's yet, because each run has a new server.
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_takes_a_key_in_place_of_the_password() {
+    let client = client("other", NETWORK).await;
+    let adapter = SshAdapter::new(client.host_keys.clone());
+    let key = adapter.new_key().unwrap();
+    let set_up = async |password: &str| {
+        let setup = KeySetup {
+            password: SecretBytes::new(password.as_bytes().to_vec()),
+            key: SecretBytes::new(key.expose().to_vec()),
+        };
+        adapter
+            .open_with_new_key(&client.profile, setup, &context(LIMIT))
+            .await
+    };
+    let keys = || async {
+        let file = "/home/other/.ssh/authorized_keys";
+        as_root(Command::tool("cat").value("", file).unwrap()).await
+    };
+    let before = keys().await;
+
+    let error = set_up("wpkeep-fake-secret-wrong").await.err().unwrap();
+    assert_eq!(error.code, ErrorCode::AuthRejected);
+    assert_eq!(keys().await, before);
+
+    // The second time, the key is already there.
+    for _ in 0..2 {
+        let session = set_up("wpkeep-fake-secret-password").await.unwrap();
+        let identity = session.identify(&context(LIMIT)).await.unwrap();
+        assert!(identity.home_url.starts_with("https://network.test"));
+        session.close().await;
+        let after = keys().await;
+        let added = after.strip_prefix(&before).unwrap();
+        assert!(added.starts_with("no-port-forwarding,"));
+        assert!(added.ends_with(" WPKeep\n"));
+        assert_eq!(added.lines().count(), 1);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_explains_when_an_account_takes_no_key() {
+    let client = client("files", NETWORK).await;
+    let adapter = SshAdapter::new(client.host_keys.clone());
+    let setup = KeySetup {
+        password: SecretBytes::new(b"wpkeep-fake-secret-password".to_vec()),
+        key: adapter.new_key().unwrap(),
+    };
+    let error = adapter
+        .open_with_new_key(&client.profile, setup, &context(LIMIT))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::Unsupported);
 }

@@ -8,9 +8,9 @@ use tokio::time::{Instant, sleep, timeout};
 use wpkeep_core::{
     connections::{ConnectionManager, LogKind, Services, SiteDetails},
     contracts::{
-        AdapterKind, ConnectionStatus, CredentialKind, Environment, ErrorCode, IdentityStrength,
-        InstallationIdentity, OperationId, ProfileId, ProfileState, RunContext, RunId, SecretBytes,
-        SiteId, UserAction, WpKeepError,
+        AdapterKind, Authentication, ConnectionStatus, CredentialKind, Environment, ErrorCode,
+        IdentityStrength, InstallationIdentity, OperationId, ProfileId, ProfileState, Purpose,
+        RunContext, RunId, SecretBytes, SiteId, UserAction, WpKeepError,
     },
 };
 use wpkeep_testkit::{FakeAdapter, FakeAuthentication, FakeStore};
@@ -646,4 +646,109 @@ async fn the_log_tells_what_happened_without_the_password() {
 
     manager.remove_profile(profile).await.unwrap();
     assert!(manager.log(profile).is_err());
+}
+
+async fn set_up_key(manager: &ConnectionManager, profile: ProfileId, password: &str) {
+    let password = SecretBytes::new(password.as_bytes().to_vec());
+    manager.set_up_key(profile, password).await.unwrap();
+}
+
+async fn empty_profile(manager: &ConnectionManager, name: &str) -> (SiteId, ProfileId) {
+    let site = manager.add_site(details(name)).await.unwrap().id;
+    let profile = manager
+        .add_profile(site, AdapterKind::SSH, BTreeMap::new())
+        .await
+        .unwrap();
+    (site, profile.id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_key_replaces_the_password_on_every_server() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let (first, first_profile) = empty_profile(&manager, "A").await;
+    let (second, second_profile) = empty_profile(&manager, "B").await;
+    // At the same time, so that both find no key yet.
+    set_up_key(&manager, first_profile, &world.ssh.password()).await;
+    set_up_key(&manager, second_profile, &world.ssh.password()).await;
+    reach(&manager, first, ConnectionStatus::Ready).await;
+    reach(&manager, second, ConnectionStatus::Ready).await;
+
+    let keys = world.ssh.installed_keys();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1]);
+    for (site, profile) in [(first, first_profile), (second, second_profile)] {
+        let purpose = Purpose {
+            site_id: site,
+            profile_id: profile,
+            adapter: AdapterKind::SSH,
+        };
+        let credential = manager.profile(profile).unwrap().credential.unwrap();
+        let saved = world.credentials.lease(credential, &purpose).await.unwrap();
+        assert_eq!(saved.kind, CredentialKind::SshPrivateKey);
+        assert_eq!(saved.expose(), keys[0]);
+        assert_eq!(world.credentials.count(site), 1);
+    }
+
+    // The key alone is enough after a restart.
+    drop(manager);
+    let manager = world.manager().await;
+    manager.connect_all();
+    reach(&manager, first, ConnectionStatus::Ready).await;
+    assert_eq!(world.ssh.installed_keys().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_password_waits_in_memory_for_the_fingerprint() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let (site, profile) = empty_profile(&manager, "A").await;
+    world.ssh.fail_next_open(WpKeepError::harmless(
+        ErrorCode::HostKeyUnknown,
+        "Unknown server.",
+    ));
+    set_up_key(&manager, profile, &world.ssh.password()).await;
+    reach(&manager, site, ConnectionStatus::ActionNeeded).await;
+    assert_eq!(world.credentials.count(site), 0);
+    assert_eq!(manager.profile(profile).unwrap().credential, None);
+
+    manager.server_accepted();
+    reach(&manager, site, ConnectionStatus::Ready).await;
+    assert_eq!(world.ssh.installed_keys().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_password_is_forgotten_and_the_old_login_stays() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let site = manager.add_site(details("A")).await.unwrap().id;
+    let profile = add(&manager, site, &world.ssh).await;
+    reach(&manager, site, ConnectionStatus::Ready).await;
+
+    set_up_key(&manager, profile, "wrong").await;
+    reach(&manager, site, ConnectionStatus::ActionNeeded).await;
+    assert!(world.ssh.installed_keys().is_empty());
+
+    // This uses the saved password, not the wrong one again.
+    manager.test_profile(profile).await.unwrap();
+    assert!(world.ssh.installed_keys().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_password_never_goes_to_another_server() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let (site, profile) = empty_profile(&manager, "A").await;
+    world.ssh.fail_next_open(WpKeepError::harmless(
+        ErrorCode::HostKeyUnknown,
+        "Unknown server.",
+    ));
+    set_up_key(&manager, profile, &world.ssh.password()).await;
+    reach(&manager, site, ConnectionStatus::ActionNeeded).await;
+
+    let other = BTreeMap::from([("host".to_owned(), "other.example.com".to_owned())]);
+    manager.update_profile(profile, other, true).await.unwrap();
+    let error = manager.test_profile(profile).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::CredentialNotFound);
+    assert!(world.ssh.installed_keys().is_empty());
 }

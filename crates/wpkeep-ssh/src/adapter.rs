@@ -12,13 +12,13 @@ use wpkeep_core::{
     connections::HostKeys,
     contracts::{
         Adapter, AdapterKind, AdapterSession, Authentication, CapabilityId, CapabilityReport,
-        CapabilityState, ConnectionProfile, ErrorCode, InstallationIdentity, Operation,
-        OperationId, Result, RunContext, WpKeepError,
+        CapabilityState, ConnectionProfile, ErrorCode, InstallationIdentity, KeySetup, Operation,
+        OperationId, Result, RunContext, SecretBytes, WpKeepError,
     },
     operations::{PluginsList, SystemInfo},
 };
 
-use crate::{SshConnection, SshSettings, wordpress::Site};
+use crate::{SshConnection, SshSettings, keys::new_key, setup::set_up_key, wordpress::Site};
 
 const NOT_POSSIBLE: &str = "WPKeep can't do this over SSH.";
 
@@ -61,12 +61,33 @@ impl Adapter for SshAdapter {
         let settings = SshSettings::read(&profile.settings)?;
         let connection =
             SshConnection::open(profile, authentication.as_ref(), &self.host_keys, context).await?;
-        Ok(Box::new(SshSession {
+        Ok(self.session(connection, settings))
+    }
+
+    fn new_key(&self) -> Result<SecretBytes> {
+        new_key()
+    }
+
+    async fn open_with_new_key(
+        &self,
+        profile: &ConnectionProfile,
+        setup: KeySetup,
+        context: &RunContext,
+    ) -> Result<Box<dyn AdapterSession>> {
+        let settings = SshSettings::read(&profile.settings)?;
+        let connection = set_up_key(&settings, setup, &self.host_keys, context).await?;
+        Ok(self.session(connection, settings))
+    }
+}
+
+impl SshAdapter {
+    fn session(&self, connection: SshConnection, settings: SshSettings) -> Box<dyn AdapterSession> {
+        Box::new(SshSession {
             connection,
             settings,
             handles: self.handles.clone(),
             site: OnceCell::new(),
-        }))
+        })
     }
 }
 

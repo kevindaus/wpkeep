@@ -84,7 +84,13 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
           </button>
         </div>
       </div>
-      {open === "login" && <LoginForm profile={profile} onClose={() => setOpen(undefined)} />}
+      {open === "login" && (
+        <LoginForm
+          profile={profile}
+          onSetUpKey={() => setShowLog(true)}
+          onClose={() => setOpen(undefined)}
+        />
+      )}
       {open === "settings" && (
         <SshForm
           settings={profile.settings}

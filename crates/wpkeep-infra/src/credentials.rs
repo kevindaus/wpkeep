@@ -16,6 +16,9 @@ use crate::{
     values::{from_word, time},
 };
 
+/// Ties WPKeep's own key to its place. See `context`.
+const OWN_KEY: &str = "wpkeep-own-key-v1";
+
 /// Keeps credentials encrypted in the database. Each site has its own key,
 /// and the vault holds the keys.
 pub struct EncryptedCredentials {
@@ -52,6 +55,15 @@ impl EncryptedCredentials {
                 Ok(key)
             }
             other => other,
+        }
+    }
+
+    /// The key for something that was encrypted before.
+    async fn vault_key(&self, site: SiteId) -> Result<SecretBytes> {
+        match self.vault.get(site).await {
+            Ok(key) if key.expose().len() == KEY_LENGTH => Ok(key),
+            Err(error) if error.code != ErrorCode::CredentialNotFound => Err(error),
+            _ => Err(unreadable()),
         }
     }
 
@@ -188,6 +200,43 @@ impl CredentialStore for EncryptedCredentials {
             })
             .await
     }
+
+    async fn own_key(&self) -> Result<Option<SecretBytes>> {
+        let found = self
+            .database
+            .with(|sql| {
+                Ok(sql
+                    .query_row("SELECT nonce, value FROM own_key", [], |row| {
+                        Ok(Encrypted {
+                            nonce: row.get(0)?,
+                            value: row.get(1)?,
+                        })
+                    })
+                    .optional()?)
+            })
+            .await?;
+        let Some(encrypted) = found else {
+            return Ok(None);
+        };
+        let key = self.vault_key(no_site()?).await?;
+        decrypt(&key, OWN_KEY, &encrypted)
+            .map(Some)
+            .map_err(|_| unreadable())
+    }
+
+    async fn save_own_key(&self, own_key: SecretBytes) -> Result<()> {
+        let key = self.key_or_new(no_site()?).await?;
+        let encrypted = encrypt(&key, OWN_KEY, own_key.expose()).map_err(|_| unreadable())?;
+        self.database
+            .with(move |sql| {
+                sql.execute(
+                    "INSERT OR REPLACE INTO own_key (id, nonce, value) VALUES (1, ?1, ?2)",
+                    params![encrypted.nonce, encrypted.value],
+                )?;
+                Ok(())
+            })
+            .await
+    }
 }
 
 #[async_trait]
@@ -202,16 +251,7 @@ impl Authentication for EncryptedCredentials {
 
     async fn lease(&self, credential: CredentialRef, purpose: &Purpose) -> Result<Lease> {
         let row = self.row(purpose.site_id, credential).await?;
-        let key = self.vault.get(row.site).await.map_err(|error| {
-            if error.code == ErrorCode::CredentialNotFound {
-                unreadable()
-            } else {
-                error
-            }
-        })?;
-        if key.expose().len() != KEY_LENGTH {
-            return Err(unreadable());
-        }
+        let key = self.vault_key(row.site).await?;
         let kind = from_word(row.kind.clone()).map_err(|_| unreadable())?;
         let secret = decrypt(
             &key,
@@ -221,6 +261,12 @@ impl Authentication for EncryptedCredentials {
         .map_err(|_| unreadable())?;
         Ok(Lease { kind, secret })
     }
+}
+
+/// Names the vault entry for WPKeep's own key. Real sites have random IDs, so
+/// none can have this one.
+fn no_site() -> Result<SiteId> {
+    SiteId::from_str("00000000-0000-0000-0000-000000000000").map_err(|_| unreadable())
 }
 
 /// Ties an encrypted value to its place, so it cannot be moved to another row.
