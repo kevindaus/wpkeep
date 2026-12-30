@@ -82,6 +82,7 @@ pub fn run() -> tauri::Result<()> {
             commands::identity_accept,
             commands::operation_run,
             commands::operation_cancel,
+            commands::software_list,
             commands::update_check,
             commands::update_install,
         ])

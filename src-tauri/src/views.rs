@@ -10,10 +10,12 @@ use uuid::Uuid;
 use wpkeep_core::{
     connections::{LogKind, LogLine, SiteDetails, SiteSnapshot},
     contracts::{
-        ConnectionStatus, Environment, ErrorCode, Outcome, ProfileId, ProfileState, SiteId,
-        UserAction, WpKeepError,
+        ConnectionStatus, Environment, ErrorCode, Operation, Outcome, ProfileId, ProfileState,
+        SiteId, UserAction, WpKeepError,
     },
+    operations::{Plugin, PluginsList, PluginsListOutput, Theme, ThemesList, ThemesListOutput},
 };
+use wpkeep_infra::SavedAnswer;
 
 #[derive(Debug, Serialize, TS)]
 pub struct AppInfo {
@@ -137,6 +139,44 @@ impl From<LogLine> for LogLineView {
                 LogKind::Connected => "connected",
             },
             text: line.text,
+        }
+    }
+}
+
+/// What a site had when WPKeep last read it.
+#[derive(Debug, PartialEq, Serialize, TS)]
+pub struct SoftwareView {
+    #[ts(type = "string")]
+    pub site: SiteId,
+    /// Nothing until they were read once.
+    pub plugins: Option<Vec<Plugin>>,
+    pub themes: Option<Vec<Theme>>,
+    /// When the older of the two was read.
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub read_at: OffsetDateTime,
+}
+
+impl SoftwareView {
+    #[must_use]
+    pub fn new(site: SiteId, read_at: OffsetDateTime) -> Self {
+        Self {
+            site,
+            plugins: None,
+            themes: None,
+            read_at,
+        }
+    }
+
+    /// An answer that this version can't read counts as not read.
+    pub fn add(&mut self, saved: SavedAnswer) {
+        self.read_at = self.read_at.min(saved.read_at);
+        if saved.operation == PluginsList::ID {
+            let list = serde_json::from_value::<PluginsListOutput>(saved.answer);
+            self.plugins = list.ok().map(|list| list.plugins);
+        } else if saved.operation == ThemesList::ID {
+            let list = serde_json::from_value::<ThemesListOutput>(saved.answer);
+            self.themes = list.ok().map(|list| list.themes);
         }
     }
 }

@@ -1,0 +1,93 @@
+import { useEffect, useRef, useState } from "react";
+
+import { errorMessage, operationCancel, softwareList, softwareRead } from "./core";
+import type { Software } from "./search";
+
+const AT_ONCE = 3;
+
+export interface Reading {
+  total: number;
+  finished: number;
+  /** Whether sites are still being read. */
+  running: boolean;
+  failed: { site: string; message: string }[];
+}
+
+/** The plugins and themes that WPKeep last read, and reading them again. */
+export function useSoftware() {
+  const [sites, setSites] = useState<ReadonlyMap<string, Software>>(new Map());
+  const [reading, setReading] = useState<Reading>();
+  const [error, setError] = useState<string>();
+  /** The requests of the current round. Nothing once it was stopped. */
+  const round = useRef<Set<string>>(undefined);
+
+  useEffect(() => {
+    softwareList().then(
+      (saved) => {
+        const known = saved.flatMap(({ site, plugins, themes, read_at }) =>
+          plugins && themes ? [[site, { plugins, themes, read_at }] as const] : [],
+        );
+        // What was read since then is newer.
+        setSites((read) => new Map([...known, ...read]));
+      },
+      (problem) => setError(errorMessage(problem)),
+    );
+  }, []);
+
+  async function read(site: string, request: string): Promise<Software> {
+    const software = await softwareRead(site, request);
+    setSites((sites) => new Map(sites).set(site, software));
+    return software;
+  }
+
+  /** A few sites at a time, each with its own result. */
+  async function readMany(ids: string[]) {
+    if (round.current) return;
+    const requests = new Set<string>();
+    round.current = requests;
+    setReading({ total: ids.length, finished: 0, running: true, failed: [] });
+    const waiting = [...ids];
+
+    async function work() {
+      while (round.current === requests) {
+        const site = waiting.shift();
+        if (site === undefined) return;
+        const request = crypto.randomUUID();
+        requests.add(request);
+        const failed: Reading["failed"] = [];
+        try {
+          await read(site, request);
+        } catch (problem) {
+          // Stopping is no failure.
+          if (round.current !== requests) return;
+          failed.push({ site, message: errorMessage(problem) });
+        } finally {
+          requests.delete(request);
+        }
+        setReading(
+          (now) =>
+            now && {
+              ...now,
+              finished: now.finished + 1,
+              failed: [...now.failed, ...failed],
+            },
+        );
+      }
+    }
+    await Promise.all(Array.from({ length: AT_ONCE }, work));
+    round.current = undefined;
+    setReading((now) => now && { ...now, running: false });
+  }
+
+  /** Reading changes nothing, so it can end at any moment. */
+  function stop() {
+    const requests = round.current;
+    if (!requests) return;
+    round.current = new Set();
+    for (const request of requests) void operationCancel(request);
+  }
+
+  return { sites, reading, error, read, readMany, stop };
+}
+
+export type SoftwareReader = ReturnType<typeof useSoftware>;

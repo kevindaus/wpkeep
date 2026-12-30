@@ -7,7 +7,9 @@ use wpkeep_core::{
         DiagnosticKey, ErrorCode, IdentityStrength, InstallationIdentity, Result, RunContext,
         WpKeepError,
     },
-    operations::{PhpSource, Plugin, PluginsListOutput, SystemInfoOutput},
+    operations::{
+        PhpSource, Plugin, PluginsListOutput, SystemInfoOutput, Theme, ThemeState, ThemesListOutput,
+    },
 };
 
 use crate::{
@@ -49,6 +51,15 @@ struct ConfigValue {
 #[derive(Deserialize)]
 struct PluginRow {
     file: String,
+    name: String,
+    title: String,
+    version: String,
+    status: String,
+    update_version: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ThemeRow {
     name: String,
     title: String,
     version: String,
@@ -167,23 +178,40 @@ impl Site {
         connection: &SshConnection,
         context: &RunContext,
     ) -> Result<PluginsListOutput> {
-        // Without the update check, this is a pure read.
-        let list = self.wp(&[
-            "plugin",
-            "list",
-            "--skip-update-check",
-            "--fields=file,name,title,version,status,update_version",
-            "--format=json",
-        ])?;
-        let output = succeed(connection, &list, context).await?;
-        // Something else may have printed an empty list.
-        let rows = find_json::<Vec<PluginRow>>(&output.stdout)
-            .into_iter()
-            .max_by_key(Vec::len)
-            .ok_or_else(unreadable)?;
+        let fields = "--fields=file,name,title,version,status,update_version";
+        let rows = self.list("plugin", fields, connection, context).await?;
         Ok(PluginsListOutput {
             plugins: rows.into_iter().filter_map(plugin).collect(),
         })
+    }
+
+    pub async fn themes(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<ThemesListOutput> {
+        let fields = "--fields=name,title,version,status,update_version";
+        let rows = self.list("theme", fields, connection, context).await?;
+        Ok(ThemesListOutput {
+            themes: rows.into_iter().map(theme).collect(),
+        })
+    }
+
+    async fn list<Row: DeserializeOwned>(
+        &self,
+        what: &'static str,
+        fields: &'static str,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<Vec<Row>> {
+        // Without the update check, this is a pure read.
+        let list = self.wp(&[what, "list", "--skip-update-check", fields, "--format=json"])?;
+        let output = succeed(connection, &list, context).await?;
+        // Something else may have printed an empty list.
+        find_json::<Vec<Row>>(&output.stdout)
+            .into_iter()
+            .max_by_key(Vec::len)
+            .ok_or_else(unreadable)
     }
 
     /// Also shows whether WordPress starts at all.
@@ -480,11 +508,33 @@ fn plugin(row: PluginRow) -> Option<Plugin> {
         file: row.file,
         version: tidy(&row.version),
         active,
-        update: row
-            .update_version
-            .map(|update| tidy(&update))
-            .filter(|update| !update.is_empty()),
+        update: known_update(row.update_version),
     })
+}
+
+fn theme(row: ThemeRow) -> Theme {
+    let title = tidy(&row.title);
+    Theme {
+        name: if title.is_empty() {
+            row.name.clone()
+        } else {
+            title
+        },
+        folder: row.name,
+        version: tidy(&row.version),
+        state: match row.status.as_str() {
+            "active" => ThemeState::Active,
+            "parent" => ThemeState::Parent,
+            _ => ThemeState::Inactive,
+        },
+        update: known_update(row.update_version),
+    }
+}
+
+fn known_update(version: Option<String>) -> Option<String> {
+    version
+        .map(|version| tidy(&version))
+        .filter(|version| !version.is_empty())
 }
 
 /// One odd plugin must not hide the whole list.
@@ -717,5 +767,24 @@ bye []"#;
         assert!(plugin(row("A", "inactive", None)).unwrap().update.is_none());
         assert!(plugin(row("A", "must-use", None)).is_none());
         assert!(plugin(row("A", "dropin", None)).is_none());
+    }
+
+    #[test]
+    fn a_theme_that_another_builds_on_is_told_apart() {
+        let row = |title: &str, status: &str| ThemeRow {
+            name: "astra".to_owned(),
+            title: title.to_owned(),
+            version: "4.8".to_owned(),
+            status: status.to_owned(),
+            update_version: None,
+        };
+        assert_eq!(theme(row("Astra", "active")).state, ThemeState::Active);
+        assert_eq!(theme(row("Astra", "parent")).state, ThemeState::Parent);
+        let found = theme(row("", "inactive"));
+        assert_eq!(
+            (found.name.as_str(), found.folder.as_str()),
+            ("astra", "astra")
+        );
+        assert_eq!(found.state, ThemeState::Inactive);
     }
 }

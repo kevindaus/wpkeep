@@ -15,7 +15,7 @@ use wpkeep_core::{
         CapabilityState, ConnectionProfile, ErrorCode, InstallationIdentity, KeySetup, Operation,
         OperationId, Result, RunContext, SecretBytes, WpKeepError,
     },
-    operations::{PluginsList, SystemInfo},
+    operations::{PluginsList, SystemInfo, ThemesList},
 };
 
 use crate::{SshConnection, SshSettings, keys::new_key, setup::set_up_key, wordpress::Site};
@@ -33,7 +33,7 @@ impl SshAdapter {
     pub fn new(host_keys: Arc<HostKeys>) -> Self {
         Self {
             host_keys,
-            handles: BTreeSet::from([SystemInfo::ID, PluginsList::ID]),
+            handles: BTreeSet::from([SystemInfo::ID, PluginsList::ID, ThemesList::ID]),
         }
     }
 }
@@ -106,7 +106,7 @@ impl SshSession {
             .await
     }
 
-    /// Both operations need the same things, so one check covers them.
+    /// All operations need the same things, so one check covers them.
     async fn check_reading(
         &self,
         context: &RunContext,
@@ -179,6 +179,8 @@ impl AdapterSession for SshSession {
         let site = self.site(context).await?;
         if *operation == SystemInfo::ID {
             answer(site.system_info(&self.connection, context).await?)
+        } else if *operation == ThemesList::ID {
+            answer(site.themes(&self.connection, context).await?)
         } else {
             answer(site.plugins(&self.connection, context).await?)
         }

@@ -1,10 +1,11 @@
 import { Badge } from "./Badge";
-import type { SiteView } from "./generated/SiteView";
-import { asksForTag, type Search } from "./search";
+import { asksForSoftware, asksForTag, foundSoftware, type ListedSite, type Search } from "./search";
 import { environments, needsAttention, statuses } from "./words";
 
+const notes = { inactive: "Inactive: ", parent: "Parent: " };
+
 interface Props {
-  site: SiteView;
+  site: ListedSite;
   search: Search;
   /** Nothing when sites can't be selected. */
   selected: boolean | undefined;
@@ -19,6 +20,7 @@ export function SiteCard({ site, search, selected, onSelect, onOpen, onChange }:
   const tags = site.tags
     .map((tag) => ({ tag, found: asksForTag(search, tag) }))
     .sort((a, b) => Number(b.found) - Number(a.found));
+  const software = asksForSoftware(search) ? foundSoftware(site, search) : [];
   const alarming = needsAttention(site.status);
 
   return (
@@ -44,7 +46,14 @@ export function SiteCard({ site, search, selected, onSelect, onOpen, onChange }:
             {site.environment !== "production" && !site.tags.includes(site.environment) && (
               <span>{environments[site.environment]}</span>
             )}
-            {tags.map(({ tag, found }) =>
+            {software.map(({ value, name, version, note }) => (
+              <span key={value}>
+                {/* First, because the end can be cut off. */}
+                {note && notes[note]}
+                {name} {version}
+              </span>
+            ))}
+            {software.length === 0 && tags.map(({ tag, found }) =>
               found ? <mark key={tag}>{tag}</mark> : <span key={tag}>{tag}</span>,
             )}
           </small>

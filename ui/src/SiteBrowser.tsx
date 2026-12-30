@@ -2,25 +2,30 @@ import { type ReactNode, useState } from "react";
 
 import { hue } from "./Badge";
 import { siteAdd, siteUpdate } from "./core";
-import type { SiteView } from "./generated/SiteView";
 import { LabelManySites } from "./LabelManySites";
+import { ReadSoftware } from "./ReadSoftware";
 import {
+  asksForSoftware,
   type Chip,
   everything,
   findSites,
   isEmpty,
+  type ListedSite,
   mostUsed,
   onlyChip,
   sameChip,
   type Search,
+  sitesInQuestion,
 } from "./search";
 import { SearchBox } from "./SearchBox";
 import { SiteCard } from "./SiteCard";
 import { SiteEditor } from "./SiteEditor";
+import type { SoftwareReader } from "./useSoftware";
 import { count } from "./words";
 
 interface Props {
-  sites: SiteView[];
+  sites: ListedSite[];
+  software: SoftwareReader;
   search: Search;
   onSearch: (search: Search) => void;
   onOpen: (site: string) => void;
@@ -36,6 +41,7 @@ type Panel = "add" | { change: string } | { label: Search };
 /** The list of sites, with everything that helps to find one. */
 export function SiteBrowser({
   sites,
+  software,
   search,
   onSearch,
   onOpen,
@@ -145,9 +151,16 @@ export function SiteBrowser({
               </label>
             )}
           </div>
+          {asksForSoftware(search) && sites.length > 0 && (
+            <ReadSoftware sites={sitesInQuestion(sites, search)} all={sites} software={software} />
+          )}
           {sites.length === 0 && <p>No sites yet. Add your first one.</p>}
           {sites.length > 0 && shown.length === 0 && (
-            <p>No site matches. Check the spelling, or clear the search.</p>
+            <p>
+              {asksForSoftware(search)
+                ? "No site that WPKeep has read has this."
+                : "No site matches. Check the spelling, or clear the search."}
+            </p>
           )}
           <ul className="cards" aria-label="Found sites">
             {shown.map((site) => (

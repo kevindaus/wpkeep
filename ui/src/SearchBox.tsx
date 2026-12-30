@@ -1,12 +1,19 @@
 import { type KeyboardEvent, useId, useRef, useState } from "react";
 
-import type { SiteView } from "./generated/SiteView";
-import { chipName, everything, isEmpty, type Search, suggest, type Suggestion } from "./search";
+import {
+  chipName,
+  everything,
+  isEmpty,
+  type ListedSite,
+  type Search,
+  suggest,
+  type Suggestion,
+} from "./search";
 import { count } from "./words";
 
 interface Props {
   search: Search;
-  sites: SiteView[];
+  sites: ListedSite[];
   onChange: (search: Search) => void;
 }
 
@@ -70,7 +77,11 @@ export function SearchBox({ search, sites, onChange }: Props) {
         aria-activedescendant={options.length > 0 ? `${id}-${at}` : undefined}
         autoComplete="off"
         spellCheck={false}
-        placeholder={chips.length > 0 ? "Add to the search" : "Find by name, tag or category"}
+        placeholder={
+          chips.length > 0
+            ? "Add to the search"
+            : "Find by name, tag or category, or type plugin: or theme:"
+        }
         value={text}
         onChange={(event) => change({ chips, text: event.target.value })}
         onFocus={() => setOpen(true)}
@@ -92,7 +103,7 @@ export function SearchBox({ search, sites, onChange }: Props) {
       <ul id={`${id}-list`} role="listbox" aria-label="Suggestions" hidden={options.length === 0}>
         {options.map((option, index) => (
           <li
-            key={option.label}
+            key={option.key}
             id={`${id}-${index}`}
             role="option"
             aria-selected={index === at}

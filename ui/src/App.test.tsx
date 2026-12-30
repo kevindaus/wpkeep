@@ -57,6 +57,7 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
     vault_status: () => "ready",
     site_list: () => [site],
     connection_log: () => [],
+    software_list: () => [],
   };
   mockIPC(
     (command, args) => {
@@ -201,7 +202,7 @@ test("removes a site only after a second click", async () => {
 test("cancels the operation that is running", async () => {
   const calls = core({ operation_run: () => new Promise(() => {}) });
   await openBakery();
-  fireEvent.click(await screen.findByRole("button", { name: "Show versions and plugins" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show versions, plugins and themes" }));
   fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   const started = calls.find(([command]) => command === "operation_run")?.[1];
   const { request } = started as { request: string };
@@ -423,20 +424,28 @@ test("lists versions and plugins as plain text, until the connection breaks", as
               php_source: "command_line",
               multisite: false,
             }
-          : {
-              plugins: [
-                { file: "a/a.php", name: "<b>A</b>", version: "", active: true, update: "2.0" },
-              ],
-            };
+          : operation === "plugins.list"
+            ? {
+                plugins: [
+                  { file: "a/a.php", name: "<b>A</b>", version: "", active: true, update: "2.0" },
+                ],
+              }
+            : {
+                themes: [
+                  { folder: "t", name: "<i>T</i>", version: "3", state: "parent", update: null },
+                ],
+              };
       return { adapter: "ssh", attempts: 1, result };
     },
   });
   await openBakery();
-  fireEvent.click(await screen.findByRole("button", { name: "Show versions and plugins" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show versions, plugins and themes" }));
   const row = await screen.findByRole("row", { name: /<b>A<\/b>/ });
   expect(within(row).getByText("2.0 available")).toBeTruthy();
   expect(within(row).getByText("Active")).toBeTruthy();
   expect(screen.getByText(/PHP 8.3.6 \(command line/)).toBeTruthy();
+  const theme = screen.getByRole("row", { name: /<i>T<\/i>/ });
+  expect(within(theme).getByText("Needed by the active theme")).toBeTruthy();
 
   sites = [{ ...site, status: "action_needed" }];
   await emit("sites-changed");
@@ -586,4 +595,75 @@ test("lists 170 sites", async () => {
   expect(listed()).toHaveLength(170);
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "site 16" } });
   expect(listed()).toHaveLength(12);
+});
+
+const yoast = { file: "wordpress-seo/wp-seo.php", name: "Yoast SEO", version: "24.1" };
+const lists = (site: string) => ({
+  site,
+  plugins: [{ ...yoast, active: false, update: null }],
+  themes: [],
+  read_at: "2026-12-29T01:00:00Z",
+});
+
+test("finds a plugin in the saved lists, and says which sites are missing", async () => {
+  const calls = core({ site_list: three, software_list: () => [lists("site-1")] });
+  render(<App />);
+  const box = (await screen.findByRole("combobox")) as HTMLInputElement;
+  fireEvent.change(box, { target: { value: "plugin: yoast" } });
+  expect(listed()).toEqual(["Bakery"]);
+  expect(screen.getByText("Inactive: Yoast SEO 24.1")).toBeTruthy();
+  expect(screen.getByText(/^2 sites can't be searched yet/)).toBeTruthy();
+  fireEvent.keyDown(box, { key: "Tab" });
+  expect(screen.getByRole("button", { name: "Remove Plugin: Yoast SEO" })).toBeTruthy();
+  expect(listed()).toEqual(["Bakery"]);
+  expect(calls.some(([command]) => command === "operation_run")).toBe(false);
+});
+
+test("reads the missing sites a few at a time, and keeps going after a failure", async () => {
+  const many = Array.from({ length: 5 }, (_, n) => ({ ...site, id: `${n}`, name: `Site ${n}` }));
+  const paused = { ...site, id: "p", name: "Paused", paused: true };
+  let running = 0;
+  let most = 0;
+  core({
+    site_list: () => [...many, paused],
+    operation_run: async (args) => {
+      const { site, operation } = args as { site: string; operation: string };
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve));
+      running -= 1;
+      if (site === "1") failWith("CONNECT_TIMEOUT", "The server didn't answer.")();
+      const { plugins, themes } = lists(site);
+      return { result: operation === "plugins.list" ? { plugins } : { themes } };
+    },
+  });
+  render(<App />);
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "plugin: yoast" } });
+  expect(screen.getByText(/1 of them can't be read now/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Read 5 sites" }));
+  expect(await screen.findByText("1 site couldn't be read")).toBeTruthy();
+  expect(screen.getByText("The server didn't answer.")).toBeTruthy();
+  await waitFor(() => expect(listed()).toEqual(["Site 0", "Site 2", "Site 3", "Site 4"]));
+  expect(most).toBe(3);
+  expect(await screen.findByRole("button", { name: "Read 1 site" })).toBeTruthy();
+});
+
+test("stops reading at once", async () => {
+  const many = Array.from({ length: 5 }, (_, n) => ({ ...site, id: `${n}`, name: `Site ${n}` }));
+  const waiting = new Map<string, (error: unknown) => void>();
+  const calls = core({
+    site_list: () => many,
+    operation_run: (args) =>
+      new Promise((_, reject) => waiting.set((args as { request: string }).request, reject)),
+    operation_cancel: (args) =>
+      waiting.get((args as { request: string }).request)?.({ code: "CANCELLED", message: "" }),
+  });
+  render(<App />);
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "theme: a" } });
+  fireEvent.click(screen.getByRole("button", { name: "Read 5 sites" }));
+  await waitFor(() => expect(waiting.size).toBe(3));
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(await screen.findByRole("button", { name: "Read 5 sites" })).toBeTruthy();
+  expect(calls.filter(([command]) => command === "operation_cancel")).toHaveLength(3);
+  expect(waiting.size).toBe(3);
+  expect(screen.queryByText(/couldn't be read/)).toBeNull();
 });

@@ -8,13 +8,15 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 use wpkeep::views::{
     AppInfo, ErrorView, HostKeyView, LogLineView, OtherSiteView, ProfileView, RunView, SiteForm,
-    SiteView, UpdateView, VaultView,
+    SiteView, SoftwareView, UpdateView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
         ConnectionStatus, CredentialKind, Environment, ErrorCode, ProfileState, UserAction,
     },
-    operations::{PhpSource, Plugin, PluginsListOutput, SystemInfoOutput},
+    operations::{
+        PhpSource, Plugin, PluginsListOutput, SystemInfoOutput, Theme, ThemeState, ThemesListOutput,
+    },
 };
 
 fn check<T: TS + 'static>() {
@@ -51,6 +53,7 @@ fn generated_types_are_current() {
     check::<RunView>();
     check::<SiteForm>();
     check::<SiteView>();
+    check::<SoftwareView>();
     check::<UpdateView>();
     check::<VaultView>();
     check::<ConnectionStatus>();
@@ -63,4 +66,7 @@ fn generated_types_are_current() {
     check::<PluginsListOutput>();
     check::<PhpSource>();
     check::<SystemInfoOutput>();
+    check::<Theme>();
+    check::<ThemeState>();
+    check::<ThemesListOutput>();
 }

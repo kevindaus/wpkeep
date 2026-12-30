@@ -46,8 +46,14 @@ printf '<?php\n/* Plugin Name: Always on */\necho "[] {\\"php_version\\":1} \\"h
 # WP-CLI runs this if it starts in the site's folder.
 printf 'require:\n  - trap.php\n' >"$tricky/wp-cli.yml"
 printf '<?php touch("/home/site/trapped");\n' >"$tricky/trap.php"
+# A theme that builds on another one.
+parent=$(basename "$(find "$tricky/wp-content/themes" -mindepth 1 -maxdepth 1 -type d | sort | head -1)")
+mkdir "$tricky/wp-content/themes/noisy-child"
+printf '/*\nTheme Name: Noisy "child" [1]\nTemplate: %s\nVersion: 1.5\n*/\n' "$parent" \
+  >"$tricky/wp-content/themes/noisy-child/style.css"
 chown -R site: "$tricky"
 wp_as site plugin activate "--path=$tricky" noisy
+wp_as site theme activate "--path=$tricky" noisy-child
 
 new_site other /home/other/www network
 wp_as other core multisite-install --path=/home/other/www --url=https://network.test "${install[@]}"

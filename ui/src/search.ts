@@ -1,12 +1,28 @@
 // Finds sites. Nothing here talks to a server.
+import type { Plugin } from "./generated/Plugin";
 import type { SiteView } from "./generated/SiteView";
+import type { Theme } from "./generated/Theme";
 import { needsAttention } from "./words";
 
-const PREFIXES = ["tag", "category"] as const;
+/** What a site had when WPKeep last read it. */
+export interface Software {
+  plugins: Plugin[];
+  themes: Theme[];
+  read_at: string;
+}
+
+/** Without `software`, nobody knows what the site has. */
+export type ListedSite = SiteView & { software?: Software };
+
+const PREFIXES = ["plugin", "theme", "tag", "category"] as const;
 type Prefix = (typeof PREFIXES)[number];
 
 /** An exact condition, shown as a chip. An empty category means none. */
-export type Chip = { kind: Prefix; value: string } | { kind: "attention"; value: "" };
+export type Chip =
+  | { kind: "tag" | "category"; value: string }
+  /** The value is WordPress's own name, such as `astra`. */
+  | { kind: "plugin" | "theme"; value: string; label: string }
+  | { kind: "attention"; value: "" };
 
 export interface Search {
   chips: Chip[];
@@ -18,42 +34,121 @@ export const isEmpty = ({ chips, text }: Search) => chips.length === 0 && text.t
 export const onlyChip = (chip: Chip): Search => ({ chips: [chip], text: "" });
 export const sameChip = (a: Chip, b: Chip) => a.kind === b.kind && a.value === b.value;
 
-export function chipName({ kind, value }: Chip): string {
-  if (kind === "attention") return "Needs attention";
-  return `${kind === "tag" ? "Tag" : "Category"}: ${value || "none"}`;
+export function chipName(chip: Chip): string {
+  if (chip.kind === "attention") return "Needs attention";
+  const kind = chip.kind[0]?.toUpperCase() + chip.kind.slice(1);
+  return `${kind}: ${"label" in chip ? chip.label : chip.value || "none"}`;
 }
 
+/** Ignores spaces, hyphens and capitals, so "hidelogin" finds WPS Hide Login. */
+const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/** A plugin or theme, reduced to what a search needs. */
+export interface Installed {
+  value: string;
+  name: string;
+  version: string;
+  /** Empty when it is active. */
+  note: "" | "inactive" | "parent";
+}
+
+function installed({ software }: ListedSite, kind: "plugin" | "theme"): Installed[] {
+  if (!software) return [];
+  if (kind === "plugin") {
+    return software.plugins.map(({ file, name, version, active }) => ({
+      value: file,
+      name,
+      version,
+      note: active ? "" : "inactive",
+    }));
+  }
+  return software.themes.map(({ folder, name, version, state }) => ({
+    value: folder,
+    name,
+    version,
+    note: state === "active" ? "" : state,
+  }));
+}
+
+/** Matches the name, or the folder in which WordPress keeps it. */
+const named = (item: Installed, wanted: string) =>
+  bare(item.name).includes(wanted) || bare(item.value.replace(/\/.*|\.php$/, "")).includes(wanted);
+
+type Rule = { kind: Prefix; text: string };
+const isSoftware = <T extends { kind: string }>(
+  condition: T,
+): condition is T & { kind: "plugin" | "theme" } =>
+  condition.kind === "plugin" || condition.kind === "theme";
+
 /** Text after a prefix belongs to it, up to the next prefix. */
-function parse(text: string) {
-  const [start = "", ...rest] = text.toLowerCase().split(/\b(tag|category)\s*:/);
-  const rules: { kind: Prefix; text: string }[] = [];
+function parse(text: string): { words: string[]; rules: Rule[] } {
+  const [start = "", ...rest] = text.toLowerCase().split(/\b(plugin|theme|tag|category)\s*:/);
+  const rules: Rule[] = [];
   for (let i = 0; i < rest.length; i += 2) {
-    const wanted = rest[i + 1]?.trim();
-    if (wanted) rules.push({ kind: rest[i] as Prefix, text: wanted });
+    const kind = rest[i] as Prefix;
+    const wanted = rest[i + 1]?.trim() ?? "";
+    if (isSoftware({ kind }) ? bare(wanted) : wanted) rules.push({ kind, text: wanted });
   }
   return { words: start.split(/\s+/).filter(Boolean), rules };
 }
 
-function hasChip(site: SiteView, chip: Chip): boolean {
+function hasChip(site: ListedSite, chip: Chip): boolean {
   if (chip.kind === "attention") return needsAttention(site.status);
   if (chip.kind === "tag") return site.tags.includes(chip.value);
-  return (site.category ?? "") === chip.value;
+  if (chip.kind === "category") return (site.category ?? "") === chip.value;
+  return installed(site, chip.kind).some((item) => item.value === chip.value);
+}
+
+function followsRule(site: ListedSite, { kind, text }: Rule): boolean {
+  if (kind === "tag") return site.tags.some((tag) => tag.includes(text));
+  if (kind === "category") return (site.category ?? "").toLowerCase().includes(text);
+  return installed(site, kind).some((item) => named(item, bare(text)));
+}
+
+function hasWord(site: ListedSite, word: string): boolean {
+  const all = [site.name, site.url, site.category ?? "", ...site.tags];
+  return all.some((part) => part.toLowerCase().includes(word));
 }
 
 /** The sites that match every chip, every word and every prefix. */
-export function findSites(sites: SiteView[], { chips, text }: Search): SiteView[] {
+export function findSites<T extends ListedSite>(sites: T[], { chips, text }: Search): T[] {
   const { words, rules } = parse(text);
-  return sites.filter((site) => {
-    const category = (site.category ?? "").toLowerCase();
-    const all = [site.name.toLowerCase(), site.url.toLowerCase(), category, ...site.tags];
-    return (
+  return sites.filter(
+    (site) =>
       chips.every((chip) => hasChip(site, chip)) &&
-      words.every((word) => all.some((part) => part.includes(word))) &&
-      rules.every(({ kind, text }) =>
-        kind === "tag" ? site.tags.some((tag) => tag.includes(text)) : category.includes(text),
-      )
-    );
-  });
+      words.every((word) => hasWord(site, word)) &&
+      rules.every((rule) => followsRule(site, rule)),
+  );
+}
+
+/** Whether the answer depends on what WPKeep has read from the sites. */
+export const asksForSoftware = ({ chips, text }: Search) =>
+  chips.some(isSoftware) || /\b(plugin|theme)\s*:/i.test(text);
+
+/** The sites that the search is about, whatever they have installed. */
+export function sitesInQuestion(sites: ListedSite[], { chips, text }: Search): ListedSite[] {
+  const { words, rules } = parse(text);
+  return sites.filter(
+    (site) =>
+      chips.every((chip) => isSoftware(chip) || hasChip(site, chip)) &&
+      words.every((word) => hasWord(site, word)) &&
+      rules.every((rule) => isSoftware(rule) || followsRule(site, rule)),
+  );
+}
+
+/** The plugins and themes of this site that the search is about. */
+export function foundSoftware(site: ListedSite, { chips, text }: Search): Installed[] {
+  const found = new Map<string, Installed>();
+  const add = (kind: "plugin" | "theme", wanted: (item: Installed) => boolean) => {
+    for (const item of installed(site, kind)) {
+      if (wanted(item)) found.set(`${kind}:${item.value}`, item);
+    }
+  };
+  for (const chip of chips.filter(isSoftware)) add(chip.kind, (item) => item.value === chip.value);
+  for (const rule of parse(text).rules.filter(isSoftware)) {
+    add(rule.kind, (item) => named(item, bare(rule.text)));
+  }
+  return [...found.values()];
 }
 
 /** Whether the search is about this tag, so that a card can point it out. */
@@ -74,6 +169,7 @@ export function mostUsed(labels: string[]): [label: string, uses: number][] {
 }
 
 export interface Suggestion {
+  key: string;
   label: string;
   /** The number of sites. A prefix has none. */
   sites?: number;
@@ -81,35 +177,57 @@ export interface Suggestion {
   search: Search;
 }
 
+/** Every chip of this kind that the site has. */
+function chipsOf(site: ListedSite, kind: Prefix): Chip[] {
+  if (kind === "tag") return site.tags.map((value) => ({ kind, value }));
+  if (kind === "category") return [{ kind, value: site.category ?? "" }];
+  return installed(site, kind).map(({ value, name }) => ({ kind, value, label: name }));
+}
+
 /** What Tab can complete: the value after a prefix, or the prefix itself. */
-export function suggest(sites: SiteView[], { chips, text }: Search): Suggestion[] {
-  const value = /^(.*)\b(tag|category)\s*:\s*([^:]*)$/i.exec(text);
+export function suggest(sites: ListedSite[], { chips, text }: Search): Suggestion[] {
+  const value = /^(.*)\b(plugin|theme|tag|category)\s*:\s*([^:]*)$/i.exec(text);
   if (value) {
     const [, before = "", prefix = "", typed = ""] = value;
     const kind = prefix.toLowerCase() as Prefix;
-    const wanted = typed.trim().toLowerCase();
-    const found = findSites(sites, { chips, text: before });
-    const labels = found.flatMap((site) => (kind === "tag" ? site.tags : [site.category ?? ""]));
-    const name = (label: string) => (label || "none").toLowerCase();
-    const starts = (label: string) => Number(name(label).startsWith(wanted));
-    return mostUsed(labels)
-      .filter(([label]) => name(label).includes(wanted))
-      .filter(([label]) => !chips.some((chip) => sameChip(chip, { kind, value: label })))
-      .sort(([a], [b]) => starts(b) - starts(a))
+    const wanted = bare(typed);
+    const name = (chip: Chip) => ("label" in chip ? chip.label : chip.value || "none");
+    const fits = (chip: Chip) =>
+      isSoftware(chip)
+        ? named({ value: chip.value, name: name(chip), version: "", note: "" }, wanted)
+        : bare(name(chip)).includes(wanted);
+    const starts = (chip: Chip) => Number(bare(name(chip)).startsWith(wanted));
+
+    const found = new Map<string, { chip: Chip; uses: number }>();
+    for (const site of findSites(sites, { chips, text: before })) {
+      for (const chip of chipsOf(site, kind)) {
+        const known = found.get(chip.value);
+        if (known) known.uses += 1;
+        else if (fits(chip) && !chips.some((other) => sameChip(other, chip))) {
+          found.set(chip.value, { chip, uses: 1 });
+        }
+      }
+    }
+    return [...found.values()]
+      .sort(
+        (a, b) =>
+          starts(b.chip) - starts(a.chip) ||
+          b.uses - a.uses ||
+          name(a.chip).localeCompare(name(b.chip)),
+      )
       .slice(0, 7)
-      .map(([label, uses]) => ({
-        label: label || "none",
+      .map(({ chip, uses }) => ({
+        key: chip.value,
+        label: name(chip),
         sites: uses,
-        search: {
-          chips: [...chips, { kind, value: label }],
-          text: before.trim() && `${before.trim()} `,
-        },
+        search: { chips: [...chips, chip], text: before.trim() && `${before.trim()} ` },
       }));
   }
   const word = /^(.*\s)?([a-z]{2,})$/i.exec(text);
   if (!word) return [];
   const [, before = "", typed = ""] = word;
   return PREFIXES.filter((prefix) => prefix.startsWith(typed.toLowerCase())).map((prefix) => ({
+    key: prefix,
     label: `${prefix}:`,
     search: { chips, text: `${before}${prefix}: ` },
   }));

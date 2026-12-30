@@ -13,9 +13,12 @@ import type { ProfileView } from "./generated/ProfileView";
 import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
 import type { SiteView } from "./generated/SiteView";
+import type { SoftwareView } from "./generated/SoftwareView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
+import type { ThemesListOutput } from "./generated/ThemesListOutput";
 import type { UpdateView } from "./generated/UpdateView";
 import type { VaultView } from "./generated/VaultView";
+import type { Software } from "./search";
 
 export const appInfo = () => invoke<AppInfo>("app_info");
 
@@ -70,8 +73,13 @@ async function read<T>(operation: string, site: string, request: string): Promis
 }
 export const systemInfo = (site: string, request: string) =>
   read<SystemInfoOutput>("system.info", site, request);
-export const pluginsList = (site: string, request: string) =>
-  read<PluginsListOutput>("plugins.list", site, request);
+export async function softwareRead(site: string, request: string): Promise<Software> {
+  const { plugins } = await read<PluginsListOutput>("plugins.list", site, request);
+  const { themes } = await read<ThemesListOutput>("themes.list", site, request);
+  return { plugins, themes, read_at: new Date().toISOString() };
+}
+/** What every site last answered. Asks no server. */
+export const softwareList = () => invoke<SoftwareView[]>("software_list");
 export const operationCancel = (request: string) => invoke<void>("operation_cancel", { request });
 
 export const updateCheck = () => invoke<UpdateView | null>("update_check");

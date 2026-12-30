@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { appInfo, errorMessage, onSitesChanged, siteConnect, siteList, vaultStatus } from "./core";
 import type { AppInfo } from "./generated/AppInfo";
@@ -10,6 +10,7 @@ import { SitePage } from "./SitePage";
 import { TabBar } from "./TabBar";
 import { Updates } from "./Updates";
 import { useAction } from "./useAction";
+import { useSoftware } from "./useSoftware";
 import { useTabs } from "./useTabs";
 import { VaultGate } from "./VaultGate";
 
@@ -19,6 +20,7 @@ export function App() {
   const [sites, setSites] = useState<SiteView[]>();
   const [search, setSearch] = useState(everything);
   const tabs = useTabs();
+  const software = useSoftware();
   const { error, run } = useAction();
   const [failure, setFailure] = useState<string>();
 
@@ -40,6 +42,11 @@ export function App() {
       listening.then((stop) => stop(), () => {});
     };
   }, [fail, readSites, readVault]);
+
+  const listed = useMemo(
+    () => sites?.map((site) => ({ ...site, software: software.sites.get(site.id) })),
+    [sites, software.sites],
+  );
 
   if (failure) {
     return (
@@ -67,9 +74,10 @@ export function App() {
       {vault && <VaultGate vault={vault} onChange={readVault} />}
       {error && <p role="alert">{error}</p>}
 
-      {sites && (
+      {listed && (
         <SiteBrowser
-          sites={sites}
+          sites={listed}
+          software={software}
           search={search}
           onSearch={setSearch}
           onOpen={open}
@@ -87,6 +95,7 @@ export function App() {
           others={sites?.filter((other) => other.id !== site.id) ?? []}
           kinds={info?.connection_kinds ?? []}
           hidden={site.id !== active}
+          readSoftware={software.read}
           onFind={(chip) => {
             setSearch(onlyChip(chip));
             tabs.show();

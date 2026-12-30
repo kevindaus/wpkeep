@@ -18,7 +18,7 @@ use crate::{
     updates::{self, Updates},
     views::{
         AppInfo, ErrorView, HostKeyView, LogLineView, OtherSiteView, RunView, SiteForm, SiteView,
-        UpdateView, VaultView,
+        SoftwareView, UpdateView, VaultView,
     },
 };
 
@@ -290,6 +290,11 @@ pub async fn operation_run(
 pub fn operation_cancel(app: State<'_, Started>, request: String) -> Answer {
     app.backend()?.cancel(&request);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn software_list(app: State<'_, Started>) -> Answer<Vec<SoftwareView>> {
+    Ok(app.backend()?.software().await?)
 }
 
 #[tauri::command]
