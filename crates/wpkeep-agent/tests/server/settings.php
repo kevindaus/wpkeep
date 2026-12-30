@@ -16,4 +16,6 @@ foreach (array_slice($argv, 1) as $folder) {
 function save(string $file, array $data): void
 {
     file_put_contents($file, WPKeep\Agent\PrivateFile::GUARD . json_encode($data));
+    // The tests change them from outside the container, as another user.
+    chmod($file, 0666);
 }
