@@ -28,6 +28,8 @@ Only the owner of the repository can do this, because it creates the key that in
 
 ## Make a release
 
+If the agent changed since the last release, [sign it](agent-releases.md) first. The release stops with an error if its code isn't the signed one.
+
 1. Raise `version` under `[workspace.package]` in `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, and merge that change.
 2. On GitHub, create a release from `main` with the tag `v` and the version, such as `v0.2.0`. Its text is what users see in the app.
 3. Publish it, and approve the **Sign and publish** job when GitHub asks.

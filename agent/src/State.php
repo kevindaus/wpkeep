@@ -10,7 +10,7 @@ final class State
     const REQUESTS_PER_MINUTE = 60;
     const LOG_BYTES = 1000000;
 
-    const FILES = ['keys', 'revoked', 'rate', 'agent-log', 'agent-log-old'];
+    const FILES = ['keys', 'revoked', 'rate', 'agent-log', 'agent-log-old', 'update'];
 
     /** @var string */
     private $folder;

@@ -39,6 +39,12 @@ final class Signing
         return implode("\n", ['WPKEEP-ANSWER-V1', $agent, $nonce, hash('sha256', $body)]);
     }
 
+    /** What WPKeep signs with a new key, to prove that it has it. */
+    public static function keyText(string $agent, string $key): string
+    {
+        return implode("\n", ['WPKEEP-KEY-V1', $agent, $key]);
+    }
+
     public static function verify(string $signature, string $text, string $publicKey): bool
     {
         if (strlen($signature) !== self::SIGNATURE_BYTES || strlen($publicKey) !== self::PUBLIC_KEY_BYTES) {

@@ -10,8 +10,8 @@ final class Settings
 
     /** @var string */
     public $agent;
-    /** @var string The key that WPKeep's signatures are checked with. */
-    public $appKey;
+    /** @var string[] The keys that WPKeep's signatures are checked with. The second is a new one that isn't in use yet. */
+    public $appKeys;
     /** @var string[] The operations this agent may run. */
     public $grants;
 
@@ -23,7 +23,7 @@ final class Settings
         $config = PrivateFile::readJson($folder . '/config.php');
         $settings = new self();
         $settings->agent = self::text($config, 'agent', '/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/D');
-        $settings->appKey = self::key($config, 'appKey', Signing::PUBLIC_KEY_BYTES);
+        $settings->appKeys = $pairing->appKeys(self::key($config, 'appKey', Signing::PUBLIC_KEY_BYTES));
         $grants = $config['grants'] ?? null;
         if (!is_array($grants) || $grants !== array_filter($grants, 'is_string')) {
             throw new Refused('settings');

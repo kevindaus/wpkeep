@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::json;
+use serde_json::{Value, json};
 use wpkeep_core::contracts::{
     AgentId, Effect, ErrorCode, IdentityStrength, InstallationIdentity, OperationId, Result,
     RunContext, Signer, WpKeepError,
@@ -102,8 +102,8 @@ impl AgentClient {
         context: &RunContext,
     ) -> Result<PairedSite> {
         context.step(format!("Asking the new agent at {}.", place.host()));
-        let call = call("pair.begin", context);
-        let asking = self.ask(place, signer, &call);
+        let call = call("pair.begin", json!({}), context);
+        let asking = self.ask(place, None, signer, &call);
         let (received, nonce) = context.limit(Effect::None, asking).await?;
         let key = received
             .header("x-wpkeep-key")
@@ -224,22 +224,22 @@ impl AgentClient {
         signer: &dyn Signer,
         context: &RunContext,
     ) -> Result<T> {
-        let call = call(operation, context);
+        let call = call(operation, json!({}), context);
         let sending = self.send(address, signer, &call);
         output(context.limit(Effect::Unknown, sending).await?)
     }
 }
 
-fn call(operation: &'static str, context: &RunContext) -> Call {
+pub(crate) fn call(operation: &'static str, input: Value, context: &RunContext) -> Call {
     Call {
         operation: OperationId::from_static(operation),
         version: 1,
         run: context.run_id,
-        input: json!({}),
+        input,
     }
 }
 
-fn output<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
+pub(crate) fn output<T: DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|_| unreadable())
 }
 
