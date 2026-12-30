@@ -20,4 +20,4 @@ WPKeep used to connect to every site that isn't paused each time it started. Wit
 
 ## Consequences
 
-- After a start, the list shows sites as not connected yet. It can't warn about a server that went down in the meantime.
+- After a start, the list shows sites as not connected yet. A check of the public home page finds sites that are down (ADR 22).

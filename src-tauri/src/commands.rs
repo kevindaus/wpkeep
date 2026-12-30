@@ -28,7 +28,7 @@ use crate::{
     views::{
         AppInfo, BackupSettingsView, BackupView, ErrorView, HostKeyView, LogLineView,
         OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
-        SoftwareView, UpdateView, VaultView,
+        SoftwareView, UpdateView, UptimeView, VaultView,
     },
 };
 
@@ -342,6 +342,16 @@ pub async fn backup_start(
 #[tauri::command]
 pub async fn backup_wait(app: State<'_, Started>, backup: BackupId) -> Answer {
     Ok(app.backend()?.backups.wait(backup).await?)
+}
+
+#[tauri::command]
+pub fn uptime_list(app: State<'_, Started>) -> Answer<Vec<UptimeView>> {
+    Ok(app.backend()?.uptime.list())
+}
+
+#[tauri::command]
+pub async fn uptime_check(app: State<'_, Started>, site: SiteId) -> Answer {
+    Ok(app.backend()?.uptime.check_now(site).await?)
 }
 
 #[tauri::command]

@@ -36,8 +36,9 @@ use crate::{
 };
 
 const LIMIT: Duration = Duration::from_secs(60);
-/// Copying a site takes longer, and a busy test machine makes it slow.
-const COPY_LIMIT: Duration = Duration::from_secs(240);
+/// For a backup or a restore. The app allows hours, and many tests share one
+/// computer.
+const COPY_LIMIT: Duration = Duration::from_secs(600);
 const TRICKY: &str = "/home/site/it's $(touch $HOME/injected) a site";
 const NETWORK: &str = "/home/other/www";
 const SLOW: &str = "/home/site/slow";
