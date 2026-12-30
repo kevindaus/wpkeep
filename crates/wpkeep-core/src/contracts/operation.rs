@@ -53,6 +53,9 @@ pub trait Operation: Send + Sync + 'static {
     const RETRY: RetryPolicy;
     /// A read that shows what really happened when the outcome is unknown.
     const RECONCILE: Option<OperationId> = None;
+    /// Whether a refusal is only about the file that was asked for. The next
+    /// one can still work, so WPKeep must not stop asking.
+    const REFUSED_ONE_BY_ONE: bool = false;
 
     fn requires() -> Vec<CapabilityId>;
 }
@@ -69,6 +72,7 @@ pub struct OperationDefinition {
     pub retry: RetryPolicy,
     pub reconcile: Option<OperationId>,
     pub requires: Vec<CapabilityId>,
+    pub refused_one_by_one: bool,
     check_input: Check,
     check_output: Check,
 }
@@ -84,6 +88,7 @@ impl OperationDefinition {
             retry: O::RETRY,
             reconcile: O::RECONCILE,
             requires: O::requires(),
+            refused_one_by_one: O::REFUSED_ONE_BY_ONE,
             check_input: check::<O::Input>,
             check_output: check::<O::Output>,
         }

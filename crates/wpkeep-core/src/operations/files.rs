@@ -158,6 +158,7 @@ impl Operation for FilesList {
     const RISK: Risk = Risk::Read;
     const TIMEOUT: Duration = READ_LIMIT;
     const RETRY: RetryPolicy = READ_RETRY;
+    const REFUSED_ONE_BY_ONE: bool = true;
 
     fn requires() -> Vec<CapabilityId> {
         vec![CapabilityId::from_static("files.list")]
@@ -173,6 +174,7 @@ impl Operation for FilesInfo {
     const RISK: Risk = Risk::Read;
     const TIMEOUT: Duration = READ_LIMIT;
     const RETRY: RetryPolicy = READ_RETRY;
+    const REFUSED_ONE_BY_ONE: bool = true;
 
     fn requires() -> Vec<CapabilityId> {
         vec![CapabilityId::from_static("files.info")]
