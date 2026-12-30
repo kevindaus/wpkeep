@@ -32,6 +32,7 @@
     "allow-identity-accept",
     "allow-operation-run",
     "allow-operation-cancel",
+    "allow-software-list",
     "allow-update-check",
     "allow-update-install"
   ]

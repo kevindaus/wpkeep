@@ -3,7 +3,6 @@ import { type ComponentProps, useEffect, useState } from "react";
 import { Badge } from "./Badge";
 import {
   operationCancel,
-  pluginsList,
   profileAdd,
   siteConnect,
   sitePause,
@@ -13,7 +12,7 @@ import {
 } from "./core";
 import type { SiteView } from "./generated/SiteView";
 import { ProfileRow } from "./ProfileRow";
-import { type Chip, chipName } from "./search";
+import { type Chip, chipName, type Software } from "./search";
 import { SiteDetails } from "./SiteDetails";
 import { SiteEditor } from "./SiteEditor";
 import { SshForm } from "./SshForm";
@@ -27,10 +26,12 @@ interface Props {
   /** Another tab is in front. Everything here keeps running. */
   hidden: boolean;
   onFind: (chip: Chip) => void;
+  /** Reads the plugins and themes, and keeps them for searching. */
+  readSoftware: (site: string, request: string) => Promise<Software>;
 }
 
 /** Everything about one site. */
-export function SitePage({ site, others, kinds, hidden, onFind }: Props) {
+export function SitePage({ site, others, kinds, hidden, onFind, readSoftware }: Props) {
   const [open, setOpen] = useState<"edit" | "remove" | "ssh">();
   const [details, setDetails] = useState<ComponentProps<typeof SiteDetails>>();
   const [request, setRequest] = useState<string>();
@@ -50,8 +51,8 @@ export function SitePage({ site, others, kinds, hidden, onFind }: Props) {
     setDetails(undefined);
     await run(async () => {
       const info = await systemInfo(site.id, id);
-      const { plugins } = await pluginsList(site.id, id);
-      setDetails({ info, plugins });
+      const { plugins, themes } = await readSoftware(site.id, id);
+      setDetails({ info, plugins, themes });
     });
     setRequest(undefined);
   }
@@ -153,7 +154,7 @@ export function SitePage({ site, others, kinds, hidden, onFind }: Props) {
               disabled={busy || site.paused || !site.profiles.some((p) => p.has_credential)}
               onClick={readDetails}
             >
-              Show versions and plugins
+              Show versions, plugins and themes
             </button>
           )}
           {unused.map((kind) => (

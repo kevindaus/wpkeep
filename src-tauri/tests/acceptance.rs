@@ -12,7 +12,7 @@ use wpkeep_core::{
         Adapter, AdapterKind, ConnectionStatus, CredentialKind, Environment, ErrorCode, Operation,
         ProfileId, SecretBytes, SiteId, VaultStatus,
     },
-    operations::SystemInfo,
+    operations::{PluginsList, SystemInfo, ThemesList},
 };
 use wpkeep_testkit::{FakeAdapter, FakeVault, SECRET_MARKER};
 
@@ -32,8 +32,18 @@ impl Computer {
                 "php_source": "website",
                 "multisite": false
             });
-            FakeAdapter::new(kind, [(SystemInfo::ID, info)])
-                .with_password(&format!("{SECRET_MARKER}-{password}"))
+            let plugins = json!({ "plugins": [{
+                "file": "a/a.php", "name": "A", "version": "1", "active": true, "update": null
+            }] });
+            let themes = json!({ "themes": [{
+                "folder": "b", "name": "B", "version": "2", "state": "active", "update": null
+            }] });
+            let answers = [
+                (SystemInfo::ID, info),
+                (PluginsList::ID, plugins),
+                (ThemesList::ID, themes),
+            ];
+            FakeAdapter::new(kind, answers).with_password(&format!("{SECRET_MARKER}-{password}"))
         };
         Self {
             folder: tempfile::tempdir().unwrap(),
@@ -127,6 +137,34 @@ async fn two_sites_survive_a_restart_and_removing_one_leaves_the_other() {
     drop(app);
     let app = computer.start().await;
     assert_eq!(app.connections.sites().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugins_and_themes_are_remembered_after_a_restart() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    add(&app, "unread", &computer.agent).await;
+    let read = async |operation| {
+        let outcome = app.run("test".to_owned(), site, operation, json!({})).await;
+        assert!(outcome.unwrap().result.is_ok());
+    };
+    // Versions are not searched, so they are not kept.
+    read(SystemInfo::ID).await;
+    assert!(app.software().await.unwrap().is_empty());
+    read(PluginsList::ID).await;
+    assert!(app.software().await.unwrap()[0].themes.is_none());
+    read(ThemesList::ID).await;
+    drop(app);
+
+    let app = computer.start().await;
+    let software = app.software().await.unwrap();
+    assert_eq!(software.len(), 1);
+    assert_eq!(software[0].site, site);
+    assert_eq!(software[0].plugins.as_ref().unwrap()[0].name, "A");
+    assert_eq!(software[0].themes.as_ref().unwrap()[0].folder, "b");
+    app.connections.remove_site(site).await.unwrap();
+    assert!(app.software().await.unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

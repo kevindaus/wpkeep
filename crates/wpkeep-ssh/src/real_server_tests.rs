@@ -17,7 +17,7 @@ use wpkeep_core::{
     },
     operations::{
         Dispatcher, NoInput, PhpSource, PluginsList, PluginsListOutput, Registry, SystemInfo,
-        SystemInfoOutput,
+        SystemInfoOutput, ThemeState, ThemesList, ThemesListOutput,
     },
 };
 use wpkeep_testkit::{AdapterUnderTest, FakeAuthentication, FakeStore, broken_adapter_rules};
@@ -122,6 +122,16 @@ async fn real_server_shows_a_site_as_it_is() {
         assert!(noisy.active);
         assert!(list.iter().any(|plugin| !plugin.active));
         assert!(list.iter().all(|plugin| plugin.name != "Always on"));
+
+        let list = session.run(&ThemesList::ID, json!({}), &context).await;
+        let list: ThemesListOutput = serde_json::from_value(list.unwrap()).unwrap();
+        let states = |state| list.themes.iter().filter(move |theme| theme.state == state);
+        let active: Vec<_> = states(ThemeState::Active).collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].folder, "noisy-child");
+        assert_eq!(active[0].name, "Noisy \"child\" [1]");
+        assert_eq!(active[0].version, "1.5");
+        assert_eq!(states(ThemeState::Parent).count(), 1);
     }
 
     let traces = Command::tool("find")

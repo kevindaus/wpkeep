@@ -3,13 +3,15 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use rusqlite::Connection;
+use serde_json::json;
+use time::OffsetDateTime;
 use wpkeep_core::contracts::{
     AdapterKind, Authentication, ConnectionProfile, CredentialKind, CredentialRef, CredentialStore,
     CredentialVault, Environment, ErrorCode, IdentityStrength, InstallationIdentity, OperationId,
     OperationRun, ProfileId, ProfileState, Purpose, RunId, RunState, RunStore, SecretBytes, Site,
     SiteId, SitePolicy, SiteStore, VaultStatus,
 };
-use wpkeep_infra::{Database, EncryptedCredentials, PassphraseVault};
+use wpkeep_infra::{Database, EncryptedCredentials, PassphraseVault, SavedAnswer};
 use wpkeep_testkit::{FakeVault, SECRET_MARKER};
 
 fn site(name: &str) -> Site {
@@ -137,6 +139,32 @@ async fn categories_and_tags_are_replaced_and_leave_with_their_site() {
     a.tags = Vec::new();
     f.database.save_site(&a).await.unwrap();
     assert!(f.database.sites().await.unwrap()[0].tags.is_empty());
+}
+
+#[tokio::test]
+async fn the_newest_answer_is_kept_until_its_site_goes() {
+    let f = fixture();
+    let site = site("A");
+    f.database.save_site(&site).await.unwrap();
+    let saved = |answer: &str| SavedAnswer {
+        site: site.id,
+        operation: OperationId::from_static("plugins.list"),
+        answer: json!({ "plugins": [answer] }),
+        read_at: OffsetDateTime::now_utc(),
+    };
+    let (old, new) = (saved("old"), saved("new"));
+    f.database.save_answer(old).await.unwrap();
+    f.database.save_answer(new.clone()).await.unwrap();
+    // Changing the site's name must not lose it.
+    f.database.save_site(&site).await.unwrap();
+    assert_eq!(
+        f.database.saved_answers().await.unwrap(),
+        std::slice::from_ref(&new)
+    );
+
+    f.database.delete_site(site.id).await.unwrap();
+    f.database.save_answer(new).await.unwrap();
+    assert_eq!(f.database.saved_answers().await.unwrap(), []);
 }
 
 #[tokio::test]

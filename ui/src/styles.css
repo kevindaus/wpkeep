@@ -507,6 +507,31 @@ kbd {
   min-height: 2rem;
 }
 
+.note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.6rem;
+  background: var(--chosen);
+}
+
+.note > div {
+  flex: 1 1 20rem;
+}
+
+.note ul {
+  gap: 0.25rem;
+  margin: 0.5rem 0 0;
+}
+
+.note .plain {
+  background: var(--card);
+}
+
 .cards {
   grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
   gap: 0.6rem;

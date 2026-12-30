@@ -9,22 +9,23 @@ use std::{
 };
 
 use serde_json::Value;
+use time::OffsetDateTime;
 use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
 use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, OtherSite, Services},
     contracts::{
         Adapter, AdapterKind, Connection, CredentialKind, CredentialVault, ErrorCode,
-        ExecuteOptions, OperationId, Outcome, ProfileId, Result, RunStore, SecretBytes,
+        ExecuteOptions, Operation, OperationId, Outcome, ProfileId, Result, RunStore, SecretBytes,
         ServerAddress, SiteId, VaultStatus, WpKeepError,
     },
-    operations::{Dispatcher, Registry},
+    operations::{Dispatcher, PluginsList, Registry, ThemesList},
 };
-use wpkeep_infra::{Database, EncryptedCredentials, OsVault, PassphraseVault};
+use wpkeep_infra::{Database, EncryptedCredentials, OsVault, PassphraseVault, SavedAnswer};
 
 use wpkeep_ssh::{SshSettings, unlock_key};
 
-use crate::views::{HostKeyView, OtherSiteView, VaultView};
+use crate::views::{HostKeyView, OtherSiteView, SoftwareView, VaultView};
 
 /// Larger than any private key.
 const LARGEST_KEY_FILE: u64 = 64 * 1024;
@@ -34,6 +35,7 @@ pub struct Backend {
     pub connections: Arc<ConnectionManager>,
     host_keys: Arc<HostKeys>,
     dispatcher: Arc<Dispatcher>,
+    database: Database,
     vault: Arc<dyn CredentialVault>,
     /// Set when the passphrase vault is in use.
     passphrase: Option<Arc<PassphraseVault>>,
@@ -50,10 +52,7 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
     #[cfg(feature = "fake-adapters")]
     {
         use serde_json::json;
-        use wpkeep_core::{
-            contracts::Operation,
-            operations::{PluginsList, SystemInfo},
-        };
+        use wpkeep_core::operations::SystemInfo;
         use wpkeep_testkit::FakeAdapter;
 
         let _ = host_keys;
@@ -71,9 +70,23 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
                 "active": true,
                 "update": null
             }] });
+            let themes = json!({ "themes": [{
+                "folder": "astra",
+                "name": "Astra",
+                "version": "4.8",
+                "state": "active",
+                "update": null
+            }] });
             Arc::new(
-                FakeAdapter::new(kind, [(SystemInfo::ID, info), (PluginsList::ID, plugins)])
-                    .with_password("demo"),
+                FakeAdapter::new(
+                    kind,
+                    [
+                        (SystemInfo::ID, info),
+                        (PluginsList::ID, plugins),
+                        (ThemesList::ID, themes),
+                    ],
+                )
+                .with_password("demo"),
             )
         };
         vec![fake(AdapterKind::SSH), fake(AdapterKind::AGENT)]
@@ -152,8 +165,9 @@ impl Backend {
             dispatcher: Arc::new(Dispatcher::new(
                 connections.clone(),
                 registry,
-                Arc::new(database),
+                Arc::new(database.clone()),
             )),
+            database,
             connections,
             host_keys,
             vault,
@@ -281,7 +295,31 @@ impl Backend {
             .insert(request.clone(), options.cancel.clone());
         let outcome = connection.execute_raw(&operation, input, options).await;
         self.running().remove(&request);
+        if let (true, Ok(answer)) = (is_kept(&operation), &outcome.result) {
+            let saved = SavedAnswer {
+                site,
+                operation,
+                answer: answer.clone(),
+                read_at: OffsetDateTime::now_utc(),
+            };
+            // The caller has the answer, so only searching suffers.
+            if self.database.save_answer(saved).await.is_err() {
+                tracing::warn!("an answer could not be kept");
+            }
+        }
         Ok(outcome)
+    }
+
+    /// The plugins and themes that each site had when it was last read.
+    pub async fn software(&self) -> Result<Vec<SoftwareView>> {
+        let mut sites = HashMap::<SiteId, SoftwareView>::new();
+        for saved in self.database.saved_answers().await? {
+            sites
+                .entry(saved.site)
+                .or_insert_with(|| SoftwareView::new(saved.site, saved.read_at))
+                .add(saved);
+        }
+        Ok(sites.into_values().collect())
     }
 
     /// Does nothing when the operation has already finished.
@@ -305,6 +343,10 @@ impl Backend {
     fn running(&self) -> std::sync::MutexGuard<'_, HashMap<String, CancellationToken>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn is_kept(operation: &OperationId) -> bool {
+    [PluginsList::ID, ThemesList::ID].contains(operation)
 }
 
 fn read_key_file(path: &Path) -> Result<SecretBytes> {

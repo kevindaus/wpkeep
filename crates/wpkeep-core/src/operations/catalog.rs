@@ -10,6 +10,7 @@ const READ_RETRY: RetryPolicy = RetryPolicy {
     safe_to_repeat: true,
 };
 const MOST_PLUGINS: usize = 2000;
+const MOST_THEMES: usize = 2000;
 
 /// For operations that need nothing from the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +116,70 @@ impl Operation for PluginsList {
 
     fn requires() -> Vec<CapabilityId> {
         vec![CapabilityId::from_static("plugins.list")]
+    }
+}
+
+/// The themes that are installed on a site.
+pub struct ThemesList;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct ThemesListOutput {
+    pub themes: Vec<Theme>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct Theme {
+    /// The folder, which is how WordPress names it, such as `astra`.
+    pub folder: String,
+    pub name: String,
+    pub version: String,
+    pub state: ThemeState,
+    pub update: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeState {
+    Active,
+    /// The active theme builds on this one, so the site needs both.
+    Parent,
+    Inactive,
+}
+
+impl Validate for ThemesListOutput {
+    fn validate(&self) -> Result<(), String> {
+        if self.themes.len() > MOST_THEMES {
+            return Err("too many themes".to_owned());
+        }
+        for theme in &self.themes {
+            short_text("theme folder", &theme.folder, 255)?;
+            short_text("theme name", &theme.name, 255)?;
+            if !theme.version.is_empty() {
+                short_text("theme version", &theme.version, 64)?;
+            }
+            if let Some(update) = &theme.update {
+                short_text("theme update", update, 64)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Operation for ThemesList {
+    type Input = NoInput;
+    type Output = ThemesListOutput;
+
+    const ID: OperationId = OperationId::from_static("themes.list");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Read;
+    const TIMEOUT: Duration = READ_LIMIT;
+    const RETRY: RetryPolicy = READ_RETRY;
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("themes.list")]
     }
 }
 

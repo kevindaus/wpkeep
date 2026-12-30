@@ -25,6 +25,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "identity_accept",
     "operation_run",
     "operation_cancel",
+    "software_list",
     "update_check",
     "update_install",
 ];
