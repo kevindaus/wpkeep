@@ -226,6 +226,11 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.site .log li {
+  padding: 0;
+  border: 0;
+}
+
 .log time {
   color: var(--quiet);
 }
