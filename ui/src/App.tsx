@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { appInfo, errorMessage, onSitesChanged, siteConnect, siteList, vaultStatus } from "./core";
+import {
+  appInfo,
+  backupOverview,
+  errorMessage,
+  onBackupEnded,
+  onSitesChanged,
+  onUptimeChanged,
+  siteConnect,
+  siteList,
+  uptimeList,
+  vaultStatus,
+} from "./core";
 import type { AppInfo } from "./generated/AppInfo";
 import type { SiteView } from "./generated/SiteView";
 import type { VaultView } from "./generated/VaultView";
@@ -11,7 +22,7 @@ import { SitePage } from "./SitePage";
 import { TabBar } from "./TabBar";
 import { Updates } from "./Updates";
 import { useAction } from "./useAction";
-import { useBackupOverview } from "./useBackupOverview";
+import { useBySite } from "./useBySite";
 import { useSoftware } from "./useSoftware";
 import { useTabs } from "./useTabs";
 import { VaultGate } from "./VaultGate";
@@ -25,7 +36,8 @@ export function App() {
   const [newest, setNewest] = useState<{ id: string; login: Login }>();
   const tabs = useTabs();
   const software = useSoftware();
-  const backups = useBackupOverview();
+  const backups = useBySite(backupOverview, onBackupEnded);
+  const uptime = useBySite(uptimeList, onUptimeChanged);
   const { error, run } = useAction();
   const [failure, setFailure] = useState<string>();
 
@@ -49,8 +61,14 @@ export function App() {
   }, [fail, readSites, readVault]);
 
   const listed = useMemo(
-    () => sites?.map((site) => ({ ...site, software: software.sites.get(site.id), backup: backups.get(site.id) })),
-    [sites, software.sites, backups],
+    () =>
+      sites?.map((site) => ({
+        ...site,
+        software: software.sites.get(site.id),
+        backup: backups.get(site.id),
+        uptime: uptime.get(site.id),
+      })),
+    [sites, software.sites, backups, uptime],
   );
 
   if (failure) {
@@ -64,7 +82,7 @@ export function App() {
   }
 
   // A tab can wait for a site that was just added, or outlive a removed one.
-  const opened = tabs.open.flatMap((id) => sites?.find((site) => site.id === id) ?? []);
+  const opened = tabs.open.flatMap((id) => listed?.find((site) => site.id === id) ?? []);
   const active = opened.find((site) => site.id === tabs.active)?.id;
 
   function open(id: string) {
@@ -109,7 +127,6 @@ export function App() {
           kinds={info?.connection_kinds ?? []}
           hidden={site.id !== active}
           login={site.id === newest?.id ? newest.login : undefined}
-          software={software.sites.get(site.id)}
           readSoftware={software.read}
           onFind={(chip) => {
             setSearch(onlyChip(chip));

@@ -23,3 +23,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 19. [Update plugins and themes before backups exist](0019-update-without-a-backup.md)
 20. [Build the interface from design tokens with Tailwind](0020-design-system.md)
 21. [Copy sites over SSH into encrypted files on this computer](0021-backups.md)
+22. [Check whether websites are up without logging in](0022-uptime.md)

@@ -1,10 +1,9 @@
-import type { SiteView } from "./generated/SiteView";
 import { Icon } from "./Icon";
+import { hasProblem, type ListedSite } from "./search";
 import { environmentIcons } from "./Tile";
-import { needsAttention } from "./words";
 
 interface Props {
-  sites: SiteView[];
+  sites: ListedSite[];
   /** The site in front, or nothing for the list of sites. */
   active: string | undefined;
   onOpen: (site?: string) => void;
@@ -35,7 +34,7 @@ export function TabBar({ sites, active, onOpen, onClose }: Props) {
                 <Icon name="spinner" className="icon-sm spin" />
               ) : (
                 <Icon
-                  name={needsAttention(site.status) ? "alert" : environmentIcons[site.environment]}
+                  name={hasProblem(site) ? "alert" : environmentIcons[site.environment]}
                   className="icon-sm"
                 />
               )}

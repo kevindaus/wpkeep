@@ -31,6 +31,7 @@ use wpkeep_ssh::{SshSettings, unlock_key};
 
 use crate::{
     backups::Backups,
+    uptime::{Pace, Uptime},
     views::{HostKeyView, OtherSiteView, SoftwareView, VaultView},
 };
 
@@ -42,6 +43,7 @@ const LARGEST_KEY_FILE: u64 = 64 * 1024;
 pub struct Backend {
     pub connections: Arc<ConnectionManager>,
     pub backups: Arc<Backups>,
+    pub uptime: Arc<Uptime>,
     host_keys: Arc<HostKeys>,
     dispatcher: Arc<Dispatcher>,
     database: Database,
@@ -194,6 +196,7 @@ impl Backend {
         );
         Ok(Self {
             backups: Arc::new(backups.await?),
+            uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
             dispatcher,
             database,
             connections,
