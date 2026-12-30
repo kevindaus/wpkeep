@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { ConnectionLog } from "./ConnectionLog";
 import { credentialDelete, profileRemove, profileTest, profileUpdate } from "./core";
 import type { ProfileView } from "./generated/ProfileView";
 import { LoginForm } from "./LoginForm";
@@ -14,6 +15,7 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
   const [open, setOpen] = useState<"login" | "settings" | undefined>(
     profile.has_credential ? undefined : "login",
   );
+  const [showLog, setShowLog] = useState(false);
   const { busy, error, run } = useAction();
   const name = kindName(profile.kind);
   const problem = profile.enabled ? profile.last_error : null;
@@ -32,9 +34,19 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
           <button
             aria-label={`Test ${name}`}
             disabled={busy || paused || !profile.enabled || !profile.has_credential}
-            onClick={() => run(() => profileTest(profile.id))}
+            onClick={() => {
+              setShowLog(true);
+              void run(() => profileTest(profile.id));
+            }}
           >
             {busy ? "Working…" : "Test"}
+          </button>
+          <button
+            className="plain"
+            aria-expanded={showLog}
+            onClick={() => setShowLog(!showLog)}
+          >
+            {showLog ? "Hide log" : "Show log"}
           </button>
           <button className="plain" onClick={() => toggle("login")}>
             {profile.has_credential ? "Change login" : "Add login"}
@@ -82,6 +94,7 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
       )}
       {asksAboutServer && <HostKeyCheck profile={profile} />}
       {asksAboutSite && <OtherSiteCheck profile={profile} />}
+      {showLog && <ConnectionLog profile={profile.id} name={name} />}
       {/* The state above already explains what these two ask about. */}
       {error && error !== profile.problem && <p role="alert">{error}</p>}
     </li>

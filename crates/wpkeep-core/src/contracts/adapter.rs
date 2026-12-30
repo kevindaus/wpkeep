@@ -123,6 +123,16 @@ impl RunContext {
         }
     }
 
+    /// Tells the user which step begins. The text must be WPKeep's own, with
+    /// no secret and no raw output in it.
+    pub fn step(&self, text: impl Into<String>) {
+        self.report(Progress {
+            phase: text.into(),
+            done: None,
+            total: None,
+        });
+    }
+
     pub fn report(&self, progress: Progress) {
         if let Some(listener) = &self.on_progress {
             listener(progress);

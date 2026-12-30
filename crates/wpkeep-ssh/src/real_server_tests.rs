@@ -198,6 +198,30 @@ async fn real_server_probe_explains_a_broken_site() {
 
 #[tokio::test]
 #[ignore = "needs the test server"]
+async fn real_server_starts_a_site_that_loads_files_by_name() {
+    for user in ["site", "root"] {
+        let client = client(user, "/home/site/relative").await;
+        let session = open(&client).await.unwrap();
+        let identity = session.identify(&context(LIMIT)).await.unwrap();
+        assert_eq!(identity.home_url, "https://slow.test", "{user}");
+        assert!(identity.database_hash.is_some(), "{user}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_explains_why_php_stopped() {
+    // `identify_error` also checks that the site's password is not shown.
+    let error = identify_error(&client("site", "/home/site/crash").await).await;
+    assert_eq!(error.code, ErrorCode::WordpressError);
+    assert_eq!(
+        error.message,
+        "WordPress couldn't start on this site. PHP doesn't know the function missing_extension(). A PHP extension may be missing. This happened in wp-content/mu-plugins/slow.php, line 2."
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
 async fn real_server_stops_a_slow_command() {
     let slow = || {
         Command::tool("pgrep")
@@ -282,6 +306,24 @@ async fn real_server_works_through_the_whole_app() {
     let shown = host_keys.waiting(&server).unwrap();
     host_keys.accept(&server, &shown.fingerprint).await.unwrap();
     manager.test_profile(profile).await.unwrap();
+    let log: Vec<_> = manager
+        .log(profile)
+        .unwrap()
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+    for step in [
+        "Logging in as root with a key.",
+        "Logged in.",
+        "Starting WP-CLI as site, who owns the site's files.",
+        "runs with PHP",
+        "Connected to https://tricky.test.",
+    ] {
+        assert!(
+            log.iter().any(|line| line.contains(step)),
+            "{step}: {log:#?}"
+        );
+    }
 
     let connection = app.connection(site).unwrap();
     let info = connection

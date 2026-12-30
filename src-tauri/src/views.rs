@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use ts_rs::TS;
 use uuid::Uuid;
 use wpkeep_core::{
-    connections::{SiteDetails, SiteSnapshot},
+    connections::{LogKind, LogLine, SiteDetails, SiteSnapshot},
     contracts::{
         ConnectionStatus, Environment, ErrorCode, Outcome, ProfileId, ProfileState, SiteId,
         UserAction, WpKeepError,
@@ -108,6 +108,31 @@ impl From<SiteSnapshot> for SiteView {
                     last_checked_at: profile.last_checked_at,
                 })
                 .collect(),
+        }
+    }
+}
+
+/// One step of connecting.
+#[derive(Debug, Serialize, TS)]
+pub struct LogLineView {
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub at: OffsetDateTime,
+    #[ts(type = "\"step\" | \"failed\" | \"connected\"")]
+    pub kind: &'static str,
+    pub text: String,
+}
+
+impl From<LogLine> for LogLineView {
+    fn from(line: LogLine) -> Self {
+        Self {
+            at: line.at,
+            kind: match line.kind {
+                LogKind::Step => "step",
+                LogKind::Failed => "failed",
+                LogKind::Connected => "connected",
+            },
+            text: line.text,
         }
     }
 }

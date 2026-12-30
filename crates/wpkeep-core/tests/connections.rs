@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use tokio::time::{Instant, sleep, timeout};
 use wpkeep_core::{
-    connections::{ConnectionManager, Services, SiteDetails},
+    connections::{ConnectionManager, LogKind, Services, SiteDetails},
     contracts::{
         AdapterKind, ConnectionStatus, CredentialKind, Environment, ErrorCode, IdentityStrength,
         InstallationIdentity, OperationId, ProfileId, ProfileState, RunContext, RunId, SecretBytes,
@@ -624,4 +624,26 @@ async fn accepting_a_server_retries_only_what_waited_for_it() {
     manager.server_accepted();
     reach(&manager, site, ConnectionStatus::Degraded).await;
     assert_eq!((world.ssh.opens(), world.agent.opens()), (2, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_log_tells_what_happened_without_the_password() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let site = manager.add_site(details("Shop")).await.unwrap().id;
+    let profile = add(&manager, site, &world.ssh).await;
+    reach(&manager, site, ConnectionStatus::Ready).await;
+    save_password(&manager, profile, "wrong").await;
+    reach(&manager, site, ConnectionStatus::ActionNeeded).await;
+
+    let lines = manager.log(profile).unwrap();
+    let kinds: Vec<_> = lines.iter().map(|line| line.kind).collect();
+    assert_eq!(kinds.first(), Some(&LogKind::Step));
+    assert!(kinds.contains(&LogKind::Connected));
+    assert_eq!(kinds.last(), Some(&LogKind::Failed));
+    let secret = world.ssh.password();
+    assert!(lines.iter().all(|line| !line.text.contains(&*secret)));
+
+    manager.remove_profile(profile).await.unwrap();
+    assert!(manager.log(profile).is_err());
 }

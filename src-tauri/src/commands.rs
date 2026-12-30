@@ -17,8 +17,8 @@ use crate::{
     backend::Backend,
     updates::{self, Updates},
     views::{
-        AppInfo, ErrorView, HostKeyView, OtherSiteView, RunView, SiteForm, SiteView, UpdateView,
-        VaultView,
+        AppInfo, ErrorView, HostKeyView, LogLineView, OtherSiteView, RunView, SiteForm, SiteView,
+        UpdateView, VaultView,
     },
 };
 
@@ -142,6 +142,12 @@ pub async fn profile_remove(app: State<'_, Started>, profile: ProfileId) -> Answ
 #[tauri::command]
 pub async fn profile_test(app: State<'_, Started>, profile: ProfileId) -> Answer {
     Ok(app.backend()?.connections.test_profile(profile).await?)
+}
+
+#[tauri::command]
+pub fn connection_log(app: State<'_, Started>, profile: ProfileId) -> Answer<Vec<LogLineView>> {
+    let lines = app.backend()?.connections.log(profile)?;
+    Ok(lines.into_iter().map(LogLineView::from).collect())
 }
 
 #[tauri::command]

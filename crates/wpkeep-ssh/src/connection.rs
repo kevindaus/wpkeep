@@ -66,10 +66,18 @@ impl SshConnection {
         context
             .limit(Effect::None, async {
                 let settings = SshSettings::read(&profile.settings)?;
+                context.step("Reading the saved login.");
                 // Read first. A locked vault must not cost a connection.
                 let login = login(profile, authentication).await?;
+                context.step(format!("Connecting to {}.", settings.server));
                 let mut server = connect(&settings, host_keys).await?;
+                context.step(format!(
+                    "The server showed the key you accepted. Logging in as {} with {}.",
+                    settings.user,
+                    login.name()
+                ));
                 login.perform(&mut server.handle, &settings.user).await?;
+                context.step("Logged in.");
                 Ok(Self {
                     handle: server.handle,
                     turns: Semaphore::new(COMMANDS_AT_ONCE),

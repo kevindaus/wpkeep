@@ -13,6 +13,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "profile_update",
     "profile_remove",
     "profile_test",
+    "connection_log",
     "credential_set",
     "credential_import_key",
     "credential_delete",
