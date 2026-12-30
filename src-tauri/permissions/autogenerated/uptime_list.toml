@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-uptime-list"
+description = "Enables the uptime_list command without any pre-configured scope."
+commands.allow = ["uptime_list"]
+
+[[permission]]
+identifier = "deny-uptime-list"
+description = "Denies the uptime_list command without any pre-configured scope."
+commands.deny = ["uptime_list"]

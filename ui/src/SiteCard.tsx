@@ -34,6 +34,11 @@ export function SiteCard(props: Props) {
   const broken = site.software?.problem;
   const alarming = needsAttention(site.status);
   const shown = [
+    site.uptime?.state === "down" && (
+      <span key="down" className="font-medium text-danger" title={site.uptime.problem ?? undefined}>
+        Website is down
+      </span>
+    ),
     (alarming || site.paused) && (
       <span key="status" className={alarming ? "font-medium text-danger" : undefined}>
         {statuses[site.status]}
