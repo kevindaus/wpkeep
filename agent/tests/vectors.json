@@ -1,0 +1,61 @@
+{
+  "about": "Made with a third library, so that the PHP and the Rust side can't share a mistake. These keys are public and must never protect a site.",
+  "agent": "7b0e1c5e-6f0a-4a51-9a0e-0d6a4c1b2f11",
+  "appSeed": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+  "appPublicKey": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+  "agentSeed": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q",
+  "agentPublicKey": "2inpWwLgD_oVZFd1-x0roiKhlDOV7qBrlOLAV7e-adA",
+  "agentSecretKey": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4TaKelbAuAP-hVkV3X7HSuiIqGUM5XuoGuU4sBXt75p0A",
+  "requests": [
+    {
+      "name": "a usual request",
+      "path": "/wpkeep-agent-k3v9x2m7/agent.php",
+      "timestamp": 1798432800,
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "body": "{\"op\":\"system.status\",\"version\":1,\"runId\":\"0a6a7a52-3a0f-4a55-8b0c-6f6a1f3f9d10\",\"input\":{}}",
+      "text": "WPKEEP-REQUEST-V1\nPOST\n/wpkeep-agent-k3v9x2m7/agent.php\n7b0e1c5e-6f0a-4a51-9a0e-0d6a4c1b2f11\n1798432800\nAAECAwQFBgcICQoLDA0ODw\ne417463c54a76b3d3a4d418eb1cc9ee580b5b50ce2eea196935d449ca49d4c94",
+      "signature": "weOs3chLuP_sIqDEtu--ssaN2fxlg-oiYgOxyBhlX08d0BORp_PPD3sO4_YRldgg4fuJuT2XEYqjEXINPMOcBA"
+    },
+    {
+      "name": "a site in a folder, and other alphabets",
+      "path": "/blog/%C3%A9/wpkeep-agent-k3v9x2m7/agent.php",
+      "timestamp": 1798432801,
+      "nonce": "__79_P_-_fz__v38__79_A",
+      "body": "{\"op\":\"plugins.list\",\"version\":1,\"runId\":\"0a6a7a52-3a0f-4a55-8b0c-6f6a1f3f9d10\",\"input\":{\"name\":\"日本 \\\"é\\\" 😀\\n\"}}",
+      "text": "WPKEEP-REQUEST-V1\nPOST\n/blog/%C3%A9/wpkeep-agent-k3v9x2m7/agent.php\n7b0e1c5e-6f0a-4a51-9a0e-0d6a4c1b2f11\n1798432801\n__79_P_-_fz__v38__79_A\nfeeb20ec559cc26197544bbef10597943bcfb9f924d199ff60a947b1427f173e",
+      "signature": "WW3-W00i4FJPgKgsEXMFS4eMzkyf-0aLHvUDnd5u9Pgj11xx8JRc4DEkNgE2qlttd33_XtYYRIhrVYCvnOOYAA"
+    },
+    {
+      "name": "no body",
+      "path": "/agent.php",
+      "timestamp": 1798432802,
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "body": "",
+      "text": "WPKEEP-REQUEST-V1\nPOST\n/agent.php\n7b0e1c5e-6f0a-4a51-9a0e-0d6a4c1b2f11\n1798432802\nAAECAwQFBgcICQoLDA0ODw\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "WRe7w4Nl9nykrddkdD51VPWYn5i6tafMPmUNpK2mzc4bQF-5IkmK1dtnbvggatpv6SRe1-qGLJuLaeoP06qBDA"
+    }
+  ],
+  "answers": [
+    {
+      "name": "a usual answer",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "body": "{\"ok\":true,\"output\":{\"agentVersion\":\"0.1.0\"}}",
+      "text": "WPKEEP-ANSWER-V1\n7b0e1c5e-6f0a-4a51-9a0e-0d6a4c1b2f11\nAAECAwQFBgcICQoLDA0ODw\n356570f1965e07ea2c683ee9170df65b8cf57212016cfcc076f1878ba8d0d333",
+      "signature": "Wtt3y9kqn4GKAbz94Ir1dvYzcpaqgLRzOF8jhWooeGNLjc3y1o9zB6hOEphyDm23mGlbPVcegtuS5FfPJHpDCQ"
+    },
+    {
+      "name": "other alphabets",
+      "nonce": "__79_P_-_fz__v38__79_A",
+      "body": "{\"ok\":true,\"output\":{\"name\":\"日本 é 😀\"}}",
+      "text": "WPKEEP-ANSWER-V1\n7b0e1c5e-6f0a-4a51-9a0e-0d6a4c1b2f11\n__79_P_-_fz__v38__79_A\n94aa2bb8871707eb69a31e8ba573b4f60fed8b014b2ad594aca558c43ebf6d62",
+      "signature": "gYXIxX9SbldefaeP6HZCwtASo4KH1I4XAmmGGXSuGf2g5ey98yxLdmTG86_H9xoPZA9dKmrJ5MBAbj0Wz46_Aw"
+    },
+    {
+      "name": "no body",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "body": "",
+      "text": "WPKEEP-ANSWER-V1\n7b0e1c5e-6f0a-4a51-9a0e-0d6a4c1b2f11\nAAECAwQFBgcICQoLDA0ODw\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "o7OygBHeuiBYeK5Z9j-5Lrm4OVGG5Ae48nsJMyzAOA32Xy3jUtxutYDk7QQCJAAqgjRhQxPb9vN5Ch_u90NdCA"
+    }
+  ]
+}

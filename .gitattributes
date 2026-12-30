@@ -2,3 +2,5 @@ crates/wpkeep-ssh/tests/keys/* -text
 # WPKeep sends these to servers, which need the line breaks of Linux.
 *.sh text eol=lf
 crates/wpkeep-ssh/src/*.rs text eol=lf
+# The agent's files are compared by hash.
+agent/** text eol=lf

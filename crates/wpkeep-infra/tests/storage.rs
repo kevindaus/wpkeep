@@ -490,3 +490,51 @@ async fn wpkeeps_own_key_outlives_every_site() {
     let own = f.credentials.own_key().await.unwrap().unwrap();
     assert_eq!(own.expose(), secret("new").expose());
 }
+
+#[tokio::test]
+async fn an_agent_key_signs_and_is_never_handed_out() {
+    use ed25519_dalek::{Signature, SigningKey};
+
+    let fixture = fixture();
+    let credentials = &fixture.credentials;
+    let sites = [site("One"), site("Other")];
+    for site in &sites {
+        fixture.database.save_site(site).await.unwrap();
+    }
+    let [one, other] = sites.map(|site| site.id);
+    let seed = [7; 32];
+    let key = credentials
+        .add(
+            one,
+            CredentialKind::AgentSigningKey,
+            SecretBytes::new(seed.to_vec()),
+        )
+        .await
+        .unwrap();
+
+    let signer = credentials.signer(key, &purpose(one)).await.unwrap();
+    let signature = signer.sign(b"text").await.unwrap();
+    SigningKey::from_bytes(&seed)
+        .verifying_key()
+        .verify_strict(b"text", &Signature::from_slice(&signature).unwrap())
+        .unwrap();
+
+    let refused = credentials.lease(key, &purpose(one)).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Unsupported);
+    let refused = credentials
+        .signer(key, &purpose(other))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refused.code, ErrorCode::CredentialScopeMismatch);
+    let password = credentials
+        .add(one, CredentialKind::Password, secret("word"))
+        .await
+        .unwrap();
+    let refused = credentials
+        .signer(password, &purpose(one))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refused.code, ErrorCode::Unsupported);
+}

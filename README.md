@@ -37,6 +37,12 @@ With Docker, this checks SSH and WP-CLI against real servers in containers:
 crates/wpkeep-ssh/tests/server/run.sh
 ```
 
+And this checks the WPKeep Agent on Apache and Nginx, with PHP 7.4 to 8.5:
+
+```sh
+crates/wpkeep-agent/tests/server/run.sh
+```
+
 Run `npm run build` before the Rust commands, because the app embeds the built interface.
 
 After changing a Rust type that the interface uses, update its TypeScript version:
@@ -49,9 +55,11 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 
 | Folder | Holds |
 |---|---|
+| `agent` | The WPKeep Agent, the PHP program for sites without SSH. Not finished, and not in the app yet |
 | `crates/wpkeep-core` | Contracts and rules. Knows no protocol, storage or interface |
 | `crates/wpkeep-infra` | Storage, the operating system vault and logging |
 | `crates/wpkeep-ssh` | Connections over SSH. The only crate that knows the SSH library |
+| `crates/wpkeep-agent` | Signed requests to the agent over HTTPS |
 | `crates/wpkeep-testkit` | Fakes and shared test suites |
 | `src-tauri` | App startup and the commands the interface may call |
 | `ui` | The interface. Colours and sizes are in `ui/src/tokens.css` |
