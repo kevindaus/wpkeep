@@ -1,0 +1,70 @@
+/*
+ * WPKeep design tokens. The only file that may hold a colour.
+ * "was" marks a value from Kevin's design that was darkened to reach WCAG 2.2 AA.
+ */
+/* Each colour is light-dark(light, dark). The computer's setting decides. */
+:root {
+  color-scheme: light dark;
+
+  /* Title bar */
+  --titlebar: light-dark(#272d40, #1c2130);
+  --titlebar-tab: light-dark(#404556, #30364a);
+  --titlebar-active: light-dark(#33374a, #272c3e);
+  --titlebar-text: #ffffff;
+  --titlebar-muted: #c5ccd9;
+  --titlebar-accent: #4db1ff; /* the line under the current tab */
+
+  /* Surfaces */
+  --canvas: light-dark(#eaeff0, #14181c);
+  --surface: light-dark(#f6f8f9, #1b2024);
+  --card: light-dark(#ffffff, #23292e);
+  --control: light-dark(#dbe0e3, #343c42);
+  --control-hover: light-dark(#cfd6da, #3f484f);
+  --control-subtle: light-dark(#e2e8ea, #2c3338);
+  --disabled: light-dark(#cfd8db, #2c3338);
+
+  /* Lines */
+  --border: light-dark(#d4dadd, #343c42);
+  --border-field: light-dark(#74868e, #7d8d95); /* 3:1, so that a field can be seen without its fill */
+
+  /* Text */
+  --text: light-dark(#141724, #eef2f4);
+  --text-muted: light-dark(#516269, #a9b7be); /* was #6d8189 */
+  --placeholder: light-dark(#586970, #9aa9b1); /* was #99aab1 */
+
+  /* Selection, focus and the primary action. Nothing else is blue. */
+  --primary: light-dark(#0069b8, #5fb2f5); /* was #008af0 */
+  --primary-hover: light-dark(#005a9e, #82c3f8);
+  --primary-soft: light-dark(#dcecf8, #1b3a52);
+  --on-primary: light-dark(#ffffff, #08263c);
+
+  /* What kind of item it is. Always with its own icon and word. */
+  --icon-orange: #eb4823;
+  --icon-magenta: #cc024b;
+  --icon-navy: light-dark(#00416b, #1c6aa3);
+  --on-icon: #ffffff;
+
+  /* State. Not in the brief; always with an icon or a word. */
+  --danger: light-dark(#b3201a, #ff9b92);
+  --danger-hover: light-dark(#951912, #ffb4ad);
+  --danger-soft: light-dark(#fbe9e7, #43211f);
+  --success: light-dark(#17693d, #7bd0a0);
+  --warning: light-dark(#7a4a00, #f0be6d);
+  --warning-soft: light-dark(#fbf0d9, #3d3018);
+
+  --shadow: light-dark(rgb(20 23 36 / 18%), rgb(0 0 0 / 55%));
+  --scrim: rgb(20 23 36 / 45%);
+
+  /* Type */
+  --font: "DM Sans", ui-rounded, system-ui, sans-serif;
+
+  /* Shape */
+  --radius-control: 8px;
+  --radius-tile: 10px;
+  --radius-card: 12px;
+
+  /* Layout */
+  --titlebar-height: 44px;
+  --sidebar-width: 185px;
+  --panel-width: 340px;
+}

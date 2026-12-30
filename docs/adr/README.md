@@ -19,3 +19,6 @@ Each record is dated the day Kevin Florenz Daus approved it.
 15. [Read WordPress through WP-CLI and trust none of its output](0015-reading-wordpress.md)
 16. [Replace passwords with one WPKeep key for all servers](0016-one-key-for-all-servers.md)
 17. [Connect to a site only when the user opens it](0017-connect-when-opened.md)
+18. [Change plugins and themes on several sites](0018-change-several-sites-safely.md)
+19. [Update plugins and themes before backups exist](0019-update-without-a-backup.md)
+20. [Build the interface from design tokens with Tailwind](0020-design-system.md)

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { updateCheck, updateInstall } from "./core";
 import type { UpdateView } from "./generated/UpdateView";
+import { ErrorNote } from "./Note";
 import { useAction } from "./useAction";
 
 const FOUR_HOURS = 4 * 60 * 60 * 1000;
@@ -30,25 +31,25 @@ export function Updates() {
 
   if (!update) {
     return (
-      <div className="actions">
-        <button className="plain" disabled={checking.busy} onClick={check}>
+      <div className="grid gap-1.5">
+        <button className="nav-item" disabled={checking.busy} onClick={check}>
           Check for updates
         </button>
-        {asked && <p role="status">You have the newest version.</p>}
-        {checking.error && <p role="alert">{checking.error}</p>}
+        {asked && <p role="status" className="px-2.5">You have the newest version.</p>}
+        {checking.error && <ErrorNote>{checking.error}</ErrorNote>}
       </div>
     );
   }
 
   return (
-    <section className="notice" aria-label="Update">
-      <h2>WPKeep {update.version} is available</h2>
-      {update.notes && <p className="notes">{update.notes}</p>}
+    <section className="section bg-card" aria-label="Update">
+      <h2 className="heading">WPKeep {update.version} is available</h2>
+      {update.notes && <p className="notes meta">{update.notes}</p>}
       <p>WPKeep finishes what it is doing, then restarts. Your sites and passwords stay.</p>
-      <button disabled={installing.busy} onClick={() => installing.run(updateInstall)}>
+      <button className="btn btn-primary" disabled={installing.busy} onClick={() => installing.run(updateInstall)}>
         {installing.busy ? "Updating…" : "Update and restart"}
       </button>
-      {installing.error && <p role="alert">{installing.error}</p>}
+      {installing.error && <ErrorNote>{installing.error}</ErrorNote>}
     </section>
   );
 }

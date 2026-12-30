@@ -22,12 +22,17 @@ export type ListedSite = SiteView & { software?: Software };
 const PREFIXES = ["plugin", "theme", "tag", "category"] as const;
 type Prefix = (typeof PREFIXES)[number];
 
+/** Categories are called groups on the screen. Both words can be typed. */
+const shownAs = { plugin: "plugin", theme: "theme", tag: "tag", category: "group" };
+const asPrefix = (typed: string) =>
+  (typed.toLowerCase() === "group" ? "category" : typed.toLowerCase()) as Prefix;
+
 /** An exact condition, shown as a chip. An empty category means none. */
 export type Chip =
   | { kind: "tag" | "category"; value: string }
   /** The value is WordPress's own name, such as `astra`. */
   | { kind: "plugin" | "theme"; value: string; label: string }
-  | { kind: "attention"; value: "" };
+  | { kind: "attention" | "updates"; value: "" };
 
 export interface Search {
   chips: Chip[];
@@ -41,7 +46,9 @@ export const sameChip = (a: Chip, b: Chip) => a.kind === b.kind && a.value === b
 
 export function chipName(chip: Chip): string {
   if (chip.kind === "attention") return "Needs attention";
-  const kind = chip.kind[0]?.toUpperCase() + chip.kind.slice(1);
+  if (chip.kind === "updates") return "Updates";
+  const word = shownAs[chip.kind];
+  const kind = word[0]?.toUpperCase() + word.slice(1);
   return `${kind}: ${"label" in chip ? chip.label : chip.value || "none"}`;
 }
 
@@ -87,18 +94,26 @@ const isSoftware = <T extends { kind: string }>(
 
 /** Text after a prefix belongs to it, up to the next prefix. */
 function parse(text: string): { words: string[]; rules: Rule[] } {
-  const [start = "", ...rest] = text.toLowerCase().split(/\b(plugin|theme|tag|category)\s*:/);
+  const [start = "", ...rest] = text.toLowerCase().split(/\b(plugin|theme|tag|category|group)\s*:/);
   const rules: Rule[] = [];
   for (let i = 0; i < rest.length; i += 2) {
-    const kind = rest[i] as Prefix;
+    const kind = asPrefix(rest[i] ?? "");
     const wanted = rest[i + 1]?.trim() ?? "";
     if (isSoftware({ kind }) ? bare(wanted) : wanted) rules.push({ kind, text: wanted });
   }
   return { words: start.split(/\s+/).filter(Boolean), rules };
 }
 
+/** How many updates WPKeep knows of. A site that it never read has none. */
+export function updatesOf({ software }: ListedSite): number {
+  if (!software) return 0;
+  const items = [...software.plugins, ...software.themes].filter((item) => item.update);
+  return items.length + (software.info?.wordpress_update ? 1 : 0);
+}
+
 function hasChip(site: ListedSite, chip: Chip): boolean {
   if (chip.kind === "attention") return needsAttention(site.status) || Boolean(site.software?.problem);
+  if (chip.kind === "updates") return updatesOf(site) > 0;
   if (chip.kind === "tag") return site.tags.includes(chip.value);
   if (chip.kind === "category") return (site.category ?? "") === chip.value;
   return installed(site, chip.kind).some((item) => item.value === chip.value);
@@ -191,10 +206,10 @@ function chipsOf(site: ListedSite, kind: Prefix): Chip[] {
 
 /** What Tab can complete: the value after a prefix, or the prefix itself. */
 export function suggest(sites: ListedSite[], { chips, text }: Search): Suggestion[] {
-  const value = /^(.*)\b(plugin|theme|tag|category)\s*:\s*([^:]*)$/i.exec(text);
+  const value = /^(.*)\b(plugin|theme|tag|category|group)\s*:\s*([^:]*)$/i.exec(text);
   if (value) {
     const [, before = "", prefix = "", typed = ""] = value;
-    const kind = prefix.toLowerCase() as Prefix;
+    const kind = asPrefix(prefix);
     const wanted = bare(typed);
     const name = (chip: Chip) => ("label" in chip ? chip.label : chip.value || "none");
     const fits = (chip: Chip) =>
@@ -231,9 +246,18 @@ export function suggest(sites: ListedSite[], { chips, text }: Search): Suggestio
   const word = /^(.*\s)?([a-z]{2,})$/i.exec(text);
   if (!word) return [];
   const [, before = "", typed = ""] = word;
-  return PREFIXES.filter((prefix) => prefix.startsWith(typed.toLowerCase())).map((prefix) => ({
+  return PREFIXES.filter((prefix) =>
+    [prefix, shownAs[prefix]].some((name) => name.startsWith(typed.toLowerCase())),
+  ).map((prefix) => ({
     key: prefix,
-    label: `${prefix}:`,
-    search: { chips, text: `${before}${prefix}: ` },
+    label: `${shownAs[prefix]}:`,
+    search: { chips, text: `${before}${shownAs[prefix]}: ` },
   }));
 }
+
+/** `ssh user@server:port`, typed to add a site on that server. */
+export function asLogin(text: string) {
+  const match = /^(?:ssh\s+)?([\w.-]+)@([\w.-]+)(?::(\d+))?$/.exec(text.trim());
+  return match && { user: match[1] ?? "", host: match[2] ?? "", port: match[3] ?? "22" };
+}
+export type Login = NonNullable<ReturnType<typeof asLogin>>;

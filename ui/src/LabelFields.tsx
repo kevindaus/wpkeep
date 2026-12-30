@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useId } from "react";
 
 import type { SiteView } from "./generated/SiteView";
+import { Icon } from "./Icon";
 import { mostUsed } from "./search";
 
 export interface Labels {
@@ -34,20 +35,26 @@ export function CategoryField({ labels, sites, onChange }: Props) {
 
   return (
     <div className="field">
-      <label htmlFor={id}>Category</label>
-      <input
-        id={id}
-        maxLength={40}
-        placeholder="Choose one, or type a new one"
-        value={labels.category}
-        onChange={(event) => change(event.target.value)}
-      />
+      <label className="field-label" htmlFor={id}>
+        Group
+      </label>
+      <div className="field-box">
+        <Icon name="folder" />
+        <input
+          id={id}
+          maxLength={40}
+          autoComplete="off"
+          placeholder="Choose one, or type a new one"
+          value={labels.category}
+          onChange={(event) => change(event.target.value)}
+        />
+      </div>
       <div className="chips">
         {categories.slice(0, 8).map(([category]) => (
           <button
             key={category}
             type="button"
-            className="chip"
+            className="chip chip-choice"
             aria-pressed={labels.category === category}
             onClick={() => change(labels.category === category ? "" : category)}
           >
@@ -77,39 +84,46 @@ export function TagsField({ labels, sites, onChange }: Props) {
 
   return (
     <div className="field">
-      <label htmlFor={id}>Tags</label>
+      <label className="field-label" htmlFor={id}>
+        Tags
+      </label>
       <div className="chips">
         {labels.tags.map((tag) => (
           <button
             key={tag}
             type="button"
-            className="chip chosen"
+            className="chip chip-choice"
             aria-label={`Remove tag ${tag}`}
             onClick={() => change({ tags: labels.tags.filter((other) => other !== tag) })}
           >
-            {tag} ×
+            {tag}
+            <Icon name="close" className="size-3" />
           </button>
         ))}
       </div>
-      <input
-        id={id}
-        maxLength={40}
-        autoComplete="off"
-        placeholder="Type a tag and press Enter"
-        value={labels.typed}
-        onChange={(event) => change({ typed: event.target.value })}
-        onKeyDown={onKeyDown}
-      />
+      <div className="field-box">
+        <Icon name="tag" />
+        <input
+          id={id}
+          maxLength={40}
+          autoComplete="off"
+          placeholder="Type a tag and press Enter"
+          value={labels.typed}
+          onChange={(event) => change({ typed: event.target.value })}
+          onKeyDown={onKeyDown}
+        />
+      </div>
       <div className="chips">
         {unused.slice(0, 8).map(([tag]) => (
           <button
             key={tag}
             type="button"
-            className="chip"
+            className="chip chip-choice"
             aria-label={`Add tag ${tag}`}
             onClick={() => add(tag)}
           >
-            + {tag}
+            <Icon name="plus" className="size-3" />
+            {tag}
           </button>
         ))}
       </div>

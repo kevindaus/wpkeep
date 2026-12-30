@@ -4,6 +4,7 @@ import { hostKeyAccept, hostKeyOffered, identityAccept, identityOffered } from "
 import type { HostKeyView } from "./generated/HostKeyView";
 import type { OtherSiteView } from "./generated/OtherSiteView";
 import type { ProfileView } from "./generated/ProfileView";
+import { ErrorNote } from "./Note";
 import { useAction } from "./useAction";
 
 /** Reads what waits for the user's decision, again after each new attempt. */
@@ -32,7 +33,7 @@ export function HostKeyCheck({ profile }: { profile: ProfileView }) {
 
   return (
     <section className="notice" aria-label="Server identity">
-      <h3>{changed ? "This server's identity has changed" : "Is this the right server?"}</h3>
+      <h3 className="heading">{changed ? "This server's identity has changed" : "Is this the right server?"}</h3>
       {changed ? (
         <p>
           Someone may be posing as {key.server}. It can also mean that the host reinstalled or
@@ -45,7 +46,7 @@ export function HostKeyCheck({ profile }: { profile: ProfileView }) {
           sent your login yet.
         </p>
       )}
-      <dl>
+      <dl className="facts">
         {changed && (
           <>
             <dt>Accepted before</dt>
@@ -57,9 +58,9 @@ export function HostKeyCheck({ profile }: { profile: ProfileView }) {
         <dt>Type</dt>
         <dd>{key.algorithm}</dd>
       </dl>
-      {error && <p role="alert">{error}</p>}
+      {error && <ErrorNote>{error}</ErrorNote>}
       <button
-        className={changed ? "danger" : undefined}
+        className={changed ? "btn btn-danger" : "btn btn-primary"}
         disabled={busy}
         onClick={() => run(() => hostKeyAccept(profile.id, key.fingerprint))}
       >
@@ -77,14 +78,14 @@ export function OtherSiteCheck({ profile }: { profile: ProfileView }) {
 
   return (
     <section className="notice" aria-label="Site identity">
-      <h3>This is a different WordPress site than before</h3>
+      <h3 className="heading">This is a different WordPress site than before</h3>
       {sameAddress ? (
         <p>
           The address {other.found_address} is the same, but the site uses another database. That
           can happen after a move or when a copy took its place.
         </p>
       ) : (
-        <dl>
+        <dl className="facts">
           <dt>Before</dt>
           <dd>{other.known_address}</dd>
           <dt>Now</dt>
@@ -92,9 +93,9 @@ export function OtherSiteCheck({ profile }: { profile: ProfileView }) {
         </dl>
       )}
       <p>If you didn't expect this, check the server and the folder in the connection first.</p>
-      {error && <p role="alert">{error}</p>}
+      {error && <ErrorNote>{error}</ErrorNote>}
       <button
-        className="danger"
+        className="btn btn-danger"
         disabled={busy}
         onClick={() => run(() => identityAccept(profile.id, other.finding))}
       >

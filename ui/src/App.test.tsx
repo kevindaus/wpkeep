@@ -85,7 +85,7 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
 /** Starts the app and opens the site above. */
 async function openBakery() {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Bakery/ }));
+  fireEvent.doubleClick(await screen.findByRole("button", { name: /^Bakery/ }));
 }
 
 const failWith = (code: string, message: string) => () => {
@@ -139,7 +139,7 @@ test("adds a site, and keeps the form open when it is refused", async () => {
   });
 });
 
-test("gives a site a category and tags, and suggests the ones in use", async () => {
+test("gives a site a group and tags, and suggests the ones in use", async () => {
   const other = { ...site, id: "site-2", name: "Shop", category: "RunCloud", tags: ["live"] };
   const calls = core({ site_list: () => [{ ...site, tags: ["old"] }, other] });
   await openBakery();
@@ -540,15 +540,15 @@ test("searches with Tab and chips, and leaves Tab alone otherwise", async () => 
   // fireEvent returns false when the app used the key.
   const tab = () => !fireEvent.keyDown(box, { key: "Tab" });
 
-  type("cat");
+  type("gro");
   expect(tab()).toBe(true);
-  expect(box.value).toBe("category: ");
+  expect(box.value).toBe("group: ");
   fireEvent.keyDown(box, { key: "ArrowDown" });
   expect(screen.getByRole("option", { selected: true }).textContent).toContain("none");
   fireEvent.keyDown(box, { key: "ArrowUp" });
   expect(tab()).toBe(true);
   expect(box.value).toBe("");
-  expect(screen.getByRole("button", { name: "Remove Category: RunCloud" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove Group: RunCloud" })).toBeTruthy();
   expect(listed()).toEqual(["Bakery", "Shop"]);
   expect(tab()).toBe(false);
 
@@ -563,18 +563,18 @@ test("a new search clears the selection", async () => {
   core({ site_list: three });
   render(<App />);
   expect(await screen.findByRole("list", { name: "Found sites" })).toBeTruthy();
-  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: /^Select all/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^live 2/ }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Select all 2" }));
   expect(screen.getByText("2 selected")).toBeTruthy();
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Shop" }));
   expect(screen.getByText("1 selected")).toBeTruthy();
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "s" } });
-  expect(screen.queryByText(/selected$/)).toBeNull();
+  expect(screen.queryByText(/^\d+ selected$/)).toBeNull();
 
   // A form for one selection never comes back for another.
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Shop" }));
-  fireEvent.click(screen.getByRole("button", { name: "Tags and category" }));
+  fireEvent.click(screen.getByRole("button", { name: "Tags and group" }));
   expect(screen.getByRole("button", { name: "Save on 1 site" })).toBeTruthy();
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "st" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Studio" }));
@@ -586,7 +586,7 @@ test("labels the selected sites and keeps the rest of their details", async () =
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /^live 2/ }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Select all 2" }));
-  fireEvent.click(screen.getByRole("button", { name: "Tags and category" }));
+  fireEvent.click(screen.getByRole("button", { name: "Tags and group" }));
   const save = screen.getByRole("button", { name: "Save on 2 sites" }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("Tags"), { target: { value: "VIP" } });
@@ -611,7 +611,11 @@ test("restores tabs without connecting, and connects a site that is opened", asy
   const calls = core({ site_list: waiting });
   const connected = () => calls.filter(([command]) => command === "site_connect").length;
   const { unmount } = render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Bakery/ }));
+  const card = await screen.findByRole("button", { name: /^Bakery/ });
+  // One click only shows the details.
+  fireEvent.click(card);
+  expect(connected()).toBe(0);
+  fireEvent.keyDown(card, { key: "Enter" });
   await waitFor(() => expect(connected()).toBe(1));
   unmount();
 
@@ -838,7 +842,7 @@ test("tells the truth about each site", async () => {
     "LostDone",
   ]);
   expect(screen.getByRole("alert").textContent).toContain("doesn't start on 1 site");
-  click(/^Needs attention/);
+  click(/^Attention/);
   expect(listed()).toEqual(["Broken"]);
 });
 
@@ -850,9 +854,9 @@ test("stops before the next sites and finishes the ones that began", async () =>
   click("Deactivate (5)");
   click("Deactivate on 5 sites");
   await waitFor(() => expect(finish).toHaveLength(3));
-  expect((screen.getByRole("button", { name: "Add site" }) as HTMLButtonElement).disabled).toBe(true);
   // Another search must not hide what is going on.
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "nothing" } });
+  expect((screen.getByRole("button", { name: "Add site" }) as HTMLButtonElement).disabled).toBe(true);
   click("Stop after the current sites");
   for (const end of finish) end();
   expect(await screen.findByText("Deactivated Yoast SEO on 3 sites")).toBeTruthy();
@@ -899,4 +903,100 @@ test("updates to the versions that were shown, and asks for a backup first", asy
   expect(updates).toEqual([["Shop", input], ["Yard", input]]);
   expect(results()).toEqual(["YardNothing changed. The download failed.", "ShopDone"]);
   expect(screen.queryByRole("button", { name: "Put back as before" })).toBeNull();
+});
+
+test("shows and changes the details of the site that is selected", async () => {
+  let sites = three();
+  const calls = core({
+    site_list: () => sites,
+    site_update: (args) => {
+      const { site, details } = args as { site: string; details: object };
+      sites = sites.map((one) => (one.id === site ? { ...one, ...details } : one));
+      return null;
+    },
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Shop/ }));
+  const panel = () => within(screen.getByRole("complementary", { name: "Details" }));
+  expect(panel().getByRole("heading", { name: "Shop" })).toBeTruthy();
+  expect(panel().getByRole("button", { name: "Connect" })).toBeTruthy();
+  fireEvent.change(panel().getByLabelText("Name"), { target: { value: "Bookshop" } });
+  expect(panel().queryByRole("button", { name: "Connect" })).toBeNull();
+  fireEvent.click(panel().getByRole("button", { name: "Undo" }));
+  expect((panel().getByLabelText("Name") as HTMLInputElement).value).toBe("Shop");
+
+  fireEvent.change(panel().getByLabelText("Name"), { target: { value: "Bookshop" } });
+  fireEvent.click(panel().getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(calls.some(([command]) => command === "site_update")).toBe(true));
+  await emit("sites-changed");
+  expect(await panel().findByRole("heading", { name: "Bookshop" })).toBeTruthy();
+
+  fireEvent.click(panel().getByRole("button", { name: "Connect" }));
+  expect(screen.getByRole("main", { name: "Bookshop" })).toBeTruthy();
+});
+
+test("moves through the sites and selects several with the keyboard", async () => {
+  core({ site_list: three });
+  render(<App />);
+  const card = (name: RegExp) => screen.getByRole("button", { name });
+  const key = (key: string, more = {}) =>
+    fireEvent.keyDown(document.activeElement!, { key, ...more });
+  (await screen.findByRole("button", { name: /^Bakery/ })).focus();
+  key("End");
+  expect(document.activeElement).toBe(card(/^Studio/));
+  // Tab stops at one card only.
+  expect(card(/^Studio/).tabIndex).toBe(0);
+  expect(card(/^Bakery/).tabIndex).toBe(-1);
+  key(" ", { ctrlKey: true });
+  key("ArrowLeft");
+  key(" ", { ctrlKey: true });
+  expect(screen.getByText("2 selected")).toBeTruthy();
+  // Without a search, one key must not select every site.
+  key("a", { ctrlKey: true });
+  expect(screen.getByText("2 selected")).toBeTruthy();
+  fireEvent.click(card(/^Bakery/), { shiftKey: true });
+  expect(screen.getByText("3 selected")).toBeTruthy();
+  key("Enter");
+  expect(screen.getByRole("main", { name: "Shop" })).toBeTruthy();
+});
+
+test("finds the sites with updates, and opens a group", async () => {
+  const plugins = [{ ...yoast, active: true, update: "25" }];
+  core({
+    site_list: three,
+    software_list: () => [{ ...lists("site-3"), plugins }, lists("site-2")],
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Updates 1/ }));
+  expect(listed()).toEqual(["Studio"]);
+  fireEvent.click(screen.getByRole("button", { name: /^All sites/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^RunCloud/ }));
+  expect(listed()).toHaveLength(3);
+  fireEvent.click(screen.getByRole("button", { name: "Show these sites" }));
+  expect(listed()).toEqual(["Bakery", "Shop"]);
+});
+
+test("adds a site on a server that is typed in the search", async () => {
+  let sites: SiteView[] = [];
+  core({
+    site_list: () => sites,
+    site_add: (args) => {
+      const { details } = args as { details: object };
+      sites = [{ ...site, ...details, id: "site-9", status: "registered", profiles: [] }];
+      return "site-9";
+    },
+  });
+  render(<App />);
+  const box = await screen.findByRole("combobox");
+  fireEvent.change(box, { target: { value: "bakery@ssh.example.com:2222" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+  const form = within(screen.getByRole("complementary", { name: "Add a site" }));
+  fireEvent.change(form.getByLabelText("Name"), { target: { value: "Bakery" } });
+  fireEvent.change(form.getByLabelText("Address"), { target: { value: "https://bakery.test" } });
+  fireEvent.click(form.getByRole("button", { name: "Add site" }));
+  await waitFor(() => expect(sites).toHaveLength(1));
+  await emit("sites-changed");
+  expect(((await screen.findByLabelText("Server")) as HTMLInputElement).value).toBe("ssh.example.com");
+  expect((screen.getByLabelText("Port") as HTMLInputElement).value).toBe("2222");
+  expect((screen.getByLabelText("User name") as HTMLInputElement).value).toBe("bakery");
 });

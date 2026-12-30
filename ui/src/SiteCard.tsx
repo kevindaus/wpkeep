@@ -1,5 +1,8 @@
-import { Badge } from "./Badge";
+import type { KeyboardEvent, MouseEvent } from "react";
+
+import { Icon } from "./Icon";
 import { asksForSoftware, asksForTag, foundSoftware, type ListedSite, type Search } from "./search";
+import { Tile } from "./Tile";
 import { environments, needsAttention, statuses } from "./words";
 
 const notes = { inactive: "Inactive: ", parent: "Parent: " };
@@ -7,16 +10,22 @@ const notes = { inactive: "Inactive: ", parent: "Parent: " };
 interface Props {
   site: ListedSite;
   search: Search;
-  /** Nothing when sites can't be selected. */
-  selected: boolean | undefined;
-  onSelect: () => void;
+  selected: boolean;
+  /** Keeps the checkbox in view, not only below the mouse. */
+  showCheck: boolean;
+  /** Sites are changing, so the selection stays as it is. */
+  locked: boolean;
+  /** Tab stops at one card. The arrow keys go to the others. */
+  tabStop: boolean;
+  onClick: (event: MouseEvent) => void;
+  onMark: () => void;
   onOpen: () => void;
-  /** Nothing while something else is going on. */
-  onChange: (() => void) | undefined;
+  onKeyDown: (event: KeyboardEvent) => void;
 }
 
 /** One site in the list. */
-export function SiteCard({ site, search, selected, onSelect, onOpen, onChange }: Props) {
+export function SiteCard(props: Props) {
+  const { site, search, selected, showCheck, locked, tabStop } = props;
   // The tags that were searched for come first, so that they are never cut off.
   const tags = site.tags
     .map((tag) => ({ tag, found: asksForTag(search, tag) }))
@@ -24,50 +33,102 @@ export function SiteCard({ site, search, selected, onSelect, onOpen, onChange }:
   const software = asksForSoftware(search) ? foundSoftware(site, search) : [];
   const broken = site.software?.problem;
   const alarming = needsAttention(site.status);
+  const shown = [
+    (alarming || site.paused) && (
+      <span key="status" className={alarming ? "font-medium text-danger" : undefined}>
+        {statuses[site.status]}
+      </span>
+    ),
+    broken && (
+      <span key="broken" className="font-medium text-danger" title={broken}>
+        WordPress doesn't start
+      </span>
+    ),
+    site.environment !== "production" && !site.tags.includes(site.environment) && (
+      <span key="environment">{environments[site.environment]}</span>
+    ),
+    ...software.map(({ value, name, version, note }) => (
+      <span key={`software ${value}`}>
+        {/* First, because the end can be cut off. */}
+        {note && notes[note]}
+        {name} {version}
+      </span>
+    )),
+    ...(software.length > 0
+      ? []
+      : tags.map(({ tag, found }) =>
+          found ? <mark key={`tag ${tag}`}>{tag}</mark> : <span key={`tag ${tag}`}>{tag}</span>,
+        )),
+  ].filter(Boolean);
 
   return (
-    <li className={selected ? "card selected" : "card"} aria-label={site.name}>
-      {selected !== undefined && (
-        <label className="check">
-          <input
-            type="checkbox"
-            aria-label={`Select ${site.name}`}
-            checked={selected}
-            onChange={onSelect}
-          />
-        </label>
-      )}
-      <button className="open" title={site.url} onClick={onOpen}>
-        <Badge name={site.name} category={site.category} />
-        <span>
-          <strong>{site.name}</strong>
-          <small>
-            {(alarming || site.paused) && (
-              <span className={`status ${site.status}`}>{statuses[site.status]}</span>
-            )}
-            {broken && (
-              <span className="status offline" title={broken}>
-                WordPress doesn't start
-              </span>
-            )}
-            {site.environment !== "production" && !site.tags.includes(site.environment) && (
-              <span>{environments[site.environment]}</span>
-            )}
-            {software.map(({ value, name, version, note }) => (
-              <span key={value}>
-                {/* First, because the end can be cut off. */}
-                {note && notes[note]}
-                {name} {version}
-              </span>
-            ))}
-            {software.length === 0 && tags.map(({ tag, found }) =>
-              found ? <mark key={tag}>{tag}</mark> : <span key={tag}>{tag}</span>,
-            )}
-          </small>
+    <li
+      className={`card ${selected ? "card-selected" : ""} ${showCheck ? "card-checks" : ""}`}
+      aria-label={site.name}
+    >
+      <button
+        className="card-open"
+        data-site={site.id}
+        title={site.url}
+        aria-pressed={selected}
+        aria-describedby="site-keys"
+        tabIndex={tabStop ? 0 : -1}
+        onClick={props.onClick}
+        onDoubleClick={props.onOpen}
+        onKeyDown={props.onKeyDown}
+      >
+        <Tile environment={site.environment} />
+        <span className="card-text">
+          <span>{site.name}</span>
+          <span className="meta comma-list">{shown.length > 0 ? shown : "No tags"}</span>
         </span>
       </button>
-      <button className="icon" aria-label={`Change ${site.name}`} disabled={!onChange} onClick={onChange}>
-        ✎
+      <label className="card-check">
+        <input
+          type="checkbox"
+          className="check"
+          aria-label={`Select ${site.name}`}
+          tabIndex={tabStop ? 0 : -1}
+          disabled={locked}
+          checked={selected}
+          onChange={props.onMark}
+        />
+      </label>
+    </li>
+  );
+}
+
+interface GroupProps {
+  name: string;
+  about: string;
+  selected: boolean;
+  onSelect: () => void;
+  onOpen: () => void;
+}
+
+/** A group of sites, which works like a site: one click selects, two open. */
+export function GroupCard({ name, about, selected, onSelect, onOpen }: GroupProps) {
+  return (
+    <li className={selected ? "card card-selected" : "card"}>
+      <button
+        className="card-open"
+        aria-pressed={selected}
+        aria-describedby="group-keys"
+        onClick={onSelect}
+        onDoubleClick={onOpen}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          onOpen();
+        }}
+      >
+        <span className="tile">
+          <Icon name="folder" />
+        </span>
+        <span className="card-text">
+          <span>{name}</span>
+          <span className="meta">{about}</span>
+        </span>
       </button>
     </li>
   );

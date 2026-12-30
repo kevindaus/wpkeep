@@ -49,6 +49,7 @@ test("every word, prefix and chip must match", () => {
   expect(find("runcloud staging")).toEqual(["Shop"]);
   expect(find("tag: care plan")).toEqual(["Bakery"]);
   expect(find("category:run")).toEqual(["Bakery", "Shop"]);
+  expect(find("group: run")).toEqual(["Bakery", "Shop"]);
   expect(find("studio category: clients tag: live")).toEqual(["Studio"]);
   // Still being typed.
   expect(find("bak tag:")).toEqual(["Bakery"]);
@@ -65,7 +66,7 @@ test("completes prefixes, and only values of sites that are listed", () => {
   const labels = (text: string, chips: Search["chips"] = []) =>
     suggest(sites, { text, chips }).map(({ label }) => label);
   expect(labels("ta")).toEqual(["tag:"]);
-  expect(labels("bakery cat")).toEqual(["category:"]);
+  expect(labels("bakery gro")).toEqual(["group:"]);
   expect(labels("t")).toEqual([]);
   expect(labels("bakery")).toEqual([]);
   expect(labels("tag: ")).toEqual(["live", "care plan", "staging"]);
