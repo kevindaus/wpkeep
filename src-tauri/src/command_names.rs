@@ -35,6 +35,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "operation_confirm",
     "operation_run",
     "operation_cancel",
+    "file_download",
     "software_list",
     "uptime_list",
     "uptime_check",

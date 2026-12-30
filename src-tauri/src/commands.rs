@@ -23,6 +23,7 @@ use wpkeep_infra::StartedBy;
 
 use crate::{
     backend::Backend,
+    download::usual_name,
     show::show_in_folder,
     updates::{self, Updates},
     views::{
@@ -227,7 +228,7 @@ pub async fn credential_import_key(
     dialog.pick_file(move |file| {
         let _ = send.send(file);
     });
-    let Some(file) = path(chosen.await) else {
+    let Some(file) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     backend.import_key(profile, &file, passphrase).await?;
@@ -312,7 +313,7 @@ pub async fn agent_save_zip(
         .save_file(move |file| {
             let _ = send.send(file);
         });
-    let Some(target) = path(chosen.await) else {
+    let Some(target) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     backend.save_agent(site, &address, &target).await?;
@@ -481,6 +482,34 @@ pub async fn backup_show(app: State<'_, Started>, backup: BackupId) -> Answer {
     Ok(show_in_folder(&file)?)
 }
 
+/// Copies a file of a site to where the user wants it. Answers `false` if the
+/// user chose nothing.
+#[tauri::command]
+pub async fn file_download(
+    app: State<'_, Started>,
+    window: tauri::WebviewWindow,
+    request: String,
+    site: SiteId,
+    path: String,
+) -> Answer<bool> {
+    let backend = app.backend()?;
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Save the file")
+        .set_file_name(usual_name(&path))
+        .save_file(move |file| {
+            let _ = send.send(file);
+        });
+    let Some(target) = chosen_path(chosen.await) else {
+        return Ok(false);
+    };
+    backend.download_file(request, site, path, &target).await?;
+    Ok(true)
+}
+
 /// Saves a backup as a normal ZIP file where the user wants it. Answers
 /// `false` if the user chose nothing.
 #[tauri::command]
@@ -512,7 +541,7 @@ pub async fn backup_open_file(
         .pick_file(move |file| {
             let _ = send.send(file);
         });
-    let Some(file) = path(chosen.await) else {
+    let Some(file) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     save_copy(app.backend()?, &window, request, &file, Some(&code)).await
@@ -537,7 +566,7 @@ async fn save_copy(
         .save_file(move |file| {
             let _ = send.send(file);
         });
-    let Some(target) = path(chosen.await) else {
+    let Some(target) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     backend
@@ -546,7 +575,7 @@ async fn save_copy(
     Ok(true)
 }
 
-fn path(chosen: Result<Option<FilePath>, RecvError>) -> Option<PathBuf> {
+fn chosen_path(chosen: Result<Option<FilePath>, RecvError>) -> Option<PathBuf> {
     chosen.ok().flatten()?.into_path().ok()
 }
 
@@ -591,7 +620,7 @@ pub async fn backup_folder_choose(
         .pick_folder(move |folder| {
             let _ = send.send(folder);
         });
-    let Some(folder) = path(chosen.await) else {
+    let Some(folder) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     app.backend()?

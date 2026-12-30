@@ -187,6 +187,7 @@ impl Dispatcher {
             on_progress: options.on_progress,
             backup: options.backup,
             restore: options.restore,
+            download: options.download,
         };
 
         let _backup = if definition.id == SiteBackup::ID {

@@ -1,31 +1,40 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    pin::pin,
     sync::Arc,
 };
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
+use tokio::sync::Semaphore;
 use wpkeep_core::{
     connections::HostKeys,
     contracts::{
         Adapter, AdapterKind, AdapterSession, Authentication, CapabilityId, CapabilityReport,
         CapabilityState, ConnectionProfile, Effect, ErrorCode, IdentityStrength,
-        InstallationIdentity, Operation, OperationId, Result, RunContext, Validate, WpKeepError,
+        InstallationIdentity, Operation, OperationId, Progress, Result, RunContext, Validate,
+        WpKeepError,
     },
-    operations::{FilePath, FilesInfo, FilesInfoOutput, FilesList, FilesListOutput},
+    operations::{
+        FilePath, FileText, FilesDownload, FilesDownloadOutput, FilesInfo, FilesInfoOutput,
+        FilesList, FilesListOutput, FilesRead, FilesReadPrivate, LARGEST_TEXT,
+    },
 };
 use wpkeep_ssh::SshConnection;
 
 use crate::{
     SftpSettings,
-    config_file::database_hash,
+    config_file::{database_hash, hex},
     files::{Files, start},
 };
 
 const NOT_POSSIBLE: &str = "WPKeep can't do this over SFTP.";
 const SETTINGS_FILE: &str = "wp-config.php";
+const TRANSFERS_AT_ONCE: usize = 2;
 const LARGEST_SETTINGS_FILE: usize = 256 * 1024;
 
 /// Works with the files of a site over SFTP.
@@ -39,7 +48,13 @@ impl SftpAdapter {
     pub fn new(host_keys: Arc<HostKeys>) -> Self {
         Self {
             host_keys,
-            handles: BTreeSet::from([FilesList::ID, FilesInfo::ID]),
+            handles: BTreeSet::from([
+                FilesList::ID,
+                FilesInfo::ID,
+                FilesRead::ID,
+                FilesReadPrivate::ID,
+                FilesDownload::ID,
+            ]),
         }
     }
 }
@@ -85,6 +100,7 @@ impl Adapter for SftpAdapter {
                     connection,
                     files,
                     handles: self.handles.clone(),
+                    transfers: Semaphore::new(TRANSFERS_AT_ONCE),
                 }))
             })
             .await
@@ -108,6 +124,75 @@ struct SftpSession {
     connection: SshConnection,
     files: Files,
     handles: BTreeSet<OperationId>,
+    /// Hosts limit how much one account may transfer at once.
+    transfers: Semaphore,
+}
+
+impl SftpSession {
+    async fn read(&self, path: &str, may_be_private: bool) -> Result<FileText> {
+        let file = self.files.open(path).await?;
+        if file.is_private && !may_be_private {
+            return Err(is_private_file());
+        }
+        if file.size > LARGEST_TEXT as u64 {
+            return Err(WpKeepError::harmless(
+                ErrorCode::InvalidInput,
+                "WPKeep shows files up to 1 MB. Download this one instead.",
+            ));
+        }
+        let bytes = file.read_start(LARGEST_TEXT).await?;
+        // Zero bytes are valid UTF-8, but never part of a text.
+        let text = str::from_utf8(bytes.expose())
+            .ok()
+            .filter(|text| !text.contains('\0'));
+        Ok(FileText {
+            text: text.map(str::to_owned),
+            hash: hex(Sha256::digest(bytes.expose())),
+        })
+    }
+
+    async fn download(&self, path: &str, context: &RunContext) -> Result<FilesDownloadOutput> {
+        let sink = context.download.as_deref().ok_or_else(|| {
+            WpKeepError::harmless(ErrorCode::InvalidInput, "This file has no place to go to.")
+        })?;
+        let _turn = self.transfers.acquire().await;
+        let file = self.files.open(path).await?;
+        if file.is_private {
+            return Err(is_private_file());
+        }
+        sink.expect(file.size).await?;
+        let mut hash = Sha256::new();
+        let mut bytes = 0;
+        let mut pieces = pin!(file.pieces(file.size));
+        while let Some(piece) = pieces.next().await {
+            let piece = piece?;
+            hash.update(&piece);
+            bytes += piece.len() as u64;
+            sink.write(piece).await?;
+            context.report(Progress {
+                phase: "Downloading".to_owned(),
+                done: Some(bytes),
+                total: Some(file.size),
+            });
+        }
+        if bytes != file.size {
+            return Err(WpKeepError::harmless(
+                ErrorCode::FilesystemError,
+                "The file changed while WPKeep copied it. Try again.",
+            ));
+        }
+        Ok(FilesDownloadOutput {
+            bytes,
+            hash: hex(hash.finalize()),
+        })
+    }
+}
+
+fn is_private_file() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::ConfirmationRequired,
+        "This file can hold passwords or keys. Confirm that you want to see it.",
+    )
 }
 
 #[async_trait]
@@ -200,6 +285,12 @@ impl AdapterSession for SftpSession {
             } else if *operation == FilesInfo::ID {
                 let entry = self.files.info(&path(input)?).await?;
                 answer(FilesInfoOutput { entry })
+            } else if *operation == FilesRead::ID {
+                answer(self.read(&path(input)?, false).await?)
+            } else if *operation == FilesReadPrivate::ID {
+                answer(self.read(&path(input)?, true).await?)
+            } else if *operation == FilesDownload::ID {
+                answer(self.download(&path(input)?, context).await?)
             } else {
                 Err(WpKeepError::harmless(ErrorCode::Unsupported, NOT_POSSIBLE))
             }

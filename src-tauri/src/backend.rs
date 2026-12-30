@@ -22,12 +22,15 @@ use wpkeep_agent::{AgentClient, AgentRelease, SiteAgents, agent_zip};
 use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, OtherSite, Services},
     contracts::{
-        Adapter, AdapterKind, BackupId, ConfirmationToken, Connection, CredentialKind,
-        CredentialVault, ErrorCode, ExecuteOptions, Operation, OperationId, Outcome, ProfileId,
-        Result, RunContext, RunId, RunStore, SecretBytes, ServerAddress, SiteId, VaultStatus,
-        WpKeepError,
+        Adapter, AdapterKind, BackupId, ConfirmationToken, Connection, ConnectionExt,
+        CredentialKind, CredentialVault, ErrorCode, ExecuteOptions, Operation, OperationId,
+        Outcome, ProfileId, Result, RunContext, RunId, RunStore, SecretBytes, ServerAddress,
+        SiteId, VaultStatus, WpKeepError,
     },
-    operations::{Dispatcher, PluginsList, Registry, SiteCheck, SystemInfo, ThemesList},
+    operations::{
+        Dispatcher, FilePath, FilesDownload, PluginsList, Registry, SiteCheck, SystemInfo,
+        ThemesList,
+    },
 };
 use wpkeep_infra::{
     Database, EncryptedCredentials, OsVault, PassphraseVault, SavedAnswer, StartedBy,
@@ -38,6 +41,7 @@ use wpkeep_ssh::{Destination, unlock_key};
 
 use crate::{
     backups::Backups,
+    download::Download,
     uptime::{Pace, Uptime},
     views::{HostKeyView, OtherSiteView, SoftwareView, VaultView},
 };
@@ -540,6 +544,32 @@ impl Backend {
         let result = self.backups.save_as_zip(file, code, target, cancel).await;
         self.running().remove(&request);
         result
+    }
+
+    /// Copies one file of a site to this computer. `request` is for
+    /// [`Self::cancel`].
+    pub async fn download_file(
+        &self,
+        request: String,
+        site: SiteId,
+        path: String,
+        target: &Path,
+    ) -> Result<()> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        let connection = self.dispatcher.connection(site)?;
+        let file = Arc::new(Download::to(target)?);
+        let options = ExecuteOptions {
+            download: Some(file.clone()),
+            ..ExecuteOptions::default()
+        };
+        self.running()
+            .insert(request.clone(), options.cancel.clone());
+        let outcome = connection
+            .execute::<FilesDownload>(FilePath { path }, options)
+            .await;
+        self.running().remove(&request);
+        outcome.result?;
+        file.finish()
     }
 
     /// Does nothing when the operation has already finished.

@@ -5,6 +5,7 @@ mod backup_schedule;
 pub mod backups;
 pub mod command_names;
 pub mod commands;
+mod download;
 mod show;
 #[cfg(feature = "smoke-test")]
 mod smoke_test;
@@ -108,6 +109,7 @@ pub fn run() -> tauri::Result<()> {
             commands::operation_confirm,
             commands::operation_run,
             commands::operation_cancel,
+            commands::file_download,
             commands::software_list,
             commands::uptime_list,
             commands::uptime_check,

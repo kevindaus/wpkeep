@@ -6179,6 +6179,7 @@ dependencies = [
 name = "wpkeep"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "jiff",
  "rcgen",
  "reqwest",
