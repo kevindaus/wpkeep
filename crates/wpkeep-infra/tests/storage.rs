@@ -405,3 +405,34 @@ async fn a_run_cut_off_by_a_restart_is_unknown_and_outlives_its_site() {
     );
     assert_eq!(database.recent_runs(1).await.unwrap(), [cut_off]);
 }
+
+#[tokio::test]
+async fn wpkeeps_own_key_outlives_every_site() {
+    let f = fixture();
+    assert!(f.credentials.own_key().await.unwrap().is_none());
+    f.credentials.save_own_key(secret("own")).await.unwrap();
+
+    let site = site("A");
+    f.database.save_site(&site).await.unwrap();
+    f.credentials
+        .add(site.id, CredentialKind::Password, secret("x"))
+        .await
+        .unwrap();
+    f.credentials.remove_site(site.id).await.unwrap();
+    let own = f.credentials.own_key().await.unwrap().unwrap();
+    assert_eq!(own.expose(), secret("own").expose());
+
+    f.vault.set_status(VaultStatus::Locked);
+    let error = f.credentials.own_key().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    f.vault.set_status(VaultStatus::Ready);
+
+    // Without its vault entry it is lost, and a new one can take its place.
+    let no_site = "00000000-0000-0000-0000-000000000000".parse().unwrap();
+    f.vault.delete(no_site).await.unwrap();
+    let error = f.credentials.own_key().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::CredentialUnreadable);
+    f.credentials.save_own_key(secret("new")).await.unwrap();
+    let own = f.credentials.own_key().await.unwrap().unwrap();
+    assert_eq!(own.expose(), secret("new").expose());
+}

@@ -85,4 +85,12 @@ pub trait CredentialStore: Send + Sync {
 
     /// Removes every credential of a site and the key that encrypted them.
     async fn remove_site(&self, site: SiteId) -> Result<()>;
+
+    /// WPKeep's own private key, which it sets up on servers. It belongs to no
+    /// site. Each site that uses it gets a copy as its credential, so that the
+    /// rule about other sites' credentials has no exception.
+    async fn own_key(&self) -> Result<Option<SecretBytes>>;
+
+    /// Saves WPKeep's own key, or replaces it.
+    async fn save_own_key(&self, key: SecretBytes) -> Result<()>;
 }

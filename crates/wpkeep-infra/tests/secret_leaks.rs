@@ -67,6 +67,7 @@ async fn no_secret_reaches_the_disk_or_the_log() {
         )
         .await
         .unwrap();
+    credentials.save_own_key(secret("own-key")).await.unwrap();
     let error = credentials
         .lease(
             credential,

@@ -16,7 +16,7 @@ use crate::{
 /// Some servers add an empty round after the password.
 const MOST_ROUNDS: usize = 4;
 
-const WRONG_PASSWORD: &str = "The server rejected the saved password.";
+const WRONG_PASSWORD: &str = "The server rejected the password.";
 const SECOND_STEP: &str =
     "This server asks for a second login step, such as a code. WPKeep can't answer that yet.";
 

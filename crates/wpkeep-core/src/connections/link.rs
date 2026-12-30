@@ -15,14 +15,16 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Inner, LogKind, OtherSite, identity};
+use super::{Inner, LogKind, OtherSite, identity, secret_copy};
 use crate::contracts::{
-    AdapterSession, CapabilitySet, DiagnosticKey, Effect, ErrorCategory, ErrorCode,
-    InstallationIdentity, ProfileId, ProfileState, Result, RunContext, RunId, UserAction,
-    WpKeepError,
+    Adapter, AdapterSession, CapabilitySet, ConnectionProfile, CredentialKind, DiagnosticKey,
+    Effect, ErrorCategory, ErrorCode, InstallationIdentity, KeySetup, ProfileId, ProfileState,
+    Result, RunContext, RunId, SecretBytes, UserAction, WpKeepError,
 };
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(15);
+/// Longer, because it connects twice.
+const KEY_SETUP_LIMIT: Duration = Duration::from_secs(40);
 /// Longer, because WordPress may have to start several times.
 const IDENTIFY_LIMIT: Duration = Duration::from_secs(30);
 const RETRY_AFTER: [Duration; 5] = [
@@ -226,6 +228,10 @@ impl Inner {
                         },
                     );
                 }
+                if !retry && !is_before_login(error) {
+                    // It may be wrong, and must not be sent again.
+                    self.with_slot(profile, |slot| slot.password = None);
+                }
                 let state = match (retry, quick) {
                     (true, Some(_)) => None,
                     (true, None) => Some(ProfileState::Offline),
@@ -268,15 +274,18 @@ impl Inner {
         cancel: &CancellationToken,
     ) -> Result<()> {
         let (_, record) = self.profile(profile)?;
-        let adapter = self.adapter(&record.kind)?;
-        let context = self.logged(profile, limited(CONNECT_LIMIT, cancel));
-        let opened = context
-            .limit(
-                Effect::None,
-                adapter.open(&record, self.authentication.clone(), &context),
-            )
-            .await
-            .map_err(as_connect_error)?;
+        let password = self
+            .with_slot(profile, |slot| slot.password.clone())
+            .flatten();
+        let opened = if let Some(password) = password {
+            self.open_with_new_key(&record, &password, cancel).await?
+        } else {
+            let context = self.logged(profile, limited(CONNECT_LIMIT, cancel));
+            self.adapter(&record.kind)?
+                .open(&record, self.authentication.clone(), &context)
+                .await
+                .map_err(as_connect_error)?
+        };
         let session = Session::new(opened);
         let context = self.logged(profile, limited(IDENTIFY_LIMIT, cancel));
         let found = identify(&session, &context).await?;
@@ -286,6 +295,73 @@ impl Inner {
             return Err(stopped());
         }
         self.accept(profile, found, Some(session)).await
+    }
+
+    /// Replaces the password with WPKeep's own key, on the server and here.
+    async fn open_with_new_key(
+        self: &Arc<Self>,
+        record: &ConnectionProfile,
+        password: &SecretBytes,
+        cancel: &CancellationToken,
+    ) -> Result<Box<dyn AdapterSession>> {
+        let adapter = self.adapter(&record.kind)?;
+        // Saved before any server gets it, so that it can't be lost.
+        let key = self.own_key(adapter.as_ref()).await?;
+        let context = self.logged(record.id, limited(KEY_SETUP_LIMIT, cancel));
+        let setup = KeySetup {
+            password: secret_copy(password),
+            key: secret_copy(&key),
+        };
+        let session = context
+            .limit(
+                Effect::Unknown,
+                adapter.open_with_new_key(record, setup, &context),
+            )
+            .await
+            .map_err(as_connect_error)?;
+
+        let _writing = self.writing.lock().await;
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+        let (_, mut now) = self.profile(record.id)?;
+        let before = now.clone();
+        let credential = self
+            .store_secret(
+                now.site_id,
+                now.credential,
+                CredentialKind::SshPrivateKey,
+                key,
+            )
+            .await?;
+        now.credential = Some(credential);
+        let saved = self.store.save_profile(&now).await;
+        self.undo_unless_saved(&saved, &before, credential).await;
+        saved?;
+        self.with_slot(record.id, |slot| {
+            slot.profile.credential = Some(credential);
+            slot.password = None;
+        });
+        self.note(
+            record.id,
+            LogKind::Step,
+            "WPKeep logs in with its key from now on. The password isn't saved.",
+        );
+        Ok(session)
+    }
+
+    async fn own_key(&self, adapter: &dyn Adapter) -> Result<SecretBytes> {
+        let _making = self.making_key.lock().await;
+        match self.credentials.own_key().await {
+            Ok(Some(key)) => return Ok(key),
+            Ok(None) => {}
+            // Lost for good. Sites that use it have their own copies.
+            Err(error) if error.code == ErrorCode::CredentialUnreadable => {}
+            Err(error) => return Err(error),
+        }
+        let key = adapter.new_key()?;
+        self.credentials.save_own_key(secret_copy(&key)).await?;
+        Ok(key)
     }
 
     /// Lets an adapter write its steps into the connection's log.
@@ -457,6 +533,17 @@ impl Inner {
             self.start(profile);
         }
     }
+}
+
+/// The user can solve these while WPKeep still waits to log in.
+fn is_before_login(error: &WpKeepError) -> bool {
+    matches!(
+        error.code,
+        ErrorCode::HostKeyUnknown
+            | ErrorCode::HostKeyChanged
+            | ErrorCode::VaultLocked
+            | ErrorCode::VaultUnavailable
+    )
 }
 
 fn limited(limit: Duration, cancel: &CancellationToken) -> RunContext {

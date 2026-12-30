@@ -10,7 +10,8 @@ use time::OffsetDateTime;
 use wpkeep_core::contracts::{
     Adapter, AdapterKind, AdapterSession, Authentication, CapabilityId, CapabilityReport,
     CapabilityState, ConnectionProfile, Effect, ErrorCode, IdentityStrength, InstallationIdentity,
-    OperationId, Purpose, Result, RunContext, RunId, UserAction, WpKeepError,
+    KeySetup, OperationId, Purpose, Result, RunContext, RunId, SecretBytes, UserAction,
+    WpKeepError,
 };
 
 use crate::SECRET_MARKER;
@@ -32,6 +33,8 @@ pub enum Defect {
 
 struct State {
     password: String,
+    keys_made: u32,
+    installed_keys: Vec<Vec<u8>>,
     identity: InstallationIdentity,
     answers: BTreeMap<OperationId, Value>,
     capabilities: HashMap<OperationId, CapabilityState>,
@@ -63,6 +66,8 @@ impl FakeAdapter {
             handles: answers.keys().cloned().collect(),
             state: Arc::new(Mutex::new(State {
                 password: format!("{SECRET_MARKER}-correct"),
+                keys_made: 0,
+                installed_keys: Vec::new(),
                 identity: InstallationIdentity {
                     home_url: "https://example.com".to_owned(),
                     database_hash: Some("fake-database".to_owned()),
@@ -136,6 +141,12 @@ impl FakeAdapter {
         self.state().opens
     }
 
+    /// The keys that the account accepts, in the order they were set up.
+    #[must_use]
+    pub fn installed_keys(&self) -> Vec<Vec<u8>> {
+        self.state().installed_keys.clone()
+    }
+
     /// Every operation that reached the site, in order.
     #[must_use]
     pub fn runs(&self) -> Vec<(OperationId, RunId)> {
@@ -168,7 +179,15 @@ impl FakeAdapter {
             adapter: self.kind.clone(),
         };
         let secret = authentication.lease(credential, &purpose).await?;
-        if secret.expose() == self.password().as_bytes() || self.has(Defect::AcceptsAnyCredential) {
+        let is_installed = |key: &Vec<u8>| key == secret.expose();
+        if self.state().installed_keys.iter().any(is_installed) {
+            return Ok(());
+        }
+        self.compare(secret.expose())
+    }
+
+    fn compare(&self, password: &[u8]) -> Result<()> {
+        if password == self.password().as_bytes() || self.has(Defect::AcceptsAnyCredential) {
             return Ok(());
         }
         let code = if self.has(Defect::BlamesNetworkForBadPassword) {
@@ -176,9 +195,9 @@ impl FakeAdapter {
         } else {
             ErrorCode::AuthRejected
         };
-        let mut message = "The server rejected the saved password.".to_owned();
+        let mut message = "The server rejected the password.".to_owned();
         if self.has(Defect::LeaksSecretInError) {
-            message.push_str(&String::from_utf8_lossy(secret.expose()));
+            message.push_str(&String::from_utf8_lossy(password));
         }
         Err(WpKeepError::harmless(code, message).with_action(UserAction::UpdateCredentials))
     }
@@ -200,6 +219,47 @@ impl Adapter for FakeAdapter {
         authentication: Arc<dyn Authentication>,
         context: &RunContext,
     ) -> Result<Box<dyn AdapterSession>> {
+        self.connect(context).await?;
+        context
+            .limit(
+                Effect::None,
+                self.check_password(profile, authentication.as_ref()),
+            )
+            .await?;
+        Ok(self.session())
+    }
+
+    fn new_key(&self) -> Result<SecretBytes> {
+        let mut state = self.state();
+        state.keys_made += 1;
+        let key = format!("{SECRET_MARKER}-key-{}", state.keys_made);
+        Ok(SecretBytes::new(key.into_bytes()))
+    }
+
+    async fn open_with_new_key(
+        &self,
+        _: &ConnectionProfile,
+        setup: KeySetup,
+        context: &RunContext,
+    ) -> Result<Box<dyn AdapterSession>> {
+        self.connect(context).await?;
+        self.compare(setup.password.expose())?;
+        self.state()
+            .installed_keys
+            .push(setup.key.expose().to_vec());
+        Ok(self.session())
+    }
+}
+
+impl FakeAdapter {
+    fn session(&self) -> Box<dyn AdapterSession> {
+        Box::new(FakeSession {
+            adapter: self.clone(),
+            closed: Mutex::new(false),
+        })
+    }
+
+    async fn connect(&self, context: &RunContext) -> Result<()> {
         let (failure, delay) = {
             let mut state = self.state();
             state.opens += 1;
@@ -211,19 +271,7 @@ impl Adapter for FakeAdapter {
                 Ok(())
             })
             .await?;
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        context
-            .limit(
-                Effect::None,
-                self.check_password(profile, authentication.as_ref()),
-            )
-            .await?;
-        Ok(Box::new(FakeSession {
-            adapter: self.clone(),
-            closed: Mutex::new(false),
-        }))
+        failure.map_or(Ok(()), Err)
     }
 }
 

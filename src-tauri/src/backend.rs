@@ -238,6 +238,18 @@ impl Backend {
             .await
     }
 
+    /// Logs in with the password once, and sets up WPKeep's own key for later.
+    pub async fn set_up_key(&self, profile: ProfileId, password: SecretBytes) -> Result<()> {
+        self.server(profile)?;
+        if password.expose().is_empty() {
+            return Err(WpKeepError::harmless(
+                ErrorCode::InvalidInput,
+                "Enter the password.",
+            ));
+        }
+        self.connections.set_up_key(profile, password).await
+    }
+
     fn server(&self, profile: ProfileId) -> Result<ServerAddress> {
         let profile = self.connections.profile(profile)?;
         if profile.kind != AdapterKind::SSH {

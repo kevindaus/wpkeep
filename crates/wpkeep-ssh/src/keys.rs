@@ -1,7 +1,8 @@
-use russh::keys::{PrivateKey, decode_secret_key, ssh_key::LineEnding};
+use russh::keys::{Algorithm, PrivateKey, decode_secret_key, key::safe_rng, ssh_key::LineEnding};
 use wpkeep_core::contracts::{ErrorCode, Result, SecretBytes, WpKeepError};
 
 const LARGEST_KEY_FILE: usize = 64 * 1024;
+const OWN_KEY_NAME: &str = "WPKeep";
 
 /// Reads a key file that the user chose, and returns the key in one format
 /// and without its passphrase. WPKeep encrypts it again before storing it.
@@ -32,7 +33,21 @@ pub fn unlock_key(file: &SecretBytes, passphrase: Option<&SecretBytes>) -> Resul
     Ok(SecretBytes::new(plain.as_bytes().to_vec()))
 }
 
-/// Reads a key that [`unlock_key`] returned.
+/// Makes WPKeep's own key. Its name helps people to recognize it on a server.
+pub fn new_key() -> Result<SecretBytes> {
+    let failed = |_| {
+        WpKeepError::harmless(
+            ErrorCode::CredentialUnreadable,
+            "WPKeep couldn't make a key. Save the password instead.",
+        )
+    };
+    let mut key = PrivateKey::random(&mut safe_rng(), Algorithm::Ed25519).map_err(failed)?;
+    key.set_comment(OWN_KEY_NAME);
+    let text = key.to_openssh(LineEnding::LF).map_err(failed)?;
+    Ok(SecretBytes::new(text.as_bytes().to_vec()))
+}
+
+/// Reads a key that [`unlock_key`] or [`new_key`] returned.
 pub fn stored_key(secret: &[u8]) -> Result<PrivateKey> {
     PrivateKey::from_openssh(secret).map_err(|_| {
         WpKeepError::harmless(

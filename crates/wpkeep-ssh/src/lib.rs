@@ -9,6 +9,7 @@ mod keys;
 mod login;
 mod run;
 mod settings;
+mod setup;
 mod wordpress;
 
 #[cfg(test)]

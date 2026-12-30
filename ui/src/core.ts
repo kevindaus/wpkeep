@@ -43,6 +43,9 @@ export const connectionLog = (profile: string) =>
 
 export const credentialSet = (profile: string, kind: CredentialKind, secret: string) =>
   invoke<void>("credential_set", { profile, kind, secret });
+/** The core uses the password once and never saves it. */
+export const credentialSetUpKey = (profile: string, password: string) =>
+  invoke<void>("credential_set_up_key", { profile, password });
 /** The core asks for the file. Answers false if the user chose none. */
 export const credentialImportKey = (profile: string, passphrase: string) =>
   invoke<boolean>("credential_import_key", { profile, passphrase });
