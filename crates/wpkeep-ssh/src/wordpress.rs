@@ -1,6 +1,7 @@
 //! Reads a WordPress site through WP-CLI.
 
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use wpkeep_core::{
     contracts::{
@@ -55,6 +56,9 @@ struct PluginRow {
     title: String,
     version: String,
     status: String,
+    /// `available`, or another word. WP-CLI 3 says `false` for a must-use
+    /// plugin.
+    update: Value,
     update_version: Option<String>,
 }
 
@@ -64,6 +68,9 @@ struct ThemeRow {
     title: String,
     version: String,
     status: String,
+    /// `available`, or another word. WP-CLI 3 says `false` for a must-use
+    /// plugin.
+    update: Value,
     update_version: Option<String>,
 }
 
@@ -175,7 +182,7 @@ impl Site {
         connection: &SshConnection,
         context: &RunContext,
     ) -> Result<PluginsListOutput> {
-        let fields = "--fields=file,name,title,version,status,update_version";
+        let fields = "--fields=file,name,title,version,status,update,update_version";
         let rows = self.list("plugin", fields, connection, context).await?;
         Ok(PluginsListOutput {
             plugins: rows.into_iter().filter_map(plugin).collect(),
@@ -187,7 +194,7 @@ impl Site {
         connection: &SshConnection,
         context: &RunContext,
     ) -> Result<ThemesListOutput> {
-        let fields = "--fields=name,title,version,status,update_version";
+        let fields = "--fields=name,title,version,status,update,update_version";
         let rows = self.list("theme", fields, connection, context).await?;
         Ok(ThemesListOutput {
             themes: rows.into_iter().map(theme).collect(),
@@ -436,7 +443,7 @@ pub fn find_address(output: &[u8]) -> Option<String> {
 /// Finds every value of the expected shape in output that may contain
 /// anything else as well. Login files and plugins print where they like.
 /// WP-CLI writes each answer on one line.
-fn find_json<T: DeserializeOwned>(output: &[u8]) -> Vec<T> {
+pub fn find_json<T: DeserializeOwned>(output: &[u8]) -> Vec<T> {
     let mut found = Vec::new();
     // Nested nonsense could otherwise be read again from each of its starts.
     let mut effort = MOST_EFFORT;
@@ -519,7 +526,7 @@ fn plugin(row: PluginRow) -> Option<Plugin> {
         file: row.file,
         version: tidy(&row.version),
         active,
-        update: known_update(row.update_version),
+        update: known_update(&row.update, row.update_version),
     })
 }
 
@@ -538,12 +545,15 @@ fn theme(row: ThemeRow) -> Theme {
             "parent" => ThemeState::Parent,
             _ => ThemeState::Inactive,
         },
-        update: known_update(row.update_version),
+        update: known_update(&row.update, row.update_version),
     }
 }
 
-fn known_update(version: Option<String>) -> Option<String> {
+/// A version that needs a newer PHP or WordPress than the site has, or a paid
+/// licence, is listed too, but can't be installed.
+fn known_update(state: &Value, version: Option<String>) -> Option<String> {
     version
+        .filter(|_| state == "available")
         .map(|version| tidy(&version))
         .filter(|version| !version.is_empty())
 }
@@ -705,7 +715,7 @@ mod tests {
     #[test]
     fn answers_are_found_between_other_text() {
         let output = br#"WELCOME [to] "the" {server}
-Notice: [{"file":1}] <br>[{"file":"a\/a.php","name":"a","title":"[A] \"x\"","version":"1.0","status":"active","update_version":""}]
+Notice: [{"file":1}] <br>[{"file":"a\/a.php","name":"a","title":"[A] \"x\"","version":"1.0","status":"active","update":"none","update_version":""}]
 bye []"#;
         let rows = find_json::<Vec<PluginRow>>(output);
         let longest = rows.into_iter().max_by_key(Vec::len).unwrap();
@@ -765,6 +775,7 @@ bye []"#;
             title: title.to_owned(),
             version: String::new(),
             status: status.to_owned(),
+            update: "available".into(),
             update_version: update.map(str::to_owned),
         };
         let found = plugin(row("Two\nlines", "active-network", Some("2.0"))).unwrap();
@@ -776,6 +787,9 @@ bye []"#;
         assert_eq!((found.name.as_str(), found.active), ("a", false));
         assert_eq!(found.update, None);
         assert!(plugin(row("A", "inactive", None)).unwrap().update.is_none());
+        let mut blocked = row("A", "inactive", Some("2.0"));
+        blocked.update = "unavailable".into();
+        assert_eq!(plugin(blocked).unwrap().update, None);
         assert!(plugin(row("A", "must-use", None)).is_none());
         assert!(plugin(row("A", "dropin", None)).is_none());
     }
@@ -787,6 +801,7 @@ bye []"#;
             title: title.to_owned(),
             version: "4.8".to_owned(),
             status: status.to_owned(),
+            update: "none".into(),
             update_version: None,
         };
         assert_eq!(theme(row("Astra", "active")).state, ThemeState::Active);

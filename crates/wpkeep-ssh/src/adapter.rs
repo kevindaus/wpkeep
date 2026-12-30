@@ -17,12 +17,17 @@ use wpkeep_core::{
     },
     operations::{
         PluginsActivate, PluginsActivateInput, PluginsDeactivate, PluginsDeactivateInput,
-        PluginsList, SiteCheck, SystemInfo, ThemesActivate, ThemesList,
+        PluginsList, PluginsUpdate, SiteCheck, SystemInfo, ThemesActivate, ThemesList,
+        ThemesUpdate,
     },
 };
 
 use crate::{
-    SshConnection, SshSettings, changes::Switch, keys::new_key, setup::set_up_key, wordpress::Site,
+    SshConnection, SshSettings,
+    changes::{Kind, Switch},
+    keys::new_key,
+    setup::set_up_key,
+    wordpress::Site,
 };
 
 const NOT_POSSIBLE: &str = "WPKeep can't do this over SSH.";
@@ -46,6 +51,8 @@ impl SshAdapter {
                 PluginsActivate::ID,
                 PluginsDeactivate::ID,
                 ThemesActivate::ID,
+                PluginsUpdate::ID,
+                ThemesUpdate::ID,
             ]),
         }
     }
@@ -207,6 +214,17 @@ impl AdapterSession for SshSession {
         } else if *operation == ThemesActivate::ID {
             let wanted = question(input)?;
             answer(site.use_theme(&wanted, &self.connection, context).await?)
+        } else if *operation == PluginsUpdate::ID || *operation == ThemesUpdate::ID {
+            let kind = if *operation == PluginsUpdate::ID {
+                Kind::Plugin
+            } else {
+                Kind::Theme
+            };
+            let wanted = question(input)?;
+            answer(
+                site.update(kind, &wanted, &self.connection, context)
+                    .await?,
+            )
         } else {
             answer(site.plugins(&self.connection, context).await?)
         }

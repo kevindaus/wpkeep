@@ -17,8 +17,8 @@ use wpkeep_core::{
     },
     operations::{
         Dispatcher, NoInput, PhpSource, PluginsActivate, PluginsDeactivate, PluginsList,
-        PluginsListOutput, Registry, SiteCheck, SystemInfo, SystemInfoOutput, ThemeState,
-        ThemesActivate, ThemesList, ThemesListOutput,
+        PluginsListOutput, PluginsUpdate, Registry, SiteCheck, SystemInfo, SystemInfoOutput,
+        ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate,
     },
 };
 use wpkeep_testkit::{AdapterUnderTest, FakeAuthentication, FakeStore, broken_adapter_rules};
@@ -607,4 +607,102 @@ async fn real_server_finishes_a_change_after_the_connection_is_lost() {
         assert!(finished.await.is_ok(), "{user}");
         again.off(&["slow/slow.php"], true).await.unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_updates_plugins_and_themes() {
+    let test = async |user: &str| {
+        let folder = format!("/home/site/updates-{user}");
+        let mut site = Changing::open(user, &folder).await;
+        let update = |name: &str, from: &str, to: &str| {
+            let file = format!("{name}/{name}.php");
+            json!({ "name": file, "from": from, "to": to })
+        };
+        let version = async |site: &Changing, name: &str| {
+            let list = plugins(site.0.as_ref(), &context(LIMIT)).await.unwrap();
+            let found = list.plugins.into_iter().find(|plugin| plugin.name == name);
+            let found = found.unwrap();
+            assert!(found.active, "{name} must stay active");
+            (found.version, found.update)
+        };
+        let old = ("1.0".to_owned(), Some("2.0".to_owned()));
+        let new = ("2.0".to_owned(), None);
+        assert_eq!(version(&site, "good").await, old);
+
+        // Only the versions that the user saw.
+        for input in [
+            update("good", "0.9", "2.0"),
+            update("good", "1.0", "1.5"),
+            update("gone", "1.0", "2.0"),
+        ] {
+            let error = site.run::<PluginsUpdate>(input).await.unwrap_err();
+            assert_eq!(
+                (error.code, error.effect),
+                (ErrorCode::InvalidInput, Effect::None)
+            );
+        }
+        assert_eq!(version(&site, "good").await, old);
+
+        site.run::<PluginsUpdate>(update("good", "1.0", "2.0"))
+            .await
+            .unwrap();
+        assert_eq!(version(&site, "good").await, new);
+        let theme = json!({ "name": "look", "from": "1.0", "to": "2.0" });
+        site.run::<ThemesUpdate>(theme.clone()).await.unwrap();
+        let error = site.run::<ThemesUpdate>(theme).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+
+        let failed = site
+            .run::<PluginsUpdate>(update("missing", "1.0", "2.0"))
+            .await;
+        let error = failed.unwrap_err();
+        assert_eq!(
+            (error.code, error.effect),
+            (ErrorCode::WordpressError, Effect::None)
+        );
+        assert!(
+            error.message.contains("The download failed."),
+            "{}",
+            error.message
+        );
+        assert_eq!(version(&site, "missing").await, old);
+        assert_eq!(site.problem().await, None);
+
+        let (result, ()) = tokio::join!(
+            site.run::<PluginsUpdate>(update("slow", "1.0", "2.0")),
+            async {
+                let pattern = if user == "root" {
+                    "updates-root.*update slo[w]"
+                } else {
+                    "updates-site.*update slo[w]"
+                };
+                let running = || Command::tool("pgrep").option("-f").option(pattern);
+                while as_root(running()).await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                site.0.close().await;
+            }
+        );
+        assert_eq!(result.unwrap_err().effect, Effect::Unknown, "{user}");
+        site = Changing::open(user, &folder).await;
+        let finished = tokio::time::timeout(Duration::from_secs(30), async {
+            while version(&site, "slow").await != new {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        });
+        assert!(finished.await.is_ok(), "{user}");
+
+        // The update itself works, and the site doesn't start any more.
+        site.run::<PluginsUpdate>(update("breaks", "1.0", "2.0"))
+            .await
+            .unwrap();
+        assert_eq!(version(&site, "breaks").await, new);
+        let problem = site.problem().await.unwrap();
+        assert!(problem.contains("missing_in_new_version()"), "{problem}");
+        site.off(&["breaks/breaks.php"], false).await.unwrap();
+        assert_eq!(site.problem().await, None);
+    };
+    tokio::join!(test("site"), test("root"));
 }

@@ -2,26 +2,28 @@
 import type { PluginsActivateInput } from "./generated/PluginsActivateInput";
 import type { PluginsDeactivateInput } from "./generated/PluginsDeactivateInput";
 import type { ThemesActivateInput } from "./generated/ThemesActivateInput";
+import type { UpdateInput } from "./generated/UpdateInput";
 import type { Chip, ListedSite, Software } from "./search";
 
 export type SoftwareChip = Extract<Chip, { kind: "plugin" | "theme" }>;
 
 export type Change =
-  | { verb: "activate"; target: SoftwareChip }
-  | { verb: "deactivate"; target: SoftwareChip }
+  | { verb: "update" | "activate" | "deactivate"; target: SoftwareChip }
   /** Every plugin that is active. */
   | { verb: "deactivate"; target: "all" };
 
 /** What should be true of a site in the end. */
 export type Goal =
   | { on: string[]; off: string[]; all: boolean }
-  | { theme: string; insteadOf: string };
+  | { theme: string; insteadOf: string }
+  | { update: SoftwareChip["kind"]; input: UpdateInput };
 
 /** One operation of the core, with its input. */
 export type Step =
   | ["plugins.activate", PluginsActivateInput]
   | ["plugins.deactivate", PluginsDeactivateInput]
-  | ["themes.activate", ThemesActivateInput];
+  | ["themes.activate", ThemesActivateInput]
+  | ["plugins.update" | "themes.update", UpdateInput];
 
 export type Plan = { goal: Goal; note: string } | { skip: string };
 
@@ -39,6 +41,11 @@ export function whyNotNow({ paused, status, profiles }: ListedSite): string | un
   return undefined;
 }
 
+const versionOf = ({ plugins, themes }: Software, kind: SoftwareChip["kind"], name: string) =>
+  kind === "plugin"
+    ? plugins.find(({ file }) => file === name)
+    : themes.find(({ folder }) => folder === name);
+
 /** What the change does to one site, or why it leaves the site alone. */
 export function plan(site: ListedSite, { verb, target }: Change): Plan {
   const reason = whyNotNow(site) ?? (site.status === "offline" ? "Offline" : undefined);
@@ -51,6 +58,16 @@ export function plan(site: ListedSite, { verb, target }: Change): Plan {
     if (off.length === 0) return { skip: "No active plugins" };
     const names = software.plugins.filter((plugin) => plugin.active).map((plugin) => plugin.name);
     return { goal: { on: [], off, all: true }, note: names.join(", ") };
+  }
+  if (verb === "update") {
+    const item = versionOf(software, target.kind, target.value);
+    if (!item) return { skip: "Not installed" };
+    if (!item.update) return { skip: "No update known" };
+    const input = { name: target.value, from: item.version, to: item.update };
+    return {
+      goal: { update: target.kind, input },
+      note: `${item.version || "Unknown version"} to ${item.update}`,
+    };
   }
   if (target.kind === "plugin") {
     const plugin = software.plugins.find(({ file }) => file === target.value);
@@ -78,6 +95,7 @@ export function steps(goal: Goal): Step[] {
   if ("theme" in goal) {
     return [["themes.activate", { folder: goal.theme, instead_of: goal.insteadOf }]];
   }
+  if ("update" in goal) return [[`${goal.update}s.update`, goal.input]];
   const { on, off, all } = goal;
   return [
     ...(off.length > 0 ? [["plugins.deactivate", { files: off, all }] satisfies Step] : []),
@@ -87,6 +105,11 @@ export function steps(goal: Goal): Step[] {
 
 export function isReached(goal: Goal, software: Software): boolean {
   if ("theme" in goal) return activeTheme(software) === goal.theme;
+  if ("update" in goal) {
+    const item = versionOf(software, goal.update, goal.input.name);
+    // Some name another version inside than the one they are offered as.
+    return item !== undefined && item.version !== goal.input.from;
+  }
   const active = activePlugins(software);
   return (
     goal.on.every((file) => active.includes(file)) &&
@@ -99,6 +122,8 @@ export function isReached(goal: Goal, software: Software): boolean {
  * active. Without it, only the plugins that the change was about are known.
  */
 export function wayBack(goal: Goal, software: Software, before?: string[]): Goal | undefined {
+  // That needs a backup.
+  if ("update" in goal) return undefined;
   if ("theme" in goal) {
     if (activeTheme(software) !== goal.theme) return undefined;
     return { theme: goal.insteadOf, insteadOf: goal.theme };

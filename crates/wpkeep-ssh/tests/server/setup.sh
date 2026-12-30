@@ -112,4 +112,68 @@ register_deactivation_hook(__FILE__, fn() => update_option("plain", "off"));'
   chown -R site: "$folder"
 done
 
+# Sites with updates. They come from the site itself instead of WordPress.org.
+for user in site root; do
+  folder=/home/site/updates-$user
+  plugins=$folder/wp-content/plugins
+  new_site site "$folder" "updates_$user"
+  wp_as site core install "--path=$folder" "--url=https://updates-$user.test" "${install[@]}"
+  for name in good slow breaks missing; do
+    mkdir -p "/opt/new-$user/$name"
+    code=
+    [[ $name == breaks ]] && code='add_action("init", function () { missing_in_new_version(); });'
+    printf '<?php\n/*\nPlugin Name: %s\nVersion: 2.0\n*/\n%s\n' "$name" "$code" >"/opt/new-$user/$name/$name.php"
+    mkdir "$plugins/$name"
+    printf '<?php\n/*\nPlugin Name: %s\nVersion: 1.0\n*/\n' "$name" >"$plugins/$name/$name.php"
+  done
+  mkdir -p "/opt/new-$user/look" "$folder/wp-content/themes/look"
+  for place in "1.0 $folder/wp-content/themes" "2.0 /opt/new-$user"; do
+    printf '/*\nTheme Name: Look\nVersion: %s\n*/\n' "${place%% *}" >"${place#* }/look/style.css"
+    touch "${place#* }/look/index.php"
+  done
+  cat >"$folder/wp-content/mu-plugins.php" <<'PHP'
+<?php
+add_filter("pre_http_request", function ($answer, $request, $url) {
+    if (!preg_match("#api.wordpress.org/(plugins|themes)/update-check#", $url, $found)) {
+        return $answer;
+    }
+    $new = [];
+    foreach ($found[1] === "themes" ? ["look"] : ["good", "slow", "breaks", "missing"] as $name) {
+        $key = $found[1] === "themes" ? $name : "$name/$name.php";
+        $has = json_decode($request["body"][$found[1]], true)[$found[1]][$key]["Version"] ?? "2.0";
+        if ($has === "2.0") {
+            continue;
+        }
+        $new[$key] = ["slug" => $name, "plugin" => $key, "theme" => $key, "new_version" => "2.0",
+            "url" => "", "package" => "http://127.0.0.1:9/$name.zip"];
+    }
+    $body = json_encode([$found[1] => $new, "translations" => [], "no_update" => []]);
+    return ["headers" => [], "body" => $body, "response" => ["code" => 200, "message" => "OK"],
+        "cookies" => [], "filename" => null];
+}, 10, 3);
+add_filter("upgrader_pre_download", function ($answer, $package) {
+    $name = basename($package, ".zip");
+    if ($name === "missing") {
+        return $answer;
+    }
+    if ($name === "slow") {
+        echo "downloading";
+        sleep(8);
+    }
+    require_once ABSPATH . "wp-admin/includes/class-pclzip.php";
+    $file = wp_tempnam($name);
+    $new = "/opt/new-" . basename(ABSPATH, "/");
+    $new = str_replace("new-updates-", "new-", $new);
+    (new PclZip($file))->create("$new/$name", PCLZIP_OPT_REMOVE_PATH, $new);
+    return $file;
+}, 10, 2);
+PHP
+  mkdir -p "$folder/wp-content/mu-plugins"
+  mv "$folder/wp-content/mu-plugins.php" "$folder/wp-content/mu-plugins/updates.php"
+  chown -R site: "$folder"
+  wp_as site plugin activate "--path=$folder" good slow breaks missing
+  wp_as site plugin list "--path=$folder"
+  wp_as site theme list "--path=$folder"
+done
+
 mysqladmin shutdown

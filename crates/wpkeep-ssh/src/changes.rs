@@ -3,18 +3,20 @@
 
 use std::collections::BTreeSet;
 
+use serde::Deserialize;
 use wpkeep_core::{
     contracts::{Effect, ErrorCode, Result, RunContext, WpKeepError},
     operations::{
         NoInput, PluginsSwitchOutput, SiteCheckOutput, ThemeState, ThemesActivateInput,
-        ThemesListOutput,
+        ThemesListOutput, UpdateInput,
     },
 };
 
 use crate::{
     SshConnection,
+    command::Command,
     run::Output,
-    wordpress::{Site, failure, find_address, why_php_stopped},
+    wordpress::{Site, failure, find_address, find_json, why_php_stopped},
 };
 
 /// What to do with which plugins.
@@ -22,6 +24,19 @@ use crate::{
 pub enum Switch<'a> {
     On(&'a [String]),
     Off { files: &'a [String], all: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Plugin,
+    Theme,
+}
+
+/// What WP-CLI would update.
+#[derive(Deserialize)]
+struct Offer {
+    version: String,
+    update_version: String,
 }
 
 impl Site {
@@ -161,6 +176,91 @@ impl Site {
         }
     }
 
+    /// Updates one plugin or theme to the version that the user saw.
+    pub async fn update(
+        &self,
+        kind: Kind,
+        UpdateInput { name, from, to }: &UpdateInput,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<NoInput> {
+        self.refuse_a_network(connection, context).await?;
+        let before = self.version(kind, name, connection, context).await?;
+        if before.as_ref() != Some(from) {
+            return Err(changed_since());
+        }
+        let what = if kind == Kind::Plugin {
+            "plugin"
+        } else {
+            "theme"
+        };
+        let starts = self.starts(connection, context).await?;
+
+        // Goes through the same steps as the update, so it also asks
+        // WordPress.org again if the site hasn't for a while. The update then
+        // finds the same version.
+        let preview = [what, "update", "--dry-run", "--format=json"];
+        let preview = self.for_change(starts, &preview)?.value("", name)?;
+        let output = connection.run(&preview, context).await?;
+        let offer = find_json::<Vec<Offer>>(&output.stdout)
+            .into_iter()
+            .flatten()
+            .next();
+        match offer {
+            Some(offer) if offer.version == *from && offer.update_version == *to => {}
+            Some(_) => return Err(changed_since()),
+            None => {
+                return Err(match why_no_update(&output) {
+                    Some(reason) => refused_because(reason),
+                    None => changed_since(),
+                });
+            }
+        }
+
+        let output = self
+            .change(starts, &[what, "update"], &[name], connection, context)
+            .await?;
+        let after = self.version(kind, name, connection, context).await;
+        let after = after.map_err(after_a_change)?;
+        // Some name another version inside than the one they are offered as.
+        if after.as_ref().is_some_and(|version| version != from) {
+            return Ok(NoInput {});
+        }
+        let reason = why_no_update(&output);
+        let said_done = String::from_utf8_lossy(&output.stderr).contains("Success: Updated 1");
+        Err(match (after, said_done) {
+            (Some(_), false) => reason.map_or_else(|| refused(Some(&output)), refused_because),
+            (Some(_), true) => partial(
+                "WordPress says it made the update, but the version is still the same.".to_owned(),
+            ),
+            (None, _) => partial(format!(
+                "The {what} is gone after a failed update. {}",
+                reason.unwrap_or("Install it again in the WordPress dashboard.")
+            )),
+        })
+    }
+
+    async fn version(
+        &self,
+        kind: Kind,
+        name: &str,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<Option<String>> {
+        Ok(match kind {
+            Kind::Plugin => {
+                let list = self.plugins(connection, context).await?.plugins;
+                let mut found = list.into_iter().filter(|plugin| plugin.file == name);
+                found.next().map(|plugin| plugin.version)
+            }
+            Kind::Theme => {
+                let list = self.themes(connection, context).await?.themes;
+                let mut found = list.into_iter().filter(|theme| theme.folder == name);
+                found.next().map(|theme| theme.version)
+            }
+        })
+    }
+
     /// Whether a change can load the plugins and the theme, which lets plugins
     /// set things up and clean up. If they keep WordPress from starting,
     /// switching them must work without.
@@ -182,16 +282,20 @@ impl Site {
         connection: &SshConnection,
         context: &RunContext,
     ) -> Result<Output> {
-        let mut command = if starts {
-            self.wp_with_plugins(words)?
-        } else {
-            self.wp(words)?
-        };
+        let mut command = self.for_change(starts, words)?;
         for name in names {
             command = command.value("", name)?;
         }
         let output = connection.run(&command.finishes(), context).await;
         output.map_err(after_a_change)
+    }
+
+    fn for_change(&self, starts: bool, words: &[&'static str]) -> Result<Command> {
+        if starts {
+            self.wp_with_plugins(words)
+        } else {
+            self.wp(words)
+        }
     }
 
     async fn refuse_a_network(
@@ -202,7 +306,7 @@ impl Site {
         if self.is_multisite(connection, context).await? {
             return Err(WpKeepError::harmless(
                 ErrorCode::Unsupported,
-                "This is a network of several sites. WPKeep can't switch its plugins and themes yet.",
+                "This is a network of several sites. WPKeep can't change its plugins and themes yet.",
             ));
         }
         Ok(())
@@ -236,13 +340,44 @@ fn refused(output: Option<&Output>) -> WpKeepError {
     )
 }
 
+fn refused_because(reason: &str) -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::WordpressError,
+        format!("WordPress didn't make this change. {reason}"),
+    )
+}
+
+/// Recognizes the usual reasons by their text. The text itself goes nowhere.
+/// A site in another language gives none of them.
+fn why_no_update(output: &Output) -> Option<&'static str> {
+    let text = String::from_utf8_lossy(&output.stderr);
+    let says = |part: &str| text.contains(part);
+    if says("Download failed") {
+        Some("The download failed. A paid one may need its licence renewed.")
+    } else if says("Could not copy file")
+        || says("Could not create directory")
+        || says("Could not remove the old")
+        || says("Unable to connect to the filesystem")
+    {
+        Some("This account may not write to the site's folders, or the disk is full.")
+    } else if says("package could not be installed") || says("Incompatible Archive") {
+        Some("The download isn't a package that WordPress can use.")
+    } else if says("requires PHP version") {
+        Some("The new version needs a newer PHP.")
+    } else if says("VCS checkout") {
+        Some("It is under version control, so it is updated from there.")
+    } else {
+        None
+    }
+}
+
+fn partial(message: String) -> WpKeepError {
+    WpKeepError::new(ErrorCode::PartialFailure, Effect::Partial, message)
+}
+
 fn partly_done(left: usize, output: Option<&Output>) -> WpKeepError {
     let message = format!("{left} of the plugins could not be switched.");
-    WpKeepError::new(
-        ErrorCode::PartialFailure,
-        Effect::Partial,
-        with_reason(&message, output),
-    )
+    partial(with_reason(&message, output))
 }
 
 fn with_reason(message: &str, output: Option<&Output>) -> String {

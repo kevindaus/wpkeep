@@ -777,7 +777,7 @@ test("tells the truth about each site", async () => {
   expect(await screen.findByText("Deactivated Yoast SEO on 2 sites")).toBeTruthy();
   expect(results()).toEqual([
     "BrokenDoneWordPress couldn't start on this site.",
-    "NeverPlease check. Lost contact. The site shows no change so far.",
+    "NeverPlease check. Lost contact. The site shows no finished change so far.",
     "RefusedNothing changed. WordPress refused.",
     "LostDone",
   ]);
@@ -802,4 +802,45 @@ test("stops before the next sites and finishes the ones that began", async () =>
   expect(await screen.findByText("Deactivated Yoast SEO on 3 sites")).toBeTruthy();
   expect(screen.getByText("2 sites not started.")).toBeTruthy();
   expect(changes()).toHaveLength(3);
+});
+
+test("updates to the versions that were shown, and asks for a backup first", async () => {
+  const versions = new Map([["Shop", "24.1"], ["Studio", "24.2"], ["Yard", "24.1"]]);
+  const software = (name: string) => ({
+    ...lists(name),
+    plugins: [
+      {
+        ...yoast,
+        active: true,
+        version: versions.get(name),
+        update: versions.get(name) === "24.1" ? "24.2" : null,
+      },
+    ],
+    problem: null,
+  });
+  const updates: unknown[] = [];
+  core({
+    site_list: () => [...versions.keys()].map((name) => ({ ...site, id: name, name })),
+    software_list: () => [...versions.keys()].map(software),
+    operation_confirm: () => "token",
+    operation_run: (args) => {
+      const { site, operation, input } = args as Record<string, string>;
+      if (operation !== "plugins.update") return { result: software(site ?? "") };
+      updates.push([site, input]);
+      if (site === "Yard") failWith("WORDPRESS_ERROR", "The download failed.")();
+      versions.set(site ?? "", "24.2");
+      return { result: {} };
+    },
+  });
+  await selectAll("plugin: yoast");
+  click("Update (2)");
+  expect(screen.getByText(/Make sure you have a backup/)).toBeTruthy();
+  const planned = screen.getByRole("list", { name: "Sites that will change" });
+  expect(planned.textContent).toBe("Shop24.1 to 24.2Yard24.1 to 24.2");
+  click("Update on 2 sites");
+  expect(await screen.findByText("Updated Yoast SEO on 1 site")).toBeTruthy();
+  const input = { name: yoast.file, from: "24.1", to: "24.2" };
+  expect(updates).toEqual([["Shop", input], ["Yard", input]]);
+  expect(results()).toEqual(["YardNothing changed. The download failed.", "ShopDone"]);
+  expect(screen.queryByRole("button", { name: "Put back as before" })).toBeNull();
 });

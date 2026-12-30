@@ -51,7 +51,7 @@ async function change({ site, goal }: Task, read: SoftwareReader["read"]): Promi
     const problem = now.problem ?? undefined;
     if (isReached(goal, now)) return { state: "done", problem, back };
     const message = `${failure ?? "The site doesn't show the change."} ${
-      back ? "A part of it happened." : "The site shows no change so far."
+      back ? "A part of it happened." : "The site shows no finished change so far."
     }`;
     return { state: "unsure", message, problem, back };
   } catch (problem) {
