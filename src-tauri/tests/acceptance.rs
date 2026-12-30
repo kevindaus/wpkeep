@@ -58,6 +58,8 @@ async fn add(app: &Backend, name: &str, adapter: &FakeAdapter) -> (SiteId, Profi
         url: format!("https://{name}.example.com"),
         environment: Environment::Production,
         linked_site: None,
+        category: None,
+        tags: Vec::new(),
     };
     let site = app.connections.add_site(details).await.unwrap().id;
     let profile = app

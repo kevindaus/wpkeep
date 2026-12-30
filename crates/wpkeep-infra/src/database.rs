@@ -12,6 +12,7 @@ const MIGRATIONS: &[M<'_>] = &[
     M::up(include_str!("migrations/002_operation_runs.sql")),
     M::up(include_str!("migrations/003_host_keys.sql")),
     M::up(include_str!("migrations/004_own_key.sql")),
+    M::up(include_str!("migrations/005_tags_and_categories.sql")),
 ];
 
 /// WPKeep's own data file. Clones share one connection.
@@ -135,6 +136,28 @@ mod tests {
     #[test]
     fn migrations_are_valid() {
         Migrations::from_slice(MIGRATIONS).validate().unwrap();
+    }
+
+    #[tokio::test]
+    async fn sites_from_before_tags_stay() {
+        use wpkeep_core::contracts::SiteStore;
+        let mut old = Connection::open_in_memory().unwrap();
+        Migrations::from_slice(MIGRATIONS)
+            .to_version(&mut old, 4)
+            .unwrap();
+        old.execute(
+            "INSERT INTO sites VALUES
+             ('6f2c1f0e-7a3b-4c55-9d0e-0a1b2c3d4e5f', 'Bakery', 'https://example.com', 'production',
+              NULL, NULL, '[\"ssh\"]',
+              '{\"allow_sensitive\":true,\"allow_change\":true,\"allow_destructive\":true,\"confirm_every_change\":true}',
+              0)",
+            [],
+        )
+        .unwrap();
+        let sites = Database::prepare(old).unwrap().sites().await.unwrap();
+        assert_eq!(sites[0].name, "Bakery");
+        assert_eq!(sites[0].category, None);
+        assert!(sites[0].tags.is_empty());
     }
 
     #[cfg(unix)]

@@ -71,6 +71,9 @@ export function SiteCard({ site, others, kinds }: Props) {
             {site.url} · {environments[site.environment]}
             {linked && ` · Related to ${linked.name}`}
           </p>
+          {(site.category || site.tags.length > 0) && (
+            <p>{[site.category, ...site.tags].filter(Boolean).join(", ")}</p>
+          )}
           {site.found_address && !sameAddress(site.found_address, site.url) && (
             <p>WordPress says its address is {site.found_address}. Is this the right site?</p>
           )}

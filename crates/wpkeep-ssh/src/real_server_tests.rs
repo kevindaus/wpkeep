@@ -286,6 +286,8 @@ async fn real_server_works_through_the_whole_app() {
             url: "https://tricky.test".to_owned(),
             environment: Environment::Production,
             linked_site: None,
+            category: None,
+            tags: Vec::new(),
         })
         .await
         .unwrap()

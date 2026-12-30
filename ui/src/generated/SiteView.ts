@@ -3,7 +3,7 @@ import type { ConnectionStatus } from "./ConnectionStatus";
 import type { Environment } from "./Environment";
 import type { ProfileView } from "./ProfileView";
 
-export type SiteView = { id: string, name: string, url: string, environment: Environment, linked_site: string | null, paused: boolean, status: ConnectionStatus, 
+export type SiteView = { id: string, name: string, url: string, environment: Environment, linked_site: string | null, category: string | null, tags: Array<string>, paused: boolean, status: ConnectionStatus, 
 /**
  * The address that WordPress itself gave, once it was reached.
  */

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use rusqlite::{Row, params};
 use wpkeep_core::contracts::{ConnectionProfile, ProfileId, Result, Site, SiteId, SiteStore};
@@ -15,8 +17,9 @@ impl SiteStore for Database {
         self.with(move |sql| {
             sql.execute(
                 "INSERT INTO sites
-                     (id, name, url, environment, linked_site, identity, adapter_order, policy, paused)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     (id, name, url, environment, linked_site, identity, adapter_order, policy, paused,
+                      category)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (id) DO UPDATE SET
                      name = excluded.name,
                      url = excluded.url,
@@ -25,7 +28,8 @@ impl SiteStore for Database {
                      identity = excluded.identity,
                      adapter_order = excluded.adapter_order,
                      policy = excluded.policy,
-                     paused = excluded.paused",
+                     paused = excluded.paused,
+                     category = excluded.category",
                 params![
                     site.id.to_string(),
                     site.name,
@@ -36,8 +40,15 @@ impl SiteStore for Database {
                     json(&site.adapter_order)?,
                     json(&site.policy)?,
                     site.paused,
+                    site.category,
                 ],
             )?;
+            let id = site.id.to_string();
+            sql.execute("DELETE FROM site_tags WHERE site_id = ?1", [&id])?;
+            let mut add = sql.prepare("INSERT INTO site_tags (site_id, tag) VALUES (?1, ?2)")?;
+            for tag in &site.tags {
+                add.execute([&id, tag])?;
+            }
             Ok(())
         })
         .await
@@ -45,14 +56,23 @@ impl SiteStore for Database {
 
     async fn sites(&self) -> Result<Vec<Site>> {
         self.with(|sql| {
+            let mut tags = HashMap::<String, Vec<String>>::new();
+            let mut statement = sql.prepare("SELECT site_id, tag FROM site_tags ORDER BY tag")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                tags.entry(row.get(0)?).or_default().push(row.get(1)?);
+            }
+
             let mut statement = sql.prepare(
-                "SELECT id, name, url, environment, linked_site, identity, adapter_order, policy, paused
+                "SELECT id, name, url, environment, linked_site, identity, adapter_order, policy, paused,
+                        category
                  FROM sites ORDER BY name COLLATE NOCASE, id",
             )?;
             let mut rows = statement.query([])?;
             let mut sites = Vec::new();
             while let Some(row) = rows.next()? {
-                sites.push(site(row)?);
+                let tags = tags.remove(&row.get::<_, String>(0)?).unwrap_or_default();
+                sites.push(site(row, tags)?);
             }
             Ok(sites)
         })
@@ -125,7 +145,7 @@ impl SiteStore for Database {
     }
 }
 
-fn site(row: &Row<'_>) -> Result<Site, StorageError> {
+fn site(row: &Row<'_>, tags: Vec<String>) -> Result<Site, StorageError> {
     Ok(Site {
         id: from_word(row.get(0)?)?,
         name: row.get(1)?,
@@ -136,6 +156,8 @@ fn site(row: &Row<'_>) -> Result<Site, StorageError> {
         adapter_order: from_json(row.get(6)?)?,
         policy: from_json(row.get(7)?)?,
         paused: row.get(8)?,
+        category: row.get(9)?,
+        tags,
     })
 }
 

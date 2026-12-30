@@ -54,6 +54,8 @@ fn details(name: &str) -> SiteDetails {
         url: "https://example.com".to_owned(),
         environment: Environment::Production,
         linked_site: None,
+        category: None,
+        tags: Vec::new(),
     }
 }
 
@@ -433,6 +435,8 @@ async fn removing_a_site_leaves_no_trace_and_does_not_touch_others() {
     let b = manager
         .add_site(SiteDetails {
             linked_site: Some(a),
+            category: None,
+            tags: Vec::new(),
             ..details("B")
         })
         .await
@@ -489,6 +493,25 @@ async fn a_site_that_becomes_production_gets_its_protection() {
     assert!(!site.policy.confirm_every_change);
     let site = manager.update_site(site.id, details("A")).await.unwrap();
     assert!(site.policy.confirm_every_change);
+}
+
+#[tokio::test]
+async fn a_category_keeps_the_spelling_of_other_sites() {
+    let manager = World::new().manager().await;
+    let named = |name: &str, category: &str| SiteDetails {
+        category: Some(category.to_owned()),
+        tags: vec!["Live".to_owned()],
+        ..details(name)
+    };
+    let a = manager.add_site(named("A", "RunCloud")).await.unwrap();
+    assert_eq!(a.tags, ["live"]);
+    let b = manager.add_site(named("B", "runcloud")).await.unwrap();
+    assert_eq!(b.category.as_deref(), Some("RunCloud"));
+
+    // The only site in a category can change its spelling.
+    manager.update_site(b.id, details("B")).await.unwrap();
+    let a = manager.update_site(a.id, named("A", "Runcloud")).await;
+    assert_eq!(a.unwrap().category.as_deref(), Some("Runcloud"));
 }
 
 #[tokio::test]

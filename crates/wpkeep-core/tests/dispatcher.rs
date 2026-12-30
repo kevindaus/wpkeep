@@ -101,6 +101,8 @@ impl World {
             url: "https://example.com".to_owned(),
             environment,
             linked_site: None,
+            category: None,
+            tags: Vec::new(),
         };
         let site = manager.add_site(details).await.unwrap().id;
         let mut profiles = Vec::new();

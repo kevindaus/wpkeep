@@ -4,4 +4,4 @@ import type { Environment } from "./Environment";
 /**
  * What the user enters about a site.
  */
-export type SiteForm = { name: string, url: string, environment: Environment, linked_site: string | null, };
+export type SiteForm = { name: string, url: string, environment: Environment, linked_site: string | null, category: string | null, tags: Array<string>, };
