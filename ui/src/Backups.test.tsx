@@ -43,6 +43,7 @@ const settings: BackupSettingsView = {
     leave_out: ["cache"],
     leave_out_tables: [],
     schedule: { every: "never" },
+    before_update: true,
     keep: 7,
   },
   is_own: false,
@@ -90,7 +91,7 @@ test("the first backup starts only once the recovery code is saved", async () =>
   expect(called(calls, "backup_start")).toEqual([]);
 
   fireEvent.click(await button("I saved it, back up now"));
-  await waitFor(() => expect(called(calls, "backup_start")).toEqual([{ site: "site-1" }]));
+  await waitFor(() => expect(called(calls, "backup_start")).toEqual([{ site: "site-1", beforeUpdate: false }]));
   expect(screen.queryByText("AAAA-BBBB")).toBeNull();
 
   // From now on, one click is enough.
@@ -210,6 +211,7 @@ test("a schedule for all sites needs a saved code first", async () => {
   pick("When", "week");
   pick("Day", "2");
   pick("Time", "21:30");
+  fireEvent.click(screen.getByLabelText(/^Also before WPKeep updates/));
   pick("How many to keep for each site", "3");
   pick("Folders inside wp-content, one on each line", " /cache/ \n\nold copies\n");
   pick("Tables of the database, one on each line", "*_logs");
@@ -227,6 +229,7 @@ test("a schedule for all sites needs a saved code first", async () => {
         leave_out: ["cache", "old copies"],
         leave_out_tables: ["*_logs"],
         schedule: { every: "week", day: 2, at: 1290 },
+        before_update: false,
         keep: 3,
       },
     },

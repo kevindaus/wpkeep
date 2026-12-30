@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 
-import { type Change, plan } from "./changes";
+import { backsUp, type Change, plan } from "./changes";
+import { recoveryCode } from "./core";
 import { Icon, type IconName } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
 import type { ListedSite } from "./search";
+import { RecoveryCode } from "./RecoveryCode";
 import { SheetHeader } from "./SheetHeader";
 import { type Row, type Task, useChanges } from "./useChanges";
 import type { SoftwareReader } from "./useSoftware";
@@ -21,6 +23,7 @@ interface Props {
 
 const states: Record<Row["state"], string> = {
   waiting: "Waiting",
+  backing_up: "Backing up…",
   working: "Working…",
   done: "Done",
   failed: "Nothing changed",
@@ -30,6 +33,7 @@ const states: Record<Row["state"], string> = {
 
 const icons: Record<Row["state"], [icon: IconName, color: string]> = {
   waiting: ["dots", "text-ink-muted"],
+  backing_up: ["spinner", "spin text-ink-muted"],
   working: ["spinner", "spin text-ink-muted"],
   done: ["check", "text-success"],
   failed: ["alert", "text-danger"],
@@ -45,6 +49,7 @@ const names = {
   update: { ask: "Update", done: "Updated" },
   activate: { ask: "Activate", done: "Activated" },
   deactivate: { ask: "Deactivate", done: "Deactivated" },
+  backup: { ask: "Back up", done: "Backed up" },
 };
 
 /** Asks, changes the sites one by one, and says how each one ended. */
@@ -52,6 +57,7 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
   // What the user sees is what happens, whatever is read in the meantime.
   const [plans] = useState(() => sites.map((site) => ({ site, plan: plan(site, change) })));
   const [undoing, setUndoing] = useState(false);
+  const [asksForCode, setAsksForCode] = useState(false);
   const { rows, running, start, stop } = useChanges(read);
   const heading = useRef<HTMLHeadingElement>(null);
 
@@ -59,26 +65,47 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
   useEffect(() => onRunning(running), [onRunning, running]);
 
   const all = change.target === "all";
-  const what = change.target === "all" ? "all plugins" : change.target.label;
+  const onlyBackup = change.verb === "backup";
   const verb = names[change.verb];
+  const what =
+    change.target === "all" ? "all plugins" : change.target === "site" ? "" : change.target.label;
+  /** A backup is about the site, and the rest about something on it. */
+  const title = (word: string) => [word, what].filter(Boolean).join(" ");
   const tasks = plans.flatMap(({ site, plan }): Task[] =>
     "goal" in plan
-      ? [{ site: site.id, name: site.name, live: site.environment === "production", ...plan }]
+      ? [{ site: site.id, name: site.name, live: site.environment === "production", backsUp: backsUp(site, change), ...plan }]
       : [],
   );
   const skipped = plans.flatMap(({ site, plan }) =>
     "skip" in plan ? [{ id: site.id, name: site.name, reason: plan.skip }] : [],
   );
   const live = tasks.filter((task) => task.live).length;
+  const unsafe = change.verb === "update" ? tasks.filter((task) => !task.backsUp).length : 0;
+
+  /** Nobody could open the backups without a saved code. */
+  async function begin() {
+    if (tasks.some((task) => task.backsUp)) {
+      const isSaved = await recoveryCode().then(
+        (code) => code.is_saved,
+        () => false,
+      );
+      if (!isSaved) return setAsksForCode(true);
+    }
+    await start(tasks);
+  }
 
   if (rows.length === 0) {
     return (
       <div className="sheet">
-        <SheetHeader title={`${verb.ask} ${what}?`} heading={heading}>
+        <SheetHeader title={onlyBackup ? `Back up ${count(tasks.length, "site")}?` : `${title(verb.ask)}?`} heading={heading}>
           <p className="text-ink-muted">
             {tasks.length > 0
-              ? `${count(tasks.length, "site")} will change, ${live === 0 ? "none" : live} of them live.`
-              : "None of the selected sites can change."}
+              ? onlyBackup
+                ? "Nothing changes on the sites. The backups are kept on this computer."
+                : `${count(tasks.length, "site")} will change, ${live === 0 ? "none" : live} of them live.`
+              : onlyBackup
+                ? "None of the selected sites can be backed up."
+                : "None of the selected sites can change."}
           </p>
         </SheetHeader>
         <div className="sheet-body" tabIndex={0}>
@@ -87,11 +114,27 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
               Shops, forms and security plugins stop working until they are activated again.
             </Warning>
           )}
-          {change.verb === "update" && tasks.length > 0 && (
+          {asksForCode && (
+            <RecoveryCode
+              next={onlyBackup ? "back up now" : "start the update"}
+              onSaved={() => {
+                setAsksForCode(false);
+                void start(tasks);
+              }}
+              onClose={() => setAsksForCode(false)}
+            />
+          )}
+          {unsafe > 0 && (
             <Warning>
-              WPKeep doesn't make a backup before an update yet, and an update can't be undone. Make
-              sure you have a recent one.
+              Backups before updates are off for {count(unsafe, "site")}. An update can't be undone
+              there, so make sure you have a recent backup.
             </Warning>
+          )}
+          {change.verb === "update" && unsafe < tasks.length && (
+            <p>
+              WPKeep backs up {unsafe > 0 ? "the other sites" : "each site"} first. If that doesn't
+              work, the site isn't updated.
+            </p>
           )}
           {change.verb === "activate" && change.target.kind === "theme" && tasks.length > 0 && (
             <Warning>
@@ -100,7 +143,7 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
             </Warning>
           )}
           {tasks.length > 0 && (
-            <ul className="section outcomes" aria-label="Sites that will change">
+            <ul className="section outcomes" aria-label={onlyBackup ? "Sites to back up" : "Sites that will change"}>
               {tasks.map((task) => (
                 <li key={task.site}>
                   <p className="font-medium">{task.name}</p>
@@ -127,9 +170,11 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
           {tasks.length > 0 && (
             <button
               className={`btn btn-block ${change.verb === "deactivate" ? "btn-danger" : "btn-primary"}`}
-              onClick={() => void start(tasks)}
+              disabled={asksForCode}
+              onClick={() => void begin()}
             >
-              {verb.ask} on {count(tasks.length, "site")}
+              {verb.ask} {!onlyBackup && "on "}
+              {count(tasks.length, "site")}
             </button>
           )}
           <button className={tasks.length > 0 ? "btn" : "btn btn-block"} onClick={onClose}>
@@ -144,7 +189,8 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
     rows.filter(({ state }) => wanted.includes(state)).length;
   const broken = rows.filter((row) => row.problem).length;
   const back = rows.flatMap((row): Task[] => (row.back ? [{ ...row, goal: row.back }] : []));
-  const finished = undoing ? "Put back as before" : `${verb.done} ${what}`;
+  const finished = undoing ? "Put back as before" : title(verb.done);
+  const backingUp = number("backing_up") > 0;
 
   function putBack() {
     setUndoing(true);
@@ -158,8 +204,8 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
           running
             ? undoing
               ? "Putting back as before"
-              : `${verb.ask} ${what}`
-            : `${finished} on ${count(number("done"), "site")}`
+              : title(verb.ask)
+            : `${finished}${onlyBackup ? "" : " on"} ${count(number("done"), "site")}`
         }
       >
         <p role="status" className="text-ink-muted">
@@ -201,8 +247,8 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
       </div>
       <footer className="sheet-foot">
         {running ? (
-          <button className="btn btn-block" disabled={number("waiting") === 0} onClick={stop}>
-            Stop after the current sites
+          <button className="btn btn-block" disabled={number("waiting") === 0 && !backingUp} onClick={stop}>
+            {backingUp ? "Stop" : "Stop after the current sites"}
           </button>
         ) : (
           <>

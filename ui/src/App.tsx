@@ -11,6 +11,7 @@ import { SitePage } from "./SitePage";
 import { TabBar } from "./TabBar";
 import { Updates } from "./Updates";
 import { useAction } from "./useAction";
+import { useBackupOverview } from "./useBackupOverview";
 import { useSoftware } from "./useSoftware";
 import { useTabs } from "./useTabs";
 import { VaultGate } from "./VaultGate";
@@ -24,6 +25,7 @@ export function App() {
   const [newest, setNewest] = useState<{ id: string; login: Login }>();
   const tabs = useTabs();
   const software = useSoftware();
+  const backups = useBackupOverview();
   const { error, run } = useAction();
   const [failure, setFailure] = useState<string>();
 
@@ -47,8 +49,8 @@ export function App() {
   }, [fail, readSites, readVault]);
 
   const listed = useMemo(
-    () => sites?.map((site) => ({ ...site, software: software.sites.get(site.id) })),
-    [sites, software.sites],
+    () => sites?.map((site) => ({ ...site, software: software.sites.get(site.id), backup: backups.get(site.id) })),
+    [sites, software.sites, backups],
   );
 
   if (failure) {

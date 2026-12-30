@@ -1,6 +1,6 @@
 # 21. Copy sites over SSH into encrypted files on this computer
 
-Accepted, 30 December 2026, as part of the backup plan. Backups before updates and restoring come in later steps.
+Accepted, 30 December 2026, as part of the backup plan. Restoring comes in a later step.
 
 ## Context
 
@@ -36,6 +36,12 @@ An update that goes wrong can't be undone without a backup. A backup holds every
 - At most three scheduled backups run at once, on different servers. This is the one exception to ADR 17: they log in without the user opening the site. Connections that they opened are closed again.
 - Old backups are deleted only after a new one is complete and checked. Those that the user keeps forever, those whose disk is away and the newest of each kind always stay.
 
+**Before updates**
+
+- Unless the user turns it off, WPKeep backs up each site just before it updates a plugin or theme there. If the backup isn't complete and checked, that site isn't updated. The other sites go on.
+- **Stop** cancels the backups that run and starts no further update. An update that already began still finishes.
+- The interface puts the two together. The core's update itself doesn't ask for a backup, because the user can turn it off.
+
 ## Alternatives
 
 - Encrypt with the vault's key alone. A broken computer would then take every backup with it.
@@ -48,6 +54,7 @@ An update that goes wrong can't be undone without a backup. A backup holds every
 
 - Backups need SSH and WP-CLI. Sites connected in another way have none yet.
 - Each backup is a full copy, so it takes time and space. WPKeep stops before less than 512 MB is free on this computer.
+- Each update makes its own full copy, also when several plugins are updated one after the other. These count towards how many stay.
 - Tables that don't support transactions (MyISAM) can change while they are copied. Files and database are also not from exactly the same moment.
 - If a database serves several sites, all of its tables are copied.
 - Whoever has the recovery code and the files can read every backup. Whoever loses both the password store and the code can read none.

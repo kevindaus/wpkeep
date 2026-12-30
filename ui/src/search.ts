@@ -1,5 +1,6 @@
 // Finds sites. Nothing here talks to a server.
 import type { Plugin } from "./generated/Plugin";
+import type { SiteBackupView } from "./generated/SiteBackupView";
 import type { SiteView } from "./generated/SiteView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { Theme } from "./generated/Theme";
@@ -17,7 +18,7 @@ export interface Software {
 }
 
 /** Without `software`, nobody knows what the site has. */
-export type ListedSite = SiteView & { software?: Software };
+export type ListedSite = SiteView & { software?: Software; backup?: SiteBackupView };
 
 const PREFIXES = ["plugin", "theme", "tag", "category"] as const;
 type Prefix = (typeof PREFIXES)[number];
@@ -32,7 +33,7 @@ export type Chip =
   | { kind: "tag" | "category"; value: string }
   /** The value is WordPress's own name, such as `astra`. */
   | { kind: "plugin" | "theme"; value: string; label: string }
-  | { kind: "attention" | "updates"; value: "" };
+  | { kind: "attention" | "updates" | "no_backup"; value: "" };
 
 export interface Search {
   chips: Chip[];
@@ -47,6 +48,7 @@ export const sameChip = (a: Chip, b: Chip) => a.kind === b.kind && a.value === b
 export function chipName(chip: Chip): string {
   if (chip.kind === "attention") return "Needs attention";
   if (chip.kind === "updates") return "Updates";
+  if (chip.kind === "no_backup") return "Backup due";
   const word = shownAs[chip.kind];
   const kind = word[0]?.toUpperCase() + word.slice(1);
   return `${kind}: ${"label" in chip ? chip.label : chip.value || "none"}`;
@@ -111,9 +113,18 @@ export function updatesOf({ software }: ListedSite): number {
   return items.length + (software.info?.wordpress_update ? 1 : 0);
 }
 
+/** A week, and time for a weekly backup to finish. */
+const RECENT = 8 * 24 * 60 * 60 * 1000;
+
+/** Not true before WPKeep has looked at the backups. */
+export const lacksBackup = ({ backup }: ListedSite) =>
+  backup !== undefined &&
+  (backup.last_at === null || Date.now() - Date.parse(backup.last_at) > RECENT);
+
 function hasChip(site: ListedSite, chip: Chip): boolean {
   if (chip.kind === "attention") return needsAttention(site.status) || Boolean(site.software?.problem);
   if (chip.kind === "updates") return updatesOf(site) > 0;
+  if (chip.kind === "no_backup") return lacksBackup(site);
   if (chip.kind === "tag") return site.tags.includes(chip.value);
   if (chip.kind === "category") return (site.category ?? "") === chip.value;
   return installed(site, chip.kind).some((item) => item.value === chip.value);

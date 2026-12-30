@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, test, vi } from "vitest";
 
 import { App } from "./App";
+import type { SiteBackupView } from "./generated/SiteBackupView";
 import type { SiteView } from "./generated/SiteView";
 
 afterEach(async () => {
@@ -58,6 +59,11 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
     site_list: () => [site],
     connection_log: () => [],
     software_list: () => [],
+    backup_list: () => [],
+    backup_overview: () => [],
+    backup_start: (args) => `backup of ${(args as { site: string }).site}`,
+    backup_wait: () => null,
+    recovery_code: () => ({ code: "AAAA-BBBB", is_saved: true }),
     // Opening a connected site reads it. This one has nothing installed.
     operation_run: () => ({
       result: {
@@ -864,7 +870,7 @@ test("stops before the next sites and finishes the ones that began", async () =>
   expect(changes()).toHaveLength(3);
 });
 
-test("updates to the versions that were shown, and asks for a backup first", async () => {
+test("backs up each site and updates it to the version that was shown", async () => {
   const versions = new Map([["Shop", "24.1"], ["Studio", "24.2"], ["Yard", "24.1"]]);
   const software = (name: string) => ({
     ...lists(name),
@@ -879,7 +885,10 @@ test("updates to the versions that were shown, and asks for a backup first", asy
     problem: null,
   });
   const updates: unknown[] = [];
-  core({
+  let isSaved = false;
+  const calls = core({
+    recovery_code: () => ({ code: "AAAA-BBBB", is_saved: isSaved }),
+    recovery_code_saved: () => void (isSaved = true),
     site_list: () => [...versions.keys()].map((name) => ({ ...site, id: name, name })),
     software_list: () => [...versions.keys()].map(software),
     operation_confirm: () => "token",
@@ -894,15 +903,120 @@ test("updates to the versions that were shown, and asks for a backup first", asy
   });
   await selectAll("plugin: yoast");
   click("Update (2)");
-  expect(screen.getByText(/sure you have a recent one/)).toBeTruthy();
+  expect(screen.getByText(/WPKeep backs up each site first/)).toBeTruthy();
   const planned = screen.getByRole("list", { name: "Sites that will change" });
   expect(planned.textContent).toBe("Shop24.1 to 24.2Yard24.1 to 24.2");
   click("Update on 2 sites");
+  // Nobody could open a backup without the code.
+  fireEvent.click(await screen.findByRole("button", { name: "I saved it, start the update" }));
   expect(await screen.findByText("Updated Yoast SEO on 1 site")).toBeTruthy();
+  expect(calls.filter(([command]) => command === "backup_start").map(([, args]) => args)).toEqual([
+    { site: "Shop", beforeUpdate: true },
+    { site: "Yard", beforeUpdate: true },
+  ]);
   const input = { name: yoast.file, from: "24.1", to: "24.2" };
   expect(updates).toEqual([["Shop", input], ["Yard", input]]);
   expect(results()).toEqual(["YardNothing changed. The download failed.", "ShopDone"]);
   expect(screen.queryByRole("button", { name: "Put back as before" })).toBeNull();
+});
+
+/** Three sites with an update. The overview says how each is backed up. */
+function withUpdates(
+  overview: SiteBackupView[],
+  answers: Record<string, (args: unknown) => unknown> = {},
+) {
+  const updated: string[] = [];
+  const calls = core({
+    site_list: three,
+    software_list: () =>
+      three().map(({ id }) => ({
+        ...lists(id),
+        plugins: [{ ...yoast, version: "24.1", update: "25", active: true }],
+      })),
+    backup_overview: () => overview,
+    operation_confirm: () => "token",
+    operation_run: (args) => {
+      const { site, operation } = args as Record<string, string>;
+      if (operation === "plugins.update") updated.push(site ?? "");
+      return {
+        result: {
+          ...lists(site ?? ""),
+          plugins: [{ ...yoast, version: "25", update: null, active: true }],
+          problem: null,
+        },
+      };
+    },
+    ...answers,
+  });
+  return { calls, updated };
+}
+const backedUp = (site: string, days: number | null, before_update = true): SiteBackupView => ({
+  site,
+  last_at: days === null ? null : new Date(Date.now() - days * 86_400_000).toISOString(),
+  before_update,
+});
+
+test("leaves a site alone when its backup fails", async () => {
+  const { calls, updated } = withUpdates(
+    [backedUp("site-1", 1), backedUp("site-2", 1, false), backedUp("site-3", 1)],
+    {
+      backup_wait: (args) =>
+        (args as { backup: string }).backup.endsWith("site-3")
+          ? failWith("STORAGE_FAILED", "The disk is full.")()
+          : null,
+    },
+  );
+  await selectAll("plugin: yoast");
+  click("Update (3)");
+  expect(screen.getByText(/WPKeep backs up the other sites first/)).toBeTruthy();
+  expect(screen.getByText(/Backups before updates are off for 1 site\./)).toBeTruthy();
+  click("Update on 3 sites");
+  expect(await screen.findByText("Updated Yoast SEO on 2 sites")).toBeTruthy();
+  expect(updated.sort()).toEqual(["site-1", "site-2"]);
+  expect(calls.filter(([command]) => command === "backup_start")).toHaveLength(2);
+  expect(results()[0]).toBe(
+    "StudioNothing changed. It couldn't be backed up. The disk is full.",
+  );
+});
+
+test("stopping cancels the backups, and then updates nothing", async () => {
+  const ends: (() => void)[] = [];
+  const { calls, updated } = withUpdates([], {
+    backup_wait: () =>
+      new Promise((_, fail) => {
+        ends.push(() => fail({ code: "CANCELLED", message: "", action: null }));
+      }),
+    backup_cancel: () => ends.shift()?.(),
+  });
+  await selectAll("plugin: yoast");
+  click("Update (3)");
+  click("Update on 3 sites");
+  await waitFor(() => expect(ends).toHaveLength(3));
+  click("Stop");
+  expect(await screen.findByText("3 sites not started.")).toBeTruthy();
+  expect(calls.filter(([command]) => command === "backup_cancel")).toHaveLength(3);
+  expect(updated).toEqual([]);
+});
+
+test("finds the sites without a recent backup, and backs them up", async () => {
+  const { calls, updated } = withUpdates([
+    backedUp("site-1", 2),
+    backedUp("site-2", 9),
+    backedUp("site-3", null),
+  ]);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Backup due 2/ }));
+  expect(listed()).toEqual(["Shop", "Studio"]);
+  fireEvent.click(screen.getByLabelText("Select all 2"));
+  click("Back up (2)");
+  expect(screen.getByRole("heading", { name: "Back up 2 sites?" })).toBeTruthy();
+  click("Back up 2 sites");
+  expect(await screen.findByText("Backed up 2 sites")).toBeTruthy();
+  expect(calls.filter(([command]) => command === "backup_start").map(([, args]) => args)).toEqual([
+    { site: "site-2", beforeUpdate: false },
+    { site: "site-3", beforeUpdate: false },
+  ]);
+  expect(updated).toEqual([]);
 });
 
 test("shows and changes the details of the site that is selected", async () => {

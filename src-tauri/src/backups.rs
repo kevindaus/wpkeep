@@ -9,7 +9,7 @@ use std::{
 
 use jiff::ZonedDateTime;
 use time::{OffsetDateTime, macros::format_description};
-use tokio::sync::broadcast;
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio_util::sync::CancellationToken;
 use wpkeep_core::{
     connections::ConnectionManager,
@@ -31,7 +31,10 @@ use wpkeep_ssh::SshSettings;
 
 use crate::{
     backup_schedule::is_due,
-    views::{BackupProgress, BackupSettingsView, BackupStage, BackupView, RecoveryCodeView},
+    views::{
+        BackupProgress, BackupSettingsView, BackupStage, BackupView, RecoveryCodeView,
+        SiteBackupView,
+    },
 };
 
 const FOLDER: &str = "backups";
@@ -56,7 +59,8 @@ pub struct Backups {
     /// Two backups at once would slow every site on a server down.
     servers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     changes: broadcast::Sender<()>,
-    ended: broadcast::Sender<()>,
+    /// Like `changes`, without the progress of the ones that run.
+    outcomes: broadcast::Sender<()>,
     /// When the vault last kept the recovery code from a scheduled backup.
     vault_refused: Mutex<Option<Instant>>,
 }
@@ -102,7 +106,7 @@ impl Backups {
             running: Mutex::default(),
             servers: Mutex::default(),
             changes: broadcast::channel(16).0,
-            ended: broadcast::channel(16).0,
+            outcomes: broadcast::channel(16).0,
             vault_refused: Mutex::default(),
         })
     }
@@ -113,10 +117,10 @@ impl Backups {
         self.changes.subscribe()
     }
 
-    /// Says that a backup ended, so that the next one can start.
+    /// Says that a backup ended or was deleted, or that settings changed.
     #[must_use]
-    pub fn ended(&self) -> broadcast::Receiver<()> {
-        self.ended.subscribe()
+    pub fn outcomes(&self) -> broadcast::Receiver<()> {
+        self.outcomes.subscribe()
     }
 
     #[must_use]
@@ -181,6 +185,55 @@ impl Backups {
         Ok(id)
     }
 
+    /// Waits until the backup has ended. Fails if it isn't complete then.
+    pub async fn wait(&self, id: BackupId) -> Result<()> {
+        let mut outcomes = self.outcomes();
+        while self.running().contains_key(&id) {
+            // Missing one is fine, because the loop looks for itself.
+            if let Err(RecvError::Closed) = outcomes.recv().await {
+                break;
+            }
+        }
+        let backup = self.finished(id).await?;
+        match backup.state {
+            BackupState::Complete => Ok(()),
+            BackupState::Cancelled => Err(WpKeepError::harmless(
+                ErrorCode::Cancelled,
+                "The backup was cancelled.",
+            )),
+            _ => Err(WpKeepError::harmless(
+                ErrorCode::StorageFailed,
+                backup.problem.unwrap_or_default(),
+            )),
+        }
+    }
+
+    /// For the list of sites: when each was last backed up, and whether an
+    /// update makes a backup first.
+    pub async fn overview(&self) -> Result<Vec<SiteBackupView>> {
+        let settings = self.database.backup_settings().await?;
+        let usual = SavedBackupSettings::default();
+        let shared = settings.get(&None).unwrap_or(&usual);
+        let mut newest = HashMap::<SiteId, OffsetDateTime>::new();
+        for backup in self.database.all_backups().await?.iter().rev() {
+            // The disk is only asked about one file for each site.
+            if !newest.contains_key(&backup.site_id) && is_here(backup) {
+                newest.insert(backup.site_id, backup.started_at);
+            }
+        }
+        let view = |site: SiteId| SiteBackupView {
+            site,
+            last_at: newest.get(&site).copied(),
+            before_update: settings
+                .get(&Some(site))
+                .unwrap_or(shared)
+                .settings
+                .before_update,
+        };
+        let sites = self.connections.sites();
+        Ok(sites.iter().map(|one| view(one.site.id)).collect())
+    }
+
     /// Does nothing when the backup has already ended.
     pub fn cancel(&self, id: BackupId) {
         if let Some(running) = self.running().get(&id) {
@@ -216,7 +269,7 @@ impl Backups {
             let _ = std::fs::remove_dir(folder);
         }
         self.database.forget_backup(id).await?;
-        self.tell();
+        self.tell_outcome();
         Ok(())
     }
 
@@ -419,7 +472,7 @@ impl Backups {
     /// The site then uses the settings for all sites.
     pub async fn share_settings(&self, site: SiteId) -> Result<()> {
         self.database.forget_backup_settings(site).await?;
-        self.tell();
+        self.tell_outcome();
         Ok(())
     }
 
@@ -437,7 +490,7 @@ impl Backups {
         };
         change(&mut saved);
         self.database.save_backup_settings(site, saved).await?;
-        self.tell();
+        self.tell_outcome();
         Ok(())
     }
 
@@ -501,8 +554,7 @@ impl Backups {
         if backup.started_by == StartedBy::Schedule && !was_open {
             self.connections.disconnect(backup.site_id);
         }
-        self.tell();
-        let _ = self.ended.send(());
+        self.tell_outcome();
     }
 
     /// Deletes the oldest backups of a site beyond those that stay.
@@ -627,6 +679,11 @@ impl Backups {
     fn tell(&self) {
         // Nobody may be listening, as in a test.
         let _ = self.changes.send(());
+    }
+
+    fn tell_outcome(&self) {
+        self.tell();
+        let _ = self.outcomes.send(());
     }
 
     async fn finished(&self, id: BackupId) -> Result<BackupRecord> {

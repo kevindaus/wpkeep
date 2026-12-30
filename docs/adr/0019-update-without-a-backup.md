@@ -22,5 +22,5 @@ Kevin wants to update plugins and themes on several sites now. Backups come late
 ## Consequences
 
 - WPKeep shows the updates that the site itself last found. WordPress normally looks twice a day. An update that a paid plugin only reports while it is running may be missing.
-- Backups exist since ADR 21. WPKeep doesn't make one before an update yet.
+- Since ADR 21, WPKeep makes a backup before each update unless the user turns that off. The confirmation says which of the two applies.
 - There is no **Put back as before** after an update. If WordPress no longer starts, the plugin can still be deactivated.

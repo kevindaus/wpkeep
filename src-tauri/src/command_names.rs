@@ -29,6 +29,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "software_list",
     "backup_list",
     "backup_start",
+    "backup_wait",
+    "backup_overview",
     "backup_cancel",
     "backup_keep",
     "backup_delete",

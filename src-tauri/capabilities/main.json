@@ -36,6 +36,8 @@
     "allow-software-list",
     "allow-backup-list",
     "allow-backup-start",
+    "allow-backup-wait",
+    "allow-backup-overview",
     "allow-backup-cancel",
     "allow-backup-keep",
     "allow-backup-delete",

@@ -171,6 +171,15 @@ export function BackupSettings({ site, onClose }: Props) {
               <option value="week">Every week</option>
             </select>
           </Field>
+          <label className="choice">
+            <input
+              type="checkbox"
+              className="check"
+              checked={draft.settings.before_update}
+              onChange={(event) => set({ before_update: event.target.checked })}
+            />
+            Also before WPKeep updates a plugin or theme
+          </label>
           {schedule.every === "week" && (
             <Field label="Day">
               <select
@@ -291,7 +300,6 @@ export function BackupSettings({ site, onClose }: Props) {
   const problems = (loadError ?? error) && <ErrorNote>{loadError ?? error}</ErrorNote>;
   const code = asksForCode && (
     <RecoveryCode
-      isFirst={false}
       onSaved={() => {
         setAsksForCode(false);
         void save();
