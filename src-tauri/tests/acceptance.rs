@@ -153,9 +153,8 @@ async fn plugins_and_themes_are_remembered_after_a_restart() {
             .await;
         assert!(outcome.unwrap().result.is_ok());
     };
-    // Versions are not searched, so they are not kept.
-    read(SystemInfo::ID).await;
     assert!(app.software().await.unwrap().is_empty());
+    read(SystemInfo::ID).await;
     read(PluginsList::ID).await;
     assert!(app.software().await.unwrap()[0].themes.is_none());
     read(ThemesList::ID).await;
@@ -166,6 +165,7 @@ async fn plugins_and_themes_are_remembered_after_a_restart() {
     let software = app.software().await.unwrap();
     assert_eq!(software.len(), 1);
     assert_eq!(software[0].site, site);
+    assert_eq!(software[0].info.as_ref().unwrap().php_version, "ssh");
     assert_eq!(software[0].plugins.as_ref().unwrap()[0].name, "A");
     assert_eq!(software[0].themes.as_ref().unwrap()[0].folder, "b");
     assert_eq!(software[0].problem.as_deref(), Some("It broke."));

@@ -1,11 +1,14 @@
 // Finds sites. Nothing here talks to a server.
 import type { Plugin } from "./generated/Plugin";
 import type { SiteView } from "./generated/SiteView";
+import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { Theme } from "./generated/Theme";
 import { needsAttention } from "./words";
 
 /** What a site had when WPKeep last read it. */
 export interface Software {
+  /** Nothing if an older WPKeep read the site. */
+  info: SystemInfoOutput | null;
   plugins: Plugin[];
   themes: Theme[];
   read_at: string;

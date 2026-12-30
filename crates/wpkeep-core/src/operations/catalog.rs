@@ -33,6 +33,9 @@ pub struct SystemInfo;
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 pub struct SystemInfoOutput {
     pub wordpress_version: String,
+    /// A newer WordPress, if the site knows of one. WordPress looks for it
+    /// itself, about twice a day.
+    pub wordpress_update: Option<String>,
     pub php_version: String,
     pub php_source: PhpSource,
     pub multisite: bool,
@@ -51,6 +54,9 @@ pub enum PhpSource {
 impl Validate for SystemInfoOutput {
     fn validate(&self) -> Result<(), String> {
         short_text("WordPress version", &self.wordpress_version, 32)?;
+        if let Some(update) = &self.wordpress_update {
+            short_text("WordPress update", update, 32)?;
+        }
         short_text("PHP version", &self.php_version, 64)
     }
 }

@@ -173,6 +173,11 @@ PHP
   chown -R site: "$folder"
   wp_as site plugin activate "--path=$folder" good slow breaks missing
   wp_as site plugin list "--path=$folder"
+  # What WordPress notes after asking WordPress.org.
+  wp_as site eval "--path=$folder" 'set_site_transient("update_core", (object) [
+    "updates" => [(object) ["response" => "upgrade", "current" => "7.0.9", "version" => "7.0.9"],
+      (object) ["response" => "autoupdate", "current" => "7.0.8", "version" => "7.0.8"]],
+    "last_checked" => time(), "version_checked" => get_bloginfo("version"), "translations" => []]);'
   wp_as site theme list "--path=$folder"
 done
 

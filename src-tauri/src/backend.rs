@@ -19,7 +19,7 @@ use wpkeep_core::{
         ErrorCode, ExecuteOptions, Operation, OperationId, Outcome, ProfileId, Result, RunStore,
         SecretBytes, ServerAddress, SiteId, VaultStatus, WpKeepError,
     },
-    operations::{Dispatcher, PluginsList, Registry, SiteCheck, ThemesList},
+    operations::{Dispatcher, PluginsList, Registry, SiteCheck, SystemInfo, ThemesList},
 };
 use wpkeep_infra::{Database, EncryptedCredentials, OsVault, PassphraseVault, SavedAnswer};
 
@@ -52,13 +52,13 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
     #[cfg(feature = "fake-adapters")]
     {
         use serde_json::json;
-        use wpkeep_core::operations::SystemInfo;
         use wpkeep_testkit::FakeAdapter;
 
         let _ = host_keys;
         let fake = |kind| {
             let info = json!({
                 "wordpress_version": "7.0",
+                "wordpress_update": "7.0.1",
                 "php_version": "8.4.1",
                 "php_source": "website",
                 "multisite": false
@@ -362,7 +362,13 @@ impl Backend {
 }
 
 fn is_kept(operation: &OperationId) -> bool {
-    [PluginsList::ID, ThemesList::ID, SiteCheck::ID].contains(operation)
+    [
+        SystemInfo::ID,
+        PluginsList::ID,
+        ThemesList::ID,
+        SiteCheck::ID,
+    ]
+    .contains(operation)
 }
 
 fn read_key_file(path: &Path) -> Result<SecretBytes> {
