@@ -53,6 +53,7 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
     update_check: () => null,
     vault_status: () => "ready",
     site_list: () => [site],
+    connection_log: () => [],
   };
   mockIPC(
     (command, args) => {
@@ -388,4 +389,20 @@ test("lists versions and plugins as plain text, until the connection breaks", as
   sites = [{ ...site, status: "action_needed" }];
   await emit("sites-changed");
   await waitFor(() => expect(screen.queryByRole("row")).toBeNull());
+});
+
+test("shows the steps of connecting while they happen", async () => {
+  let lines = [{ at: "2026-12-30T01:00:00Z", kind: "step", text: "Logged in." }];
+  core({ connection_log: () => lines });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Test SSH" }));
+  const log = await screen.findByRole("log", { name: "Connection log for SSH" });
+  expect(within(log).getByText(/Logged in\./)).toBeTruthy();
+
+  lines = [...lines, { at: "2026-12-30T01:00:01Z", kind: "failed", text: "<b>PHP</b> stopped." }];
+  await emit("sites-changed");
+  expect(await within(log).findByText(/<b>PHP<\/b> stopped\./)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Hide log" }));
+  expect(screen.queryByRole("log")).toBeNull();
 });

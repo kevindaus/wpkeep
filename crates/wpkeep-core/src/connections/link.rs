@@ -15,10 +15,11 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Inner, OtherSite, identity};
+use super::{Inner, LogKind, OtherSite, identity};
 use crate::contracts::{
-    AdapterSession, CapabilitySet, Effect, ErrorCategory, ErrorCode, InstallationIdentity,
-    ProfileId, ProfileState, Result, RunContext, RunId, UserAction, WpKeepError,
+    AdapterSession, CapabilitySet, DiagnosticKey, Effect, ErrorCategory, ErrorCode,
+    InstallationIdentity, ProfileId, ProfileState, Result, RunContext, RunId, UserAction,
+    WpKeepError,
 };
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(15);
@@ -199,7 +200,7 @@ impl Inner {
                     slot.link.trying = true;
                 }
             });
-            self.announce(profile);
+            self.note(profile, LogKind::Step, "Starting to connect.");
             let result = self.attempt(profile, &task.cancel).await;
             if task.cancel.is_cancelled() {
                 return;
@@ -213,6 +214,18 @@ impl Inner {
             let quick = if retry { quick_retries.next() } else { None };
             if let Err(error) = &result {
                 tracing::info!(%profile, code = ?error.code, "could not connect");
+                self.note(profile, LogKind::Failed, &explain(error));
+                if retry {
+                    self.note(
+                        profile,
+                        LogKind::Step,
+                        if quick.is_some() {
+                            "WPKeep tries again by itself in a moment."
+                        } else {
+                            "WPKeep tries again by itself every five minutes."
+                        },
+                    );
+                }
                 let state = match (retry, quick) {
                     (true, Some(_)) => None,
                     (true, None) => Some(ProfileState::Offline),
@@ -249,10 +262,14 @@ impl Inner {
         }
     }
 
-    async fn attempt(&self, profile: ProfileId, cancel: &CancellationToken) -> Result<()> {
+    async fn attempt(
+        self: &Arc<Self>,
+        profile: ProfileId,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
         let (_, record) = self.profile(profile)?;
         let adapter = self.adapter(&record.kind)?;
-        let context = limited(CONNECT_LIMIT, cancel);
+        let context = self.logged(profile, limited(CONNECT_LIMIT, cancel));
         let opened = context
             .limit(
                 Effect::None,
@@ -261,7 +278,8 @@ impl Inner {
             .await
             .map_err(as_connect_error)?;
         let session = Session::new(opened);
-        let found = self.identify(&session, cancel).await?;
+        let context = self.logged(profile, limited(IDENTIFY_LIMIT, cancel));
+        let found = identify(&session, &context).await?;
 
         let _writing = self.writing.lock().await;
         if cancel.is_cancelled() {
@@ -270,16 +288,19 @@ impl Inner {
         self.accept(profile, found, Some(session)).await
     }
 
-    async fn identify(
-        &self,
-        session: &Session,
-        cancel: &CancellationToken,
-    ) -> Result<InstallationIdentity> {
-        let context = limited(IDENTIFY_LIMIT, cancel);
+    /// Lets an adapter write its steps into the connection's log.
+    fn logged(self: &Arc<Self>, profile: ProfileId, mut context: RunContext) -> RunContext {
+        let manager = Arc::downgrade(self);
+        let cancel = context.cancel.clone();
+        context.on_progress = Some(Arc::new(move |progress| {
+            // A replaced attempt must not mix its steps with the new one's.
+            if let Some(manager) = manager.upgrade()
+                && !cancel.is_cancelled()
+            {
+                manager.note(profile, LogKind::Step, &progress.phase);
+            }
+        }));
         context
-            .limit(Effect::None, session.identify(&context))
-            .await
-            .map_err(as_connect_error)
     }
 
     /// Checks again that an open session still works and still reaches the
@@ -290,7 +311,8 @@ impl Inner {
         session: &Arc<Session>,
     ) -> Result<()> {
         let result = async {
-            let found = self.identify(session, &self.shutdown).await?;
+            let context = limited(IDENTIFY_LIMIT, &self.shutdown);
+            let found = identify(session, &context).await?;
             let _writing = self.writing.lock().await;
             self.accept(profile, found, None).await
         }
@@ -328,6 +350,11 @@ impl Inner {
             site.identity = Some(identity);
             self.store.save_site(&site).await?;
         }
+        let connected = session
+            .is_some()
+            .then_some(site.identity.as_ref())
+            .flatten()
+            .map(|identity| format!("Connected to {}.", identity.home_url));
         record.state = ProfileState::Ok;
         record.last_error = None;
         record.last_checked_at = Some(OffsetDateTime::now_utc());
@@ -342,6 +369,9 @@ impl Inner {
             slot.link.checked = Some(Instant::now());
             if let Some(session) = session {
                 slot.link.session = Some(Arc::new(session));
+            }
+            if let Some(connected) = connected {
+                slot.log.add(LogKind::Connected, &connected);
             }
         });
         self.announce(profile);
@@ -403,6 +433,11 @@ impl Inner {
         if current != Some(true) {
             return;
         }
+        self.note(
+            profile,
+            LogKind::Failed,
+            &format!("The connection stopped working. {}", explain(error)),
+        );
         let state = if lost {
             ProfileState::Unverified
         } else {
@@ -428,6 +463,21 @@ fn limited(limit: Duration, cancel: &CancellationToken) -> RunContext {
     let mut context = RunContext::new(RunId::random(), Instant::now() + limit);
     context.cancel = cancel.clone();
     context
+}
+
+async fn identify(session: &Session, context: &RunContext) -> Result<InstallationIdentity> {
+    context
+        .limit(Effect::None, session.identify(context))
+        .await
+        .map_err(as_connect_error)
+}
+
+/// The message, and the exit code for people who look into it further.
+fn explain(error: &WpKeepError) -> String {
+    match error.diagnostics.get(&DiagnosticKey::ExitCode) {
+        Some(code) => format!("{} (Exit code {code}.)", error.message),
+        None => error.message.clone(),
+    }
 }
 
 fn as_connect_error(mut error: WpKeepError) -> WpKeepError {

@@ -191,7 +191,7 @@ async fn root_never_runs_a_sites_code() {
     })
     .await;
     let connection = connect(&server).await;
-    let command = Command::site_code("wp").unwrap();
+    let command = Command::site_code("wp", "/srv").unwrap();
     let refused = connection.run(&command, &context(LIMIT)).await;
     assert_eq!(code(refused), ErrorCode::PermissionDenied);
     assert_eq!(server.commands().lines.len(), 1, "only the check ran");
@@ -239,6 +239,6 @@ async fn a_normal_login_needs_no_switching() {
     let connection = connect(&server).await;
     let owner = connection.owner_to_use("/srv/site", &context(LIMIT)).await;
     assert_eq!(owner.unwrap(), None);
-    let command = Command::site_code("wp").unwrap();
+    let command = Command::site_code("wp", "/srv").unwrap();
     connection.run(&command, &context(LIMIT)).await.unwrap();
 }

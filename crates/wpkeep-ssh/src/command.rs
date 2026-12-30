@@ -23,6 +23,24 @@ code=$?
 kill "$watcher" 2>/dev/null
 exit "$code""#;
 
+/// Goes to the folder in its first argument, because a site's settings file can
+/// load other files from there by name alone.
+///
+/// WP-CLI runs PHP that a `wp-cli.yml` names, and looks for one in the current
+/// folder and every folder above. If there is one, this stays in `/`.
+const ENTER: &str = r#"if cd -P -- "$1" 2>/dev/null; then
+folder=$(pwd -P)
+while :; do
+for file in wp-cli.yml wp-cli.local.yml; do
+if [ -e "$folder/$file" ] || [ -L "$folder/$file" ]; then cd /; fi
+done
+[ -n "$folder" ] || break
+folder=${folder%/*}
+done
+fi
+shift
+"#;
+
 /// One program with its arguments.
 ///
 /// The program and the options come from WPKeep's source code, which
@@ -31,6 +49,7 @@ exit "$code""#;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     words: Vec<String>,
+    folder: Option<String>,
     runs_site_code: bool,
     owner: Option<Owner>,
 }
@@ -40,15 +59,18 @@ impl Command {
     pub fn tool(program: &'static str) -> Self {
         Self {
             words: vec![program.to_owned()],
+            folder: None,
             runs_site_code: false,
             owner: None,
         }
     }
 
-    /// A program that loads the site's own code. Root may never run it.
-    pub fn site_code(program: &str) -> Result<Self> {
+    /// A program that loads the code of the site in `folder`. Root may never
+    /// run it.
+    pub fn site_code(program: &str, folder: &str) -> Result<Self> {
         let mut command = Self::tool("");
         command.words = vec![plain(program)?.to_owned()];
+        command.folder = Some(plain(folder)?.to_owned());
         command.runs_site_code = true;
         Ok(command)
     }
@@ -76,18 +98,19 @@ impl Command {
         self.runs_site_code && self.owner.is_none()
     }
 
-    /// The text for the shell. It starts in `/`, because WP-CLI runs PHP that
-    /// a `wp-cli.yml` in the current folder names.
+    /// The text for the shell. It starts in `/`. See `ENTER` for site code.
     pub fn line(&self) -> String {
         let mut words = Vec::new();
+        words.extend(self.folder.as_deref());
         if let Some(Owner(name)) = &self.owner {
             words.extend(["runuser", "-u", name, "--", "env", NO_HOME]);
         }
         words.extend(self.words.iter().map(String::as_str));
         let quoted: Vec<_> = words.into_iter().map(quote).collect();
+        let enter = if self.folder.is_some() { ENTER } else { "" };
         format!(
             "cd / && exec sh -c {} wpkeep {}",
-            quote(WATCH),
+            quote(&format!("{enter}{WATCH}")),
             quoted.join(" ")
         )
     }
@@ -106,6 +129,10 @@ impl Owner {
             || matches!(name, "root" | "UNKNOWN")
             || !name.chars().all(usual);
         (!refused).then(|| Self(name.to_owned()))
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0
     }
 }
 
@@ -150,23 +177,21 @@ mod tests {
 
     #[test]
     fn a_command_is_quoted_word_by_word() {
-        let command = Command::site_code("/opt/my wp")
+        let command = Command::site_code("/opt/my wp", "/srv/it's")
             .unwrap()
             .value("--path=", "/srv/it's")
             .unwrap()
             .option("--skip-plugins");
         assert!(command.line().starts_with("cd / && exec sh -c '"));
-        assert!(
-            command
-                .line()
-                .ends_with(r" wpkeep '/opt/my wp' '--path=/srv/it'\''s' '--skip-plugins'")
-        );
+        assert!(command.line().ends_with(
+            r" wpkeep '/srv/it'\''s' '/opt/my wp' '--path=/srv/it'\''s' '--skip-plugins'"
+        ));
         assert!(command.is_unsafe_for_root());
 
         let command = command.owned_by(Owner::new("site-1"));
         assert!(!command.is_unsafe_for_root());
         assert!(command.line().contains(
-            " wpkeep 'runuser' '-u' 'site-1' '--' 'env' 'HOME=/nonexistent' '/opt/my wp' "
+            r" wpkeep '/srv/it'\''s' 'runuser' '-u' 'site-1' '--' 'env' 'HOME=/nonexistent' '/opt/my wp' "
         ));
     }
 
@@ -174,7 +199,8 @@ mod tests {
     fn a_value_cannot_end_the_line() {
         for bad in ["", "a\nid", "a\0b", "a\rb", "\u{1b}[0m", "\u{85}"] {
             assert!(Command::tool("x").value("", bad).is_err(), "{bad:?}");
-            assert!(Command::site_code(bad).is_err(), "{bad:?}");
+            assert!(Command::site_code(bad, "/a").is_err(), "{bad:?}");
+            assert!(Command::site_code("a", bad).is_err(), "{bad:?}");
         }
     }
 
@@ -215,6 +241,39 @@ mod tests {
             finish(start("sh", &command.line())),
             ("hi\n".to_owned(), Some(7))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn site_code_starts_in_its_folder_unless_wp_cli_would_run_a_file_there() {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let site = base.join("it's a $(site)");
+        std::fs::create_dir(&site).unwrap();
+        let start_folder = || {
+            let command = Command::site_code("pwd", site.to_str().unwrap()).unwrap();
+            let results = ["sh", "bash"].map(|shell| finish(start(shell, &command.line())).0);
+            assert_eq!(results[0], results[1]);
+            results[0].trim_end().to_owned()
+        };
+        assert_eq!(start_folder(), site.to_str().unwrap());
+
+        for file in [
+            site.join("wp-cli.yml"),
+            site.join("wp-cli.local.yml"),
+            base.join("wp-cli.yml"),
+        ] {
+            std::fs::write(&file, "").unwrap();
+            assert_eq!(start_folder(), "/", "{}", file.display());
+            std::fs::remove_file(&file).unwrap();
+            // A link to a file that appears later counts too.
+            std::os::unix::fs::symlink("/nonexistent", &file).unwrap();
+            assert_eq!(start_folder(), "/", "{}", file.display());
+            std::fs::remove_file(&file).unwrap();
+        }
+
+        std::fs::remove_dir(&site).unwrap();
+        assert_eq!(start_folder(), "/");
     }
 
     /// Reading to the end only works once every process has let go of the

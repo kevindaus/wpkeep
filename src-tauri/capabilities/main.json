@@ -20,6 +20,7 @@
     "allow-profile-update",
     "allow-profile-remove",
     "allow-profile-test",
+    "allow-connection-log",
     "allow-credential-set",
     "allow-credential-import-key",
     "allow-credential-delete",

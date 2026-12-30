@@ -6,6 +6,7 @@ import type { AppInfo } from "./generated/AppInfo";
 import type { CredentialKind } from "./generated/CredentialKind";
 import type { ErrorView } from "./generated/ErrorView";
 import type { HostKeyView } from "./generated/HostKeyView";
+import type { LogLineView } from "./generated/LogLineView";
 import type { OtherSiteView } from "./generated/OtherSiteView";
 import type { PluginsListOutput } from "./generated/PluginsListOutput";
 import type { ProfileView } from "./generated/ProfileView";
@@ -36,6 +37,9 @@ export const profileUpdate = (profile: string, settings: Settings, enabled: bool
   invoke<void>("profile_update", { profile, settings, enabled });
 export const profileRemove = (profile: string) => invoke<void>("profile_remove", { profile });
 export const profileTest = (profile: string) => invoke<void>("profile_test", { profile });
+
+export const connectionLog = (profile: string) =>
+  invoke<LogLineView[]>("connection_log", { profile });
 
 export const credentialSet = (profile: string, kind: CredentialKind, secret: string) =>
   invoke<void>("credential_set", { profile, kind, secret });

@@ -43,6 +43,13 @@ impl Login {
         }
     }
 
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Password(_) => "a password",
+            Self::Key(_) => "a key",
+        }
+    }
+
     /// Logs in with one attempt. Servers block accounts and addresses that
     /// fail repeatedly, so WPKeep never tries something else instead.
     pub async fn perform(self, connection: &mut Handle<Gate>, user: &str) -> Result<()> {

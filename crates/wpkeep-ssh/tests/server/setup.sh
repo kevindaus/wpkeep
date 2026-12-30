@@ -61,6 +61,19 @@ mkdir -p /home/site/slow/wp-content/mu-plugins
 printf '<?php\nif (in_array("plugin", $GLOBALS["argv"], true)) { sleep(300); }\n' \
   >/home/site/slow/wp-content/mu-plugins/slow.php
 
+# Some hosts load a part of the settings by name alone. Kept apart from the
+# folder with a wp-cli.yml, where WP-CLI starts elsewhere.
+cp -r /home/site/slow /home/site/relative
+rm /home/site/relative/wp-content/mu-plugins/slow.php
+sed -i "2i require 'wp-salt.php';" /home/site/relative/wp-config.php
+echo '<?php' >/home/site/relative/wp-salt.php
+chown -R site: /home/site/relative
+
+cp -r /home/site/slow /home/site/crash
+printf '<?php\nfunction start($password) { missing_extension($password); }\nstart("%s");\n' "$password" \
+  >/home/site/crash/wp-content/mu-plugins/slow.php
+chown -R site: /home/site/crash
+
 cp -r /home/site/slow /srv/roots
 chown -R root: /srv/roots
 mkdir /home/site/empty

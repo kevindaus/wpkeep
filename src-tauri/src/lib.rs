@@ -70,6 +70,7 @@ pub fn run() -> tauri::Result<()> {
             commands::profile_update,
             commands::profile_remove,
             commands::profile_test,
+            commands::connection_log,
             commands::credential_set,
             commands::credential_import_key,
             commands::credential_delete,

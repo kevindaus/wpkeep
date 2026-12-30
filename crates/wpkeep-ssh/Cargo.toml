@@ -20,6 +20,7 @@ wpkeep-core.workspace = true
 [dev-dependencies]
 tokio-util.workspace = true
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
+tempfile = "3"
 wpkeep-testkit.workspace = true
 
 [lints]

@@ -21,6 +21,8 @@ const OLDEST_WP_CLI: (u32, u32) = (2, 10);
 const LONGEST_NAME: usize = 255;
 /// In bytes. Twice the longest output.
 const MOST_EFFORT: usize = 8 * 1024 * 1024;
+/// How much of a failed command's normal output is searched, in bytes.
+const MOST_SEARCHED: usize = 64 * 1024;
 /// What starting an attempt costs, compared with reading a byte.
 const ATTEMPT: usize = 64;
 
@@ -62,6 +64,10 @@ impl Site {
         settings: &SshSettings,
         context: &RunContext,
     ) -> Result<Self> {
+        context.step(format!(
+            "Looking for WordPress in {}.",
+            settings.site_folder
+        ));
         let site = Self {
             folder: settings.site_folder.clone(),
             wp_cli: settings.wp_cli.clone(),
@@ -69,7 +75,20 @@ impl Site {
                 .owner_to_use(&settings.site_folder, context)
                 .await?,
         };
+        context.step(match &site.owner {
+            Some(owner) => format!(
+                "Starting WP-CLI as {}, who owns the site's files.",
+                owner.name()
+            ),
+            None => "Starting WP-CLI.".to_owned(),
+        });
         let info = site.cli_info(connection, context).await?;
+        if let (Some(cli), Some(php)) = (
+            find_version(info.wp_cli_version.as_bytes()),
+            find_version(info.php_version.as_bytes()),
+        ) {
+            context.step(format!("WP-CLI {cli} runs with PHP {php}."));
+        }
         if is_too_old(&info.wp_cli_version) {
             let (major, minor) = OLDEST_WP_CLI;
             return Err(WpKeepError::harmless(
@@ -85,6 +104,7 @@ impl Site {
         connection: &SshConnection,
         context: &RunContext,
     ) -> Result<InstallationIdentity> {
+        context.step("Starting WordPress to ask for its address.");
         let home = self.wp(&["option", "get", "home", "--format=json"])?;
         let database = self.wp(&[
             "config",
@@ -111,6 +131,7 @@ impl Site {
             // Some hosts keep these values elsewhere. The address still counts.
             Err(error) => {
                 tracing::info!(code = ?error.code, "the database settings can't be read");
+                context.step("The database settings can't be read, so only the address identifies this site.");
                 None
             }
         };
@@ -183,12 +204,15 @@ impl Site {
 
     async fn cli_info(&self, connection: &SshConnection, context: &RunContext) -> Result<CliInfo> {
         let command = self.wp(&["cli", "info", "--format=json"])?;
-        let output = succeed(connection, &command, context).await?;
+        let output = connection.run(&command, context).await?;
+        if output.exit_code != Some(0) {
+            return Err(cli_failure(&output));
+        }
         find_json(&output.stdout).pop().ok_or_else(unreadable)
     }
 
     fn wp(&self, words: &[&'static str]) -> Result<Command> {
-        let mut command = Command::site_code(&self.wp_cli)?
+        let mut command = Command::site_code(&self.wp_cli, &self.folder)?
             .value("--path=", &self.folder)?
             .option("--skip-plugins")
             .option("--skip-themes")
@@ -221,30 +245,136 @@ fn failure(output: &Output) -> WpKeepError {
     let (code, message) = match output.exit_code {
         Some(126 | 127) => (
             ErrorCode::Unsupported,
-            "WP-CLI wasn't found on this server, or it can't start. Install it, or enter where it is.",
+            "WP-CLI wasn't found on this server, or it can't start. Install it, or enter where it is.".to_owned(),
         ),
         _ if says("does not seem to be a WordPress installation") => {
-            (ErrorCode::InvalidInput, NO_WORDPRESS)
+            (ErrorCode::InvalidInput, NO_WORDPRESS.to_owned())
         }
         _ if says("wp-config.php") && says("Permission denied") => {
-            (ErrorCode::PermissionDenied, NOT_ALLOWED)
+            (ErrorCode::PermissionDenied, NOT_ALLOWED.to_owned())
         }
-        // PHP ends with 255 after a fatal error.
-        Some(255) => (ErrorCode::WordpressError, CANNOT_START),
         _ if says("Error establishing a database connection") => (
             ErrorCode::WordpressError,
-            "WordPress can't reach its database.",
+            "WordPress can't reach its database.".to_owned(),
         ),
-        _ if says("critical error on this website") || says("is not installed") => {
-            (ErrorCode::WordpressError, CANNOT_START)
-        }
-        _ => (ErrorCode::WpCliFailed, "WP-CLI couldn't do this."),
+        exit => match why_php_stopped(output) {
+            Some(reason) => (
+                ErrorCode::WordpressError,
+                format!("{CANNOT_START} {reason}"),
+            ),
+            // PHP ends with 255 after a fatal error.
+            None if exit == Some(255) => (
+                ErrorCode::WordpressError,
+                format!("{CANNOT_START} It gave no reason. The server's PHP error log may have one."),
+            ),
+            None => (ErrorCode::WpCliFailed, "WP-CLI couldn't do this.".to_owned()),
+        },
     };
     let error = WpKeepError::harmless(code, message);
     match output.exit_code {
         Some(exit) => error.with_diagnostic(DiagnosticKey::ExitCode, exit.to_string()),
         None => error,
     }
+}
+
+/// This command doesn't start WordPress, so WordPress isn't to blame.
+fn cli_failure(output: &Output) -> WpKeepError {
+    let mut error = failure(output);
+    if error.code == ErrorCode::WordpressError {
+        error.code = ErrorCode::Unsupported;
+        error.message =
+            "WP-CLI can't run with the PHP that this server uses for commands.".to_owned();
+    }
+    error
+}
+
+/// Explains a failed start in WPKeep's own words. Only the name of a function
+/// or of one of the site's files is taken from the output, because the rest
+/// of an error text can contain passwords.
+fn why_php_stopped(output: &Output) -> Option<String> {
+    // PHP writes to either one, depending on its settings.
+    let printed = &output.stdout[..output.stdout.len().min(MOST_SEARCHED)];
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let printed = String::from_utf8_lossy(printed);
+    let lines = || errors.lines().chain(printed.lines());
+    let find = |parts: &[&str]| lines().find(|line| parts.iter().any(|part| line.contains(part)));
+
+    if find(&["you have requested is not installed"]).is_some() {
+        return Some(
+            "Its database has no WordPress tables with the prefix from wp-config.php.".to_owned(),
+        );
+    }
+    if find(&["Your server is running PHP version"]).is_some() {
+        return Some(
+            "The PHP that this server uses for commands is too old for it. The website may use a newer one.".to_owned(),
+        );
+    }
+    if find(&["missing the MySQL extension"]).is_some() {
+        return Some(
+            "The PHP that this server uses for commands has no MySQL extension. The website may use another PHP.".to_owned(),
+        );
+    }
+    let (line, reason) = if let Some(line) = find(&["Allowed memory size", "Out of memory"]) {
+        (line, "PHP ran out of memory.".to_owned())
+    } else if let Some(line) = find(&["Parse error", "syntax error,"]) {
+        (
+            line,
+            "PHP couldn't read one of its files. The PHP that this server uses for commands may be older than the website's.".to_owned(),
+        )
+    } else if let Some(line) = find(&["Failed opening required"]) {
+        (line, "It needs a file that is missing.".to_owned())
+    } else if let Some((line, name)) =
+        lines().find_map(|line| Some((line, missing_function(line)?)))
+    {
+        (
+            line,
+            format!("PHP doesn't know the function {name}(). A PHP extension may be missing."),
+        )
+    } else {
+        let line = find(&["Fatal error", "Uncaught ", "critical error on this website"])?;
+        (line, "Its code stopped with an error.".to_owned())
+    };
+    // WP-CLI can name the file on a later line than the reason.
+    let place =
+        place(line).or_else(|| lines().filter(|line| line.contains("rror")).find_map(place));
+    Some(match place {
+        Some(place) => format!("{reason} This happened in {place}."),
+        None => reason,
+    })
+}
+
+fn missing_function(line: &str) -> Option<&str> {
+    let (_, rest) = line.split_once("Call to undefined function ")?;
+    let (name, _) = rest.split_once("()")?;
+    let usual = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '\\');
+    (!name.is_empty() && name.len() <= LONGEST_NAME && name.chars().all(usual)).then_some(name)
+}
+
+/// The file of the site that PHP names at the end of an error, as in
+/// `... in /home/a/wp-content/b.php:3` or `... in /home/a/wp-content/b.php on line 3`.
+fn place(line: &str) -> Option<String> {
+    let line = line.trim_end();
+    let (rest, number) = line
+        .rsplit_once(" on line ")
+        .or_else(|| line.rsplit_once(':'))?;
+    let number: u32 = number.parse().ok()?;
+    // WP-CLI runs the settings file as text of its own.
+    if rest.ends_with("eval()'d code") {
+        return Some("wp-config.php".to_owned());
+    }
+    let start = [
+        "/wp-content/",
+        "/wp-includes/",
+        "/wp-admin/",
+        "/wp-config.php",
+    ]
+    .iter()
+    .filter_map(|folder| rest.rfind(folder))
+    .min()?;
+    let file = &rest[start + 1..];
+    let usual = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_');
+    (file.len() <= LONGEST_NAME && file.ends_with(".php") && file.chars().all(usual))
+        .then(|| format!("{file}, line {number}"))
 }
 
 pub const NO_WORDPRESS: &str = "There is no WordPress site in this folder.";
@@ -412,6 +542,103 @@ mod tests {
         ] {
             assert_eq!(failed(exit, text), code, "{text}");
         }
+    }
+
+    fn explained(exit_code: u32, stdout: &str, stderr: &str) -> String {
+        let error = failure(&Output {
+            exit_code: Some(exit_code),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        });
+        assert_eq!(error.code, ErrorCode::WordpressError, "{stdout}{stderr}");
+        assert!(!error.message.contains("secret"), "{}", error.message);
+        error
+            .message
+            .strip_prefix(CANNOT_START)
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    /// The texts come from WP-CLI 2.10 with PHP 7.4 and WP-CLI 3.0 with
+    /// PHP 8.3, with secrets added.
+    #[test]
+    fn a_failed_start_is_explained_without_its_text() {
+        let file = "/home/a secret b/wp-content/mu-plugins/a.php";
+        for text in [
+            format!(
+                "PHP Fatal error:  Uncaught Error: Call to undefined function mb_x() in {file}:7\nStack trace:\n#0 /home/wp-settings.php(500): f('secret')"
+            ),
+            format!(
+                "Error: There has been a critical error on this website.\n\nUncaught Error: Call to undefined function mb_x() in {file}:7"
+            ),
+        ] {
+            assert_eq!(
+                explained(1, "", &text),
+                "PHP doesn't know the function mb_x(). A PHP extension may be missing. This happened in wp-content/mu-plugins/a.php, line 7."
+            );
+            assert_eq!(explained(255, &text, ""), explained(1, "", &text));
+        }
+
+        let memory = "PHP Fatal error:  Allowed memory size of 134217728 bytes exhausted (tried to allocate 20480 bytes) in /a/wp-includes/load.php on line 12";
+        assert_eq!(
+            explained(255, "", memory),
+            "PHP ran out of memory. This happened in wp-includes/load.php, line 12."
+        );
+        assert!(
+            explained(
+                1,
+                "",
+                "mmap() failed: [12] Cannot allocate memory\nOut of memory"
+            )
+            .ends_with("PHP ran out of memory.")
+        );
+        let syntax =
+            format!("PHP Parse error:  syntax error, unexpected 'secret' in {file} on line 1");
+        assert!(explained(255, "", &syntax).ends_with("in wp-content/mu-plugins/a.php, line 1."));
+        let missing = format!("Uncaught Error: Failed opening required '/secret.php' in {file}:1");
+        assert!(explained(1, "", &missing).starts_with("It needs a file that is missing."));
+        let settings = "PHP Fatal error:  Uncaught Error: secret in phar:///usr/local/bin/wp/php/WP_CLI/Runner.php(1334) : eval()'d code:1";
+        assert_eq!(
+            explained(255, "", settings),
+            "Its code stopped with an error. This happened in wp-config.php."
+        );
+        assert!(
+            explained(1, "", "Error: The site you have requested is not installed.\nYour table prefix is 'secret_'.")
+                .contains("prefix")
+        );
+        assert!(
+            explained(
+                1,
+                "Your server is running PHP version 7.4.3 but WordPress 7.0 requires at least 8.0.",
+                ""
+            )
+            .contains("too old")
+        );
+        assert!(explained(255, "", "").contains("error log"));
+    }
+
+    #[test]
+    fn hostile_names_are_left_out() {
+        for text in [
+            "Uncaught Error: Call to undefined function <b>secret</b>() in /a/wp-content/se cret.php:1",
+            "Uncaught Error: x in /a/wp-content/\u{202e}secret.php:1",
+            "Uncaught Error: x in /a/wp-content/secret:1",
+            "Uncaught Error: x in /home/secret.php:1",
+        ] {
+            assert_eq!(explained(1, "", text), "Its code stopped with an error.");
+        }
+    }
+
+    #[test]
+    fn a_broken_wp_cli_is_not_blamed_on_wordpress() {
+        let error = cli_failure(&Output {
+            exit_code: Some(255),
+            stdout: Vec::new(),
+            stderr: b"PHP Fatal error:  secret".to_vec(),
+        });
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert!(!error.message.contains("WordPress"));
     }
 
     #[test]

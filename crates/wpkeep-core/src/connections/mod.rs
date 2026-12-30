@@ -6,6 +6,7 @@
 mod host_keys;
 mod identity;
 mod link;
+mod log;
 mod status;
 
 use std::{
@@ -22,6 +23,8 @@ use uuid::Uuid;
 pub use host_keys::HostKeys;
 pub use link::Session;
 use link::{Link, stopped};
+use log::Log;
+pub use log::{LogKind, LogLine};
 use status::site_status;
 
 use crate::contracts::{
@@ -96,6 +99,7 @@ struct Slot {
     problem: Option<String>,
     /// Waits for the user, who decides whether this is the right site.
     other: Option<OtherSite>,
+    log: Log,
 }
 
 impl Slot {
@@ -105,6 +109,7 @@ impl Slot {
             link: Link::default(),
             problem: None,
             other: None,
+            log: Log::default(),
         }
     }
 }
@@ -419,6 +424,13 @@ impl ConnectionManager {
         Ok(self.inner.profile(id)?.1)
     }
 
+    /// What connecting did since the app started, oldest first.
+    pub fn log(&self, id: ProfileId) -> Result<Vec<LogLine>> {
+        self.inner
+            .with_slot(id, |slot| slot.log.lines())
+            .ok_or_else(no_profile)
+    }
+
     /// Tries again where a server's key was the only problem. Without the
     /// right key, WPKeep sends no login, so this is always harmless.
     pub fn server_accepted(&self) {
@@ -674,6 +686,11 @@ impl Inner {
         });
         self.announce(id);
         Ok(())
+    }
+
+    fn note(&self, profile: ProfileId, kind: LogKind, text: &str) {
+        self.with_slot(profile, |slot| slot.log.add(kind, text));
+        self.announce(profile);
     }
 
     fn announce(&self, profile: ProfileId) {
