@@ -48,6 +48,8 @@ async fn no_secret_reaches_the_disk_or_the_log() {
         url: "https://example.com".to_owned(),
         environment: Environment::Production,
         linked_site: None,
+        category: None,
+        tags: Vec::new(),
         identity: None,
         adapter_order: Vec::new(),
         policy: SitePolicy::default_for(Environment::Production),

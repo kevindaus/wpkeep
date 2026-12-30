@@ -155,7 +155,8 @@ footer {
   background: var(--soft);
 }
 
-label {
+label,
+.field {
   display: grid;
   gap: 0.25rem;
   max-width: 28rem;
@@ -186,6 +187,29 @@ button.plain {
 button.danger {
   border-color: var(--bad);
   background: var(--bad);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.chips:empty {
+  display: none;
+}
+
+.chip {
+  padding: 0.2rem 0.6rem;
+  border-color: var(--line);
+  background: var(--soft);
+  color: inherit;
+}
+
+.chip.chosen,
+.chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 button:disabled {

@@ -3,6 +3,7 @@ import { type FormEvent, useState } from "react";
 import type { Environment } from "./generated/Environment";
 import type { SiteForm } from "./generated/SiteForm";
 import type { SiteView } from "./generated/SiteView";
+import { allTags, LabelFields, type Labels } from "./LabelFields";
 import { useAction } from "./useAction";
 import { environments } from "./words";
 
@@ -15,18 +16,23 @@ interface Props {
 
 /** Adds a site, or changes one. */
 export function SiteEditor({ site, others, save, onClose }: Props) {
-  const [details, setDetails] = useState<SiteForm>({
+  const [details, setDetails] = useState<Omit<SiteForm, "category" | "tags">>({
     name: site?.name ?? "",
     url: site?.url ?? "https://",
     environment: site?.environment ?? "production",
     linked_site: site?.linked_site ?? null,
   });
+  const [labels, setLabels] = useState<Labels>({
+    category: site?.category ?? "",
+    tags: site?.tags ?? [],
+    typed: "",
+  });
   const { busy, error, run } = useAction();
-  const change = (part: Partial<SiteForm>) => setDetails({ ...details, ...part });
+  const change = (part: Partial<typeof details>) => setDetails({ ...details, ...part });
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (await run(() => save(details))) onClose();
+    if (await run(() => save({ ...details, category: labels.category || null, tags: allTags(labels) }))) onClose();
   }
 
   return (
@@ -64,6 +70,7 @@ export function SiteEditor({ site, others, save, onClose }: Props) {
           ))}
         </select>
       </label>
+      <LabelFields labels={labels} sites={others} onChange={setLabels} />
       {others.length > 0 && (
         <label>
           Related site

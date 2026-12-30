@@ -5,6 +5,7 @@
 
 mod host_keys;
 mod identity;
+mod labels;
 mod link;
 mod log;
 mod status;
@@ -42,6 +43,8 @@ pub struct SiteDetails {
     pub url: String,
     pub environment: Environment,
     pub linked_site: Option<SiteId>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
 }
 
 /// A site as it is now.
@@ -199,8 +202,9 @@ impl ConnectionManager {
 
     pub async fn add_site(&self, details: SiteDetails) -> Result<Site> {
         let _writing = self.inner.writing.lock().await;
+        let id = SiteId::random();
         let site = Site {
-            id: SiteId::random(),
+            id,
             policy: SitePolicy::default_for(details.environment),
             identity: None,
             adapter_order: vec![AdapterKind::SSH, AdapterKind::AGENT, AdapterKind::SFTP],
@@ -209,6 +213,8 @@ impl ConnectionManager {
             url: site_address(&details.url)?,
             environment: details.environment,
             linked_site: details.linked_site,
+            category: self.inner.category(id, details.category)?,
+            tags: labels::tags(details.tags)?,
         };
         self.inner.check_link(site.id, site.linked_site)?;
         self.inner.store.save_site(&site).await?;
@@ -230,6 +236,8 @@ impl ConnectionManager {
         site.name = site_name(&details.name)?;
         site.url = site_address(&details.url)?;
         site.linked_site = details.linked_site;
+        site.category = self.inner.category(id, details.category)?;
+        site.tags = labels::tags(details.tags)?;
         // A site that becomes production gets production's protection.
         if details.environment != site.environment {
             site.policy.confirm_every_change |=
@@ -625,6 +633,22 @@ impl Inner {
             ));
         }
         Ok(())
+    }
+
+    /// Keeps the spelling that other sites already use, so that "Clients" and
+    /// "clients" stay one category.
+    fn category(&self, site: SiteId, category: Option<String>) -> Result<Option<String>> {
+        let Some(category) = labels::category(category)? else {
+            return Ok(None);
+        };
+        let wanted = category.to_lowercase();
+        let known = self
+            .lock()
+            .values()
+            .filter(|entry| entry.site.id != site)
+            .filter_map(|entry| entry.site.category.clone())
+            .find(|known| known.to_lowercase() == wanted);
+        Ok(Some(known.unwrap_or(category)))
     }
 
     fn check_link(&self, site: SiteId, linked: Option<SiteId>) -> Result<()> {

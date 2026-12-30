@@ -19,6 +19,8 @@ fn site(name: &str) -> Site {
         url: "https://example.com".to_owned(),
         environment: Environment::Production,
         linked_site: None,
+        category: None,
+        tags: Vec::new(),
         identity: Some(InstallationIdentity {
             home_url: "https://example.com".to_owned(),
             database_hash: None,
@@ -111,6 +113,30 @@ async fn everything_survives_a_restart() {
         .await
         .unwrap();
     assert_eq!(lease.expose(), secret("one").expose());
+}
+
+#[tokio::test]
+async fn categories_and_tags_are_replaced_and_leave_with_their_site() {
+    let f = fixture();
+    let (mut a, mut b) = (site("A"), site("B"));
+    a.category = Some("RunCloud".to_owned());
+    a.tags = vec!["live".to_owned(), "melbourne".to_owned()];
+    b.tags = vec!["live".to_owned()];
+    f.database.save_site(&a).await.unwrap();
+    f.database.save_site(&b).await.unwrap();
+    assert_eq!(f.database.sites().await.unwrap(), [a.clone(), b.clone()]);
+
+    a.category = None;
+    a.tags = vec!["staging".to_owned()];
+    f.database.save_site(&a).await.unwrap();
+    assert_eq!(f.database.sites().await.unwrap(), [a.clone(), b.clone()]);
+
+    f.database.delete_site(a.id).await.unwrap();
+    assert_eq!(f.database.sites().await.unwrap(), [b]);
+    // The same site can come back only without its old tags.
+    a.tags = Vec::new();
+    f.database.save_site(&a).await.unwrap();
+    assert!(f.database.sites().await.unwrap()[0].tags.is_empty());
 }
 
 #[tokio::test]

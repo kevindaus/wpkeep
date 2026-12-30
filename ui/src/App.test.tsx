@@ -20,6 +20,8 @@ const site: SiteView = {
   url: "https://bakery.example.com",
   environment: "production",
   linked_site: null,
+  category: null,
+  tags: [],
   found_address: null,
   paused: false,
   status: "ready",
@@ -109,7 +111,32 @@ test("adds a site, and keeps the form open when it is refused", async () => {
       url: "https://shop.test",
       environment: "staging",
       linked_site: null,
+      category: null,
+      tags: [],
     },
+  });
+});
+
+test("gives a site a category and tags, and suggests the ones in use", async () => {
+  const other = { ...site, id: "site-2", name: "Shop", category: "RunCloud", tags: ["live"] };
+  const calls = core({ site_list: () => [{ ...site, tags: ["old"] }, other] });
+  render(<App />);
+  const card = await screen.findByRole("listitem", { name: "Bakery" });
+  fireEvent.click(within(card).getByRole("button", { name: "Change" }));
+  fireEvent.click(screen.getByRole("button", { name: "RunCloud" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove tag old" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add tag live" }));
+  const field = screen.getByLabelText("Tags");
+  fireEvent.change(field, { target: { value: " Care  Plan" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(screen.getByRole("button", { name: "Remove tag care plan" })).toBeTruthy();
+  // A tag that is typed but not added yet is not lost.
+  fireEvent.change(field, { target: { value: "vip" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(calls.some(([command]) => command === "site_update")).toBe(true));
+  expect(calls.find(([command]) => command === "site_update")?.[1]).toMatchObject({
+    site: "site-1",
+    details: { category: "RunCloud", tags: ["live", "care plan", "vip"] },
   });
 });
 

@@ -53,6 +53,8 @@ pub struct SiteView {
     pub environment: Environment,
     #[ts(type = "string | null")]
     pub linked_site: Option<SiteId>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
     pub paused: bool,
     pub status: ConnectionStatus,
     /// The address that WordPress itself gave, once it was reached.
@@ -91,6 +93,8 @@ impl From<SiteSnapshot> for SiteView {
             url: site.url,
             environment: site.environment,
             linked_site: site.linked_site,
+            category: site.category,
+            tags: site.tags,
             paused: site.paused,
             status,
             found_address: site.identity.map(|identity| identity.home_url),
@@ -164,6 +168,8 @@ pub struct SiteForm {
     pub environment: Environment,
     #[ts(type = "string | null")]
     pub linked_site: Option<SiteId>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
 }
 
 impl From<SiteForm> for SiteDetails {
@@ -173,6 +179,8 @@ impl From<SiteForm> for SiteDetails {
             url: form.url,
             environment: form.environment,
             linked_site: form.linked_site,
+            category: form.category,
+            tags: form.tags,
         }
     }
 }

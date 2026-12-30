@@ -14,6 +14,10 @@ pub struct Site {
     pub environment: Environment,
     /// For example, the production site that this staging site copies.
     pub linked_site: Option<SiteId>,
+    /// Works like a folder, so a site has at most one.
+    pub category: Option<String>,
+    /// In lowercase and in order, without repeats.
+    pub tags: Vec<String>,
     /// Empty until an adapter first verifies the site.
     pub identity: Option<InstallationIdentity>,
     pub adapter_order: Vec<AdapterKind>,
