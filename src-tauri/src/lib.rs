@@ -80,6 +80,7 @@ pub fn run() -> tauri::Result<()> {
             commands::host_key_accept,
             commands::identity_offered,
             commands::identity_accept,
+            commands::operation_confirm,
             commands::operation_run,
             commands::operation_cancel,
             commands::software_list,

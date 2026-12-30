@@ -15,7 +15,9 @@ use wpkeep_core::{
         ConnectionStatus, CredentialKind, Environment, ErrorCode, ProfileState, UserAction,
     },
     operations::{
-        PhpSource, Plugin, PluginsListOutput, SystemInfoOutput, Theme, ThemeState, ThemesListOutput,
+        PhpSource, Plugin, PluginsActivateInput, PluginsDeactivateInput, PluginsListOutput,
+        PluginsSwitchOutput, SiteCheckOutput, SystemInfoOutput, Theme, ThemeState,
+        ThemesActivateInput, ThemesListOutput,
     },
 };
 
@@ -69,4 +71,9 @@ fn generated_types_are_current() {
     check::<Theme>();
     check::<ThemeState>();
     check::<ThemesListOutput>();
+    check::<PluginsActivateInput>();
+    check::<PluginsDeactivateInput>();
+    check::<PluginsSwitchOutput>();
+    check::<SiteCheckOutput>();
+    check::<ThemesActivateInput>();
 }

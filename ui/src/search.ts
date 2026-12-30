@@ -9,6 +9,8 @@ export interface Software {
   plugins: Plugin[];
   themes: Theme[];
   read_at: string;
+  /** Why WordPress didn't start, if it didn't. */
+  problem: string | null;
 }
 
 /** Without `software`, nobody knows what the site has. */
@@ -93,7 +95,7 @@ function parse(text: string): { words: string[]; rules: Rule[] } {
 }
 
 function hasChip(site: ListedSite, chip: Chip): boolean {
-  if (chip.kind === "attention") return needsAttention(site.status);
+  if (chip.kind === "attention") return needsAttention(site.status) || Boolean(site.software?.problem);
   if (chip.kind === "tag") return site.tags.includes(chip.value);
   if (chip.kind === "category") return (site.category ?? "") === chip.value;
   return installed(site, chip.kind).some((item) => item.value === chip.value);

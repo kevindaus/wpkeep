@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use super::catalog::{PluginsList, SystemInfo, ThemesList};
+use super::catalog::{
+    PluginsActivate, PluginsDeactivate, PluginsList, SiteCheck, SystemInfo, ThemesActivate,
+    ThemesList,
+};
 use crate::contracts::{Operation, OperationDefinition, OperationId, Risk};
 
 /// Every operation this version of WPKeep knows.
@@ -31,6 +34,10 @@ impl Registry {
             .with::<SystemInfo>()?
             .with::<PluginsList>()?
             .with::<ThemesList>()?
+            .with::<SiteCheck>()?
+            .with::<PluginsActivate>()?
+            .with::<PluginsDeactivate>()?
+            .with::<ThemesActivate>()?
             .checked()
     }
 

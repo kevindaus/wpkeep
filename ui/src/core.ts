@@ -8,11 +8,15 @@ import type { ErrorView } from "./generated/ErrorView";
 import type { HostKeyView } from "./generated/HostKeyView";
 import type { LogLineView } from "./generated/LogLineView";
 import type { OtherSiteView } from "./generated/OtherSiteView";
+import type { Step } from "./changes";
+import type { ErrorCode } from "./generated/ErrorCode";
 import type { PluginsListOutput } from "./generated/PluginsListOutput";
+import type { PluginsSwitchOutput } from "./generated/PluginsSwitchOutput";
 import type { ProfileView } from "./generated/ProfileView";
 import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
 import type { SiteView } from "./generated/SiteView";
+import type { SiteCheckOutput } from "./generated/SiteCheckOutput";
 import type { SoftwareView } from "./generated/SoftwareView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { ThemesListOutput } from "./generated/ThemesListOutput";
@@ -76,7 +80,21 @@ export const systemInfo = (site: string, request: string) =>
 export async function softwareRead(site: string, request: string): Promise<Software> {
   const { plugins } = await read<PluginsListOutput>("plugins.list", site, request);
   const { themes } = await read<ThemesListOutput>("themes.list", site, request);
-  return { plugins, themes, read_at: new Date().toISOString() };
+  const { problem } = await read<SiteCheckOutput>("site.check", site, request);
+  return { plugins, themes, problem, read_at: new Date().toISOString() };
+}
+/** Runs a change. Only call this once the user has agreed to it. */
+export async function siteChange(site: string, [operation, input]: Step) {
+  const confirmation = await invoke<string>("operation_confirm", { site, operation, input });
+  const request = crypto.randomUUID();
+  const run = await invoke<RunView>("operation_run", {
+    request,
+    site,
+    operation,
+    input,
+    confirmation,
+  });
+  return run.result as Partial<PluginsSwitchOutput>;
 }
 /** What every site last answered. Asks no server. */
 export const softwareList = () => invoke<SoftwareView[]>("software_list");
@@ -87,6 +105,9 @@ export const updateCheck = () => invoke<UpdateView | null>("update_check");
 export const updateInstall = () => invoke<void>("update_install");
 
 export const onSitesChanged = (listener: () => void) => listen("sites-changed", listener);
+
+export const errorCode = (error: unknown): ErrorCode | undefined =>
+  (error as ErrorView | undefined)?.code;
 
 /** Commands fail with an `ErrorView`. Anything else means the core is gone. */
 export function errorMessage(error: unknown): string {

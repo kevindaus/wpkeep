@@ -6,8 +6,8 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
 use wpkeep_core::contracts::{
-    AdapterKind, CredentialKind, ErrorCode, OperationId, ProfileId, SecretBytes, SiteId,
-    WpKeepError,
+    AdapterKind, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId, SecretBytes,
+    SiteId, WpKeepError,
 };
 
 use tauri_plugin_dialog::DialogExt;
@@ -274,6 +274,18 @@ pub async fn credential_delete(app: State<'_, Started>, profile: ProfileId) -> A
         .await?)
 }
 
+/// Call this once the user has agreed. The answer works once, soon, and only
+/// for this site and this input.
+#[tauri::command]
+pub fn operation_confirm(
+    app: State<'_, Started>,
+    site: SiteId,
+    operation: OperationId,
+    input: Value,
+) -> Answer<ConfirmationToken> {
+    Ok(app.backend()?.confirm(site, &operation, input)?)
+}
+
 #[tauri::command]
 pub async fn operation_run(
     app: State<'_, Started>,
@@ -281,8 +293,12 @@ pub async fn operation_run(
     site: SiteId,
     operation: OperationId,
     input: Value,
+    confirmation: Option<ConfirmationToken>,
 ) -> Answer<RunView> {
-    let outcome = app.backend()?.run(request, site, operation, input).await?;
+    let outcome = app
+        .backend()?
+        .run(request, site, operation, input, confirmation)
+        .await?;
     RunView::from_outcome(outcome)
 }
 

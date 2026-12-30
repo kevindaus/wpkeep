@@ -1,5 +1,7 @@
 import { type ReactNode, useState } from "react";
 
+import { ChangeSites } from "./ChangeSites";
+import { type Change, plan, type SoftwareChip } from "./changes";
 import { hue } from "./Badge";
 import { siteAdd, siteUpdate } from "./core";
 import { LabelManySites } from "./LabelManySites";
@@ -36,12 +38,12 @@ interface Props {
   children: ReactNode;
 }
 
-type Panel = "add" | { change: string } | { label: Search };
+type Panel = "add" | { change: string } | { label: Search } | { act: Change; sites: ListedSite[] };
 
 /** The list of sites, with everything that helps to find one. */
 export function SiteBrowser({
   sites,
-  software,
+  software: reader,
   search,
   onSearch,
   onOpen,
@@ -50,6 +52,8 @@ export function SiteBrowser({
   children,
 }: Props) {
   const [panel, setPanel] = useState<Panel>();
+  /** Sites are changing. Their results must stay in view. */
+  const [changing, setChanging] = useState(false);
   // Belongs to one search. A new one starts without a selection, so that
   // nothing out of sight can be changed.
   const [selection, setSelection] = useState({ search, ids: [] as string[] });
@@ -70,7 +74,7 @@ export function SiteBrowser({
   const categories = mostUsed(sites.flatMap((site) => site.category ?? []))
     .filter(([name]) => name.toLowerCase().includes(search.text.trim().toLowerCase()))
     .sort(([a], [b]) => a.localeCompare(b));
-  const changing =
+  const edited =
     typeof panel === "object" &&
     "change" in panel &&
     sites.find((site) => site.id === panel.change);
@@ -92,6 +96,24 @@ export function SiteBrowser({
     </button>
   );
 
+  const software = search.chips.filter(
+    (chip): chip is SoftwareChip => chip.kind === "plugin" || chip.kind === "theme",
+  );
+  /** The number is how many of the selected sites it would change. */
+  function action(act: Change, name: string) {
+    const uses = selected.filter((site) => "goal" in plan(site, act)).length;
+    const label = [act.verb === "activate" ? "Activate" : "Deactivate", name].filter(Boolean);
+    return (
+      <button
+        key={label.join(" ") + JSON.stringify(act.target)}
+        disabled={changing || uses === 0}
+        onClick={() => setPanel({ act, sites: selected })}
+      >
+        {label.join(" ")} ({uses})
+      </button>
+    );
+  }
+
   return (
     <div className="browser" hidden={hidden}>
       <aside className="side">
@@ -110,7 +132,7 @@ export function SiteBrowser({
       <main aria-label="Sites">
         <header className="find">
           <SearchBox search={search} sites={sites} onChange={onSearch} />
-          <button onClick={() => setPanel("add")}>Add site</button>
+          <button disabled={changing} onClick={() => setPanel("add")}>Add site</button>
         </header>
 
         <div className="results">
@@ -152,7 +174,7 @@ export function SiteBrowser({
             )}
           </div>
           {asksForSoftware(search) && sites.length > 0 && (
-            <ReadSoftware sites={sitesInQuestion(sites, search)} all={sites} software={software} />
+            <ReadSoftware sites={sitesInQuestion(sites, search)} all={sites} software={reader} />
           )}
           {sites.length === 0 && <p>No sites yet. Add your first one.</p>}
           {sites.length > 0 && shown.length === 0 && (
@@ -177,7 +199,7 @@ export function SiteBrowser({
                   )
                 }
                 onOpen={() => onOpen(site.id)}
-                onChange={() => setPanel({ change: site.id })}
+                onChange={changing ? undefined : () => setPanel({ change: site.id })}
               />
             ))}
           </ul>
@@ -186,7 +208,15 @@ export function SiteBrowser({
         {selected.length > 0 && (
           <div className="selection" role="region" aria-label="Selected sites">
             <strong>{selected.length} selected</strong>
-            <button onClick={() => setPanel({ label: search })}>Tags and category</button>
+            {software.map((chip) =>
+              (chip.kind === "plugin" ? (["activate", "deactivate"] as const) : (["activate"] as const)).map(
+                (verb) => action({ verb, target: chip }, software.length > 1 ? chip.label : ""),
+              ),
+            )}
+            {action({ verb: "deactivate", target: "all" }, "all plugins")}
+            <button disabled={changing} onClick={() => setPanel({ label: search })}>
+              Tags and category
+            </button>
             <button className="plain" onClick={() => select([])}>
               Clear
             </button>
@@ -204,12 +234,12 @@ export function SiteBrowser({
           />
         </aside>
       )}
-      {changing && (
-        <aside className="panel" aria-label="Change site" key={changing.id}>
+      {edited && (
+        <aside className="panel" aria-label="Change site" key={edited.id}>
           <SiteEditor
-            site={changing}
-            others={sites.filter((site) => site.id !== changing.id)}
-            save={(details) => siteUpdate(changing.id, details)}
+            site={edited}
+            others={sites.filter((site) => site.id !== edited.id)}
+            save={(details) => siteUpdate(edited.id, details)}
             onClose={close}
           />
         </aside>
@@ -217,6 +247,22 @@ export function SiteBrowser({
       {labelling && panel.label === search && selected.length > 0 && (
         <aside className="panel" aria-label="Tags and category">
           <LabelManySites selected={selected} sites={sites} onClose={close} />
+        </aside>
+      )}
+      {typeof panel === "object" && "act" in panel && (
+        <aside
+          className="panel"
+          aria-label="Change several sites"
+          // Another choice starts from the beginning.
+          key={JSON.stringify([panel.act, panel.sites.map((site) => site.id)])}
+        >
+          <ChangeSites
+            change={panel.act}
+            sites={panel.sites}
+            read={reader.read}
+            onClose={close}
+            onRunning={setChanging}
+          />
         </aside>
       )}
     </div>

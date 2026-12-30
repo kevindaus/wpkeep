@@ -15,11 +15,11 @@ use tokio_util::sync::CancellationToken;
 use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, OtherSite, Services},
     contracts::{
-        Adapter, AdapterKind, Connection, CredentialKind, CredentialVault, ErrorCode,
-        ExecuteOptions, Operation, OperationId, Outcome, ProfileId, Result, RunStore, SecretBytes,
-        ServerAddress, SiteId, VaultStatus, WpKeepError,
+        Adapter, AdapterKind, ConfirmationToken, Connection, CredentialKind, CredentialVault,
+        ErrorCode, ExecuteOptions, Operation, OperationId, Outcome, ProfileId, Result, RunStore,
+        SecretBytes, ServerAddress, SiteId, VaultStatus, WpKeepError,
     },
-    operations::{Dispatcher, PluginsList, Registry, ThemesList},
+    operations::{Dispatcher, PluginsList, Registry, SiteCheck, ThemesList},
 };
 use wpkeep_infra::{Database, EncryptedCredentials, OsVault, PassphraseVault, SavedAnswer};
 
@@ -84,6 +84,7 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
                         (SystemInfo::ID, info),
                         (PluginsList::ID, plugins),
                         (ThemesList::ID, themes),
+                        (SiteCheck::ID, json!({ "problem": null })),
                     ],
                 )
                 .with_password("demo"),
@@ -282,6 +283,7 @@ impl Backend {
         site: SiteId,
         operation: OperationId,
         input: Value,
+        confirmation: Option<ConfirmationToken>,
     ) -> Result<Outcome<Value>> {
         let _active = self.activity.try_read().map_err(|_| {
             WpKeepError::harmless(
@@ -290,7 +292,10 @@ impl Backend {
             )
         })?;
         let connection = self.dispatcher.connection(site)?;
-        let options = ExecuteOptions::default();
+        let options = ExecuteOptions {
+            confirmation,
+            ..ExecuteOptions::default()
+        };
         self.running()
             .insert(request.clone(), options.cancel.clone());
         let outcome = connection.execute_raw(&operation, input, options).await;
@@ -308,6 +313,17 @@ impl Backend {
             }
         }
         Ok(outcome)
+    }
+
+    /// Notes that the user agreed to exactly this change. See
+    /// [`Dispatcher::confirm`].
+    pub fn confirm(
+        &self,
+        site: SiteId,
+        operation: &OperationId,
+        input: Value,
+    ) -> Result<ConfirmationToken> {
+        self.dispatcher.confirm(site, operation, input)
     }
 
     /// The plugins and themes that each site had when it was last read.
@@ -346,7 +362,7 @@ impl Backend {
 }
 
 fn is_kept(operation: &OperationId) -> bool {
-    [PluginsList::ID, ThemesList::ID].contains(operation)
+    [PluginsList::ID, ThemesList::ID, SiteCheck::ID].contains(operation)
 }
 
 fn read_key_file(path: &Path) -> Result<SecretBytes> {

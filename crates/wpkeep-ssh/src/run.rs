@@ -33,9 +33,10 @@ pub struct Account {
 }
 
 impl SshConnection {
-    /// Runs a command that only reads. If the user cancels or time runs out,
-    /// the command is told to stop. The only command that changes something is
-    /// in `setup.rs`, which reports that itself.
+    /// Runs a command and treats it as one that only reads. If the user cancels
+    /// or time runs out, it is told to stop. The commands that change
+    /// something are in `setup.rs` and `changes.rs`, which report that
+    /// themselves.
     pub async fn run(&self, command: &Command, context: &RunContext) -> Result<Output> {
         context
             .limit(Effect::None, async {

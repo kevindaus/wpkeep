@@ -26,12 +26,14 @@ interface Props {
   /** Another tab is in front. Everything here keeps running. */
   hidden: boolean;
   onFind: (chip: Chip) => void;
+  /** Why WordPress didn't start when WPKeep last read the site. */
+  problem: string | undefined;
   /** Reads the plugins and themes, and keeps them for searching. */
   readSoftware: (site: string, request: string) => Promise<Software>;
 }
 
 /** Everything about one site. */
-export function SitePage({ site, others, kinds, hidden, onFind, readSoftware }: Props) {
+export function SitePage({ site, others, kinds, hidden, onFind, problem, readSoftware }: Props) {
   const [open, setOpen] = useState<"edit" | "remove" | "ssh">();
   const [details, setDetails] = useState<ComponentProps<typeof SiteDetails>>();
   const [request, setRequest] = useState<string>();
@@ -100,6 +102,9 @@ export function SitePage({ site, others, kinds, hidden, onFind, readSoftware }: 
       </div>
       {site.found_address && !sameAddress(site.found_address, site.url) && (
         <p>WordPress says its address is {site.found_address}. Is this the right site?</p>
+      )}
+      {problem && (
+        <p role="alert">{problem} Once it is fixed, show the versions again to check.</p>
       )}
       {open === "edit" && (
         <SiteEditor

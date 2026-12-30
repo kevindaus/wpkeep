@@ -23,6 +23,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "host_key_accept",
     "identity_offered",
     "identity_accept",
+    "operation_confirm",
     "operation_run",
     "operation_cancel",
     "software_list",

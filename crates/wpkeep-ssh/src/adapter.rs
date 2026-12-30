@@ -4,7 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::OnceCell;
@@ -15,10 +15,15 @@ use wpkeep_core::{
         CapabilityState, ConnectionProfile, ErrorCode, InstallationIdentity, KeySetup, Operation,
         OperationId, Result, RunContext, SecretBytes, WpKeepError,
     },
-    operations::{PluginsList, SystemInfo, ThemesList},
+    operations::{
+        PluginsActivate, PluginsActivateInput, PluginsDeactivate, PluginsDeactivateInput,
+        PluginsList, SiteCheck, SystemInfo, ThemesActivate, ThemesList,
+    },
 };
 
-use crate::{SshConnection, SshSettings, keys::new_key, setup::set_up_key, wordpress::Site};
+use crate::{
+    SshConnection, SshSettings, changes::Switch, keys::new_key, setup::set_up_key, wordpress::Site,
+};
 
 const NOT_POSSIBLE: &str = "WPKeep can't do this over SSH.";
 
@@ -33,7 +38,15 @@ impl SshAdapter {
     pub fn new(host_keys: Arc<HostKeys>) -> Self {
         Self {
             host_keys,
-            handles: BTreeSet::from([SystemInfo::ID, PluginsList::ID, ThemesList::ID]),
+            handles: BTreeSet::from([
+                SystemInfo::ID,
+                PluginsList::ID,
+                ThemesList::ID,
+                SiteCheck::ID,
+                PluginsActivate::ID,
+                PluginsDeactivate::ID,
+                ThemesActivate::ID,
+            ]),
         }
     }
 }
@@ -170,7 +183,7 @@ impl AdapterSession for SshSession {
     async fn run(
         &self,
         operation: &OperationId,
-        _input: Value,
+        input: Value,
         context: &RunContext,
     ) -> Result<Value> {
         if !self.handles.contains(operation) {
@@ -181,6 +194,19 @@ impl AdapterSession for SshSession {
             answer(site.system_info(&self.connection, context).await?)
         } else if *operation == ThemesList::ID {
             answer(site.themes(&self.connection, context).await?)
+        } else if *operation == SiteCheck::ID {
+            answer(site.check(&self.connection, context).await?)
+        } else if *operation == PluginsActivate::ID {
+            let PluginsActivateInput { files } = question(input)?;
+            let switch = Switch::On(&files);
+            answer(site.switch(switch, &self.connection, context).await?)
+        } else if *operation == PluginsDeactivate::ID {
+            let PluginsDeactivateInput { files, all } = question(input)?;
+            let switch = Switch::Off { files: &files, all };
+            answer(site.switch(switch, &self.connection, context).await?)
+        } else if *operation == ThemesActivate::ID {
+            let wanted = question(input)?;
+            answer(site.use_theme(&wanted, &self.connection, context).await?)
         } else {
             answer(site.plugins(&self.connection, context).await?)
         }
@@ -189,6 +215,11 @@ impl AdapterSession for SshSession {
     async fn close(&self) {
         self.connection.close().await;
     }
+}
+
+fn question<T: DeserializeOwned>(input: Value) -> Result<T> {
+    serde_json::from_value(input)
+        .map_err(|_| WpKeepError::harmless(ErrorCode::InvalidInput, "This request isn't valid."))
 }
 
 fn answer(output: impl Serialize) -> Result<Value> {

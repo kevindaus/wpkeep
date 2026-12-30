@@ -2,7 +2,7 @@
 
 A desktop application for managing many WordPress installations across different hosting environments.
 
-WPKeep is in early development. It connects to WordPress sites over SSH and shows their versions, plugins and themes. It can't change anything on a site yet.
+WPKeep is in early development. It connects to WordPress sites over SSH and shows their versions, plugins and themes. It can switch plugins on and off and change the theme, on several sites at once. Nothing else on a site can be changed yet.
 
 A server needs WP-CLI 2.10 or newer and an account that can run commands.
 

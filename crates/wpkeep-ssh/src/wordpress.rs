@@ -130,10 +130,7 @@ impl Site {
             succeed(connection, &home, context),
             succeed(connection, &database, context)
         );
-        let home_url = find_json::<String>(&home?.stdout)
-            .into_iter()
-            .rfind(|text| text.starts_with("http://") || text.starts_with("https://"))
-            .ok_or_else(unreadable)?;
+        let home_url = find_address(&home?.stdout).ok_or_else(unreadable)?;
         let database_hash = match database {
             Ok(output) => database_hash(&output.stdout),
             Err(error) if error.code.is_transient() || error.code == ErrorCode::Cancelled => {
@@ -239,11 +236,18 @@ impl Site {
         find_json(&output.stdout).pop().ok_or_else(unreadable)
     }
 
-    fn wp(&self, words: &[&'static str]) -> Result<Command> {
+    /// Leaves the site's plugins and themes out, so that they can't get in the
+    /// way.
+    pub fn wp(&self, words: &[&'static str]) -> Result<Command> {
+        let words = [&["--skip-plugins", "--skip-themes"], words].concat();
+        self.wp_with_plugins(&words)
+    }
+
+    /// Starts WordPress with everything that is switched on, as the website
+    /// does.
+    pub fn wp_with_plugins(&self, words: &[&'static str]) -> Result<Command> {
         let mut command = Command::site_code(&self.wp_cli, &self.folder)?
             .value("--path=", &self.folder)?
-            .option("--skip-plugins")
-            .option("--skip-themes")
             .option("--skip-packages");
         for word in words {
             command = command.option(word);
@@ -267,7 +271,7 @@ async fn succeed(
 
 /// Recognizes the usual failures by their text. The text itself goes nowhere,
 /// because a site can write anything into it.
-fn failure(output: &Output) -> WpKeepError {
+pub fn failure(output: &Output) -> WpKeepError {
     let text = String::from_utf8_lossy(&output.stderr);
     let says = |part: &str| text.contains(part);
     let (code, message) = match output.exit_code {
@@ -319,7 +323,7 @@ fn cli_failure(output: &Output) -> WpKeepError {
 /// Explains a failed start in WPKeep's own words. Only the name of a function
 /// or of one of the site's files is taken from the output, because the rest
 /// of an error text can contain passwords.
-fn why_php_stopped(output: &Output) -> Option<String> {
+pub fn why_php_stopped(output: &Output) -> Option<String> {
     // PHP writes to either one, depending on its settings.
     let printed = &output.stdout[..output.stdout.len().min(MOST_SEARCHED)];
     let errors = String::from_utf8_lossy(&output.stderr);
@@ -420,6 +424,13 @@ fn has_error(stderr: &[u8]) -> bool {
     String::from_utf8_lossy(stderr)
         .lines()
         .any(|line| line.starts_with("Error:") || line.contains("PHP Fatal error"))
+}
+
+/// The address in the answer to `wp option get home --format=json`.
+pub fn find_address(output: &[u8]) -> Option<String> {
+    find_json::<String>(output)
+        .into_iter()
+        .rfind(|text| text.starts_with("http://") || text.starts_with("https://"))
 }
 
 /// Finds every value of the expected shape in output that may contain

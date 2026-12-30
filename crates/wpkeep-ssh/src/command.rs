@@ -23,6 +23,22 @@ code=$?
 kill "$watcher" 2>/dev/null
 exit "$code""#;
 
+/// Runs its arguments as a command that finishes even if the connection breaks,
+/// because half a change is worse than a whole one. The output is held back
+/// until the end: PHP gives up when nobody reads what it prints.
+///
+/// A command that hangs is stopped after four minutes. That is sooner than
+/// WPKeep stops waiting for a change.
+const FINISH: &str = r#"(i=0
+while [ "$i" -lt 48 ]; do sleep 5; i=$((i+1)); done
+kill 0) </dev/null >/dev/null 2>&1 &
+watcher=$!
+said=$("$@" 2>&1 </dev/null)
+code=$?
+kill "$watcher" 2>/dev/null
+printf '%s\n' "$said" >&2
+exit "$code""#;
+
 /// Goes to the folder in its first argument, because a site's settings file can
 /// load other files from there by name alone.
 ///
@@ -51,6 +67,7 @@ pub struct Command {
     words: Vec<String>,
     folder: Option<String>,
     runs_site_code: bool,
+    finishes: bool,
     owner: Option<Owner>,
 }
 
@@ -61,6 +78,7 @@ impl Command {
             words: vec![program.to_owned()],
             folder: None,
             runs_site_code: false,
+            finishes: false,
             owner: None,
         }
     }
@@ -87,6 +105,13 @@ impl Command {
         Ok(self)
     }
 
+    /// For a command that changes the site. See `FINISH`. Everything it prints
+    /// arrives as error text.
+    pub fn finishes(mut self) -> Self {
+        self.finishes = true;
+        self
+    }
+
     /// Runs as the site's owner instead of the account that logged in.
     pub fn owned_by(mut self, owner: Option<Owner>) -> Self {
         self.owner = owner;
@@ -108,9 +133,10 @@ impl Command {
         words.extend(self.words.iter().map(String::as_str));
         let quoted: Vec<_> = words.into_iter().map(quote).collect();
         let enter = if self.folder.is_some() { ENTER } else { "" };
+        let script = if self.finishes { FINISH } else { WATCH };
         format!(
             "cd / && exec sh -c {} wpkeep {}",
-            quote(&format!("{enter}{WATCH}")),
+            quote(&format!("{enter}{script}")),
             quoted.join(" ")
         )
     }
@@ -291,6 +317,34 @@ mod tests {
         drop(child.stdin.take());
         assert_eq!(finish(child).0, "");
         assert!(begin.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_finishes_although_nobody_listens() {
+        let folder = tempfile::tempdir().unwrap();
+        let done = folder.path().join("done");
+        let command = |script| {
+            Command::tool("sh")
+                .option("-c")
+                .option(script)
+                .option("sh")
+                .value("", done.to_str().unwrap())
+                .unwrap()
+                .finishes()
+        };
+        let mut child = start(
+            "sh",
+            &command("sleep 1; echo said; echo more; echo x > \"$1\"").line(),
+        );
+        drop(child.stdin.take());
+        drop(child.stdout.take());
+        assert!(!done.exists());
+        assert!(child.wait().unwrap().success());
+        assert!(done.exists());
+
+        let result = finish(start("sh", &command("echo said; exit 7").line()));
+        assert_eq!(result, (String::new(), Some(7)));
     }
 
     /// Asks real shells what they make of it.

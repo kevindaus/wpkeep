@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +8,13 @@ const READ_LIMIT: Duration = Duration::from_secs(30);
 const READ_RETRY: RetryPolicy = RetryPolicy {
     max_attempts: 3,
     safe_to_repeat: true,
+};
+/// Longer than an adapter lets a change run on the server. So once this has
+/// passed, the change is over and a read shows how it ended.
+const CHANGE_LIMIT: Duration = Duration::from_secs(300);
+const ONCE: RetryPolicy = RetryPolicy {
+    max_attempts: 1,
+    safe_to_repeat: false,
 };
 const MOST_PLUGINS: usize = 2000;
 const MOST_THEMES: usize = 2000;
@@ -183,10 +190,218 @@ impl Operation for ThemesList {
     }
 }
 
+/// Whether WordPress starts with everything that is switched on. Other reads
+/// leave plugins and themes out, so that a broken one can't stop them.
+pub struct SiteCheck;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct SiteCheckOutput {
+    /// Why it doesn't start, in WPKeep's own words.
+    pub problem: Option<String>,
+}
+
+impl Validate for SiteCheckOutput {
+    fn validate(&self) -> Result<(), String> {
+        self.problem
+            .as_ref()
+            .map_or(Ok(()), |problem| short_text("problem", problem, 1000))
+    }
+}
+
+impl Operation for SiteCheck {
+    type Input = NoInput;
+    type Output = SiteCheckOutput;
+
+    const ID: OperationId = OperationId::from_static("site.check");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Read;
+    const TIMEOUT: Duration = READ_LIMIT;
+    const RETRY: RetryPolicy = READ_RETRY;
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("site.check")]
+    }
+}
+
+/// Switches plugins on. Refuses, and changes nothing, unless each one is
+/// installed and off.
+pub struct PluginsActivate;
+
+/// Switches plugins off. Refuses, and changes nothing, unless each one is on.
+pub struct PluginsDeactivate;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct PluginsActivateInput {
+    /// How WordPress names them, such as `akismet/akismet.php`.
+    pub files: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct PluginsDeactivateInput {
+    pub files: Vec<String>,
+    /// The user agreed to switch off everything, and saw this list. Refuses if
+    /// the site has another active plugin by now.
+    pub all: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct PluginsSwitchOutput {
+    /// The plugins that were active before.
+    pub before: Vec<String>,
+}
+
+impl Validate for PluginsActivateInput {
+    fn validate(&self) -> Result<(), String> {
+        plugin_files(&self.files)
+    }
+}
+
+impl Validate for PluginsDeactivateInput {
+    fn validate(&self) -> Result<(), String> {
+        plugin_files(&self.files)
+    }
+}
+
+impl Validate for PluginsSwitchOutput {
+    fn validate(&self) -> Result<(), String> {
+        if self.before.len() > MOST_PLUGINS {
+            return Err("too many plugins".to_owned());
+        }
+        self.before
+            .iter()
+            .try_for_each(|file| short_text("plugin file", file, 255))
+    }
+}
+
+impl Operation for PluginsActivate {
+    type Input = PluginsActivateInput;
+    type Output = PluginsSwitchOutput;
+
+    const ID: OperationId = OperationId::from_static("plugins.activate");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Change;
+    const TIMEOUT: Duration = CHANGE_LIMIT;
+    const RETRY: RetryPolicy = ONCE;
+    const RECONCILE: Option<OperationId> = Some(PluginsList::ID);
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("plugins.activate")]
+    }
+}
+
+impl Operation for PluginsDeactivate {
+    type Input = PluginsDeactivateInput;
+    type Output = PluginsSwitchOutput;
+
+    const ID: OperationId = OperationId::from_static("plugins.deactivate");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Change;
+    const TIMEOUT: Duration = CHANGE_LIMIT;
+    const RETRY: RetryPolicy = ONCE;
+    const RECONCILE: Option<OperationId> = Some(PluginsList::ID);
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("plugins.deactivate")]
+    }
+}
+
+/// Switches the site to another installed theme.
+pub struct ThemesActivate;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct ThemesActivateInput {
+    pub folder: String,
+    /// The active theme that the user saw. Refuses if it is another by now.
+    pub instead_of: String,
+}
+
+impl Validate for ThemesActivateInput {
+    fn validate(&self) -> Result<(), String> {
+        argument("theme folder", &self.folder)?;
+        argument("theme folder", &self.instead_of)
+    }
+}
+
+impl Operation for ThemesActivate {
+    type Input = ThemesActivateInput;
+    type Output = NoInput;
+
+    const ID: OperationId = OperationId::from_static("themes.activate");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Change;
+    const TIMEOUT: Duration = CHANGE_LIMIT;
+    const RETRY: RetryPolicy = ONCE;
+    const RECONCILE: Option<OperationId> = Some(ThemesList::ID);
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("themes.activate")]
+    }
+}
+
+fn plugin_files(files: &[String]) -> Result<(), String> {
+    if files.is_empty() || files.len() > MOST_PLUGINS {
+        return Err("name at least one plugin, and not too many".to_owned());
+    }
+    let different: BTreeSet<_> = files.iter().collect();
+    if different.len() != files.len() {
+        return Err("a plugin is named twice".to_owned());
+    }
+    files
+        .iter()
+        .try_for_each(|file| argument("plugin file", file))
+}
+
+/// A name that an adapter may pass to a program. One that starts with a hyphen
+/// would be read as an option.
+fn argument(what: &str, text: &str) -> Result<(), String> {
+    short_text(what, text, 255)?;
+    if text.starts_with('-') {
+        return Err(format!("{what} is not usable"));
+    }
+    Ok(())
+}
+
 fn short_text(what: &str, text: &str, longest: usize) -> Result<(), String> {
     if text.is_empty() || text.chars().count() > longest || text.chars().any(char::is_control) {
         Err(format!("{what} is not usable"))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_names_its_plugins_exactly() {
+        let refused = |files: &[&str]| {
+            let files = files.iter().map(|file| (*file).to_owned()).collect();
+            PluginsActivateInput { files }.validate().is_err()
+        };
+        assert!(!refused(&["a/a.php", "hello.php"]));
+        for files in [
+            &[][..],
+            &["a/a.php", "a/a.php"],
+            &["--exec=phpinfo();"],
+            &["a\nb.php"],
+            &[""],
+        ] {
+            assert!(refused(files), "{files:?}");
+        }
+        let theme = |folder: &str| ThemesActivateInput {
+            folder: folder.to_owned(),
+            instead_of: "astra".to_owned(),
+        };
+        assert!(theme("hello-elementor").validate().is_ok());
+        assert!(theme("--all").validate().is_err());
     }
 }

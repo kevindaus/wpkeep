@@ -84,4 +84,32 @@ cp -r /home/site/slow /srv/roots
 chown -R root: /srv/roots
 mkdir /home/site/empty
 
+# Sites that the tests change.
+plugin() { # name code
+  mkdir -p "$plugins/$1"
+  printf '<?php\n/* Plugin Name: %s */\n%s\n' "$1" "$2" >"$plugins/$1/$1.php"
+}
+for name in switch lost; do
+  folder=/home/site/$name
+  plugins=$folder/wp-content/plugins
+  new_site site "$folder" "$name"
+  wp_as site core install "--path=$folder" "--url=https://$name.test" "${install[@]}"
+  plugin plain 'register_activation_hook(__FILE__, fn() => update_option("plain", "on"));
+register_deactivation_hook(__FILE__, fn() => update_option("plain", "off"));'
+  # Refuses to start without another plugin that comes later in the alphabet.
+  plugin addon 'register_activation_hook(__FILE__, function () { needed_by_addon(); });'
+  plugin zbase 'function needed_by_addon() {}'
+  plugin fatal 'missing_at_once();'
+  # Switches on without a problem, and breaks every start after that.
+  plugin breaks 'add_action("init", function () { missing_later(); });'
+  plugin quits 'add_action("init", function () { exit(0); });'
+  plugin slow 'register_activation_hook(__FILE__, function () { echo "working"; sleep(8); echo "done"; });'
+  mkdir "$folder/wp-content/themes/broken-theme"
+  printf '/*\nTheme Name: Broken\n*/\n' >"$folder/wp-content/themes/broken-theme/style.css"
+  touch "$folder/wp-content/themes/broken-theme/index.php"
+  echo '<?php add_action("init", function () { missing_in_theme(); });' \
+    >"$folder/wp-content/themes/broken-theme/functions.php"
+  chown -R site: "$folder"
+done
+
 mysqladmin shutdown
