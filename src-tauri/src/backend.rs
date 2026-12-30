@@ -33,6 +33,7 @@ use wpkeep_ssh::{SshSettings, unlock_key};
 
 use crate::{
     backups::Backups,
+    uptime::{Pace, Uptime},
     views::{HostKeyView, OtherSiteView, SoftwareView, VaultView},
 };
 
@@ -46,6 +47,7 @@ pub struct Backend {
     pub backups: Arc<Backups>,
     /// Nothing if this computer can't make secure connections to websites.
     agents: Option<SiteAgents>,
+    pub uptime: Arc<Uptime>,
     host_keys: Arc<HostKeys>,
     dispatcher: Arc<Dispatcher>,
     database: Database,
@@ -222,6 +224,7 @@ impl Backend {
         );
         Ok(Self {
             backups: Arc::new(backups.await?),
+            uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
             dispatcher,
             database,
             connections,

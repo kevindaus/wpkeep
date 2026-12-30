@@ -30,6 +30,7 @@ import type { SoftwareView } from "./generated/SoftwareView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { ThemesListOutput } from "./generated/ThemesListOutput";
 import type { UpdateView } from "./generated/UpdateView";
+import type { UptimeView } from "./generated/UptimeView";
 import type { VaultView } from "./generated/VaultView";
 import type { Software } from "./search";
 
@@ -124,6 +125,11 @@ export async function siteChange(site: string, [operation, input]: Step) {
 export const softwareList = () => invoke<SoftwareView[]>("software_list");
 export const operationCancel = (request: string) => invoke<void>("operation_cancel", { request });
 
+/** Whether each website is up, as far as WPKeep has checked. */
+export const uptimeList = () => invoke<UptimeView[]>("uptime_list");
+/** Answers once the website was checked. The list then has the result. */
+export const uptimeCheck = (site: string) => invoke<void>("uptime_check", { site });
+
 /** The newest first. */
 export const backupList = (site: string) => invoke<BackupView[]>("backup_list", { site });
 /** Starts a backup. The list shows how it goes. */
@@ -172,6 +178,7 @@ export const onBackupsChanged = (listener: () => void) => listen("backups-change
 
 /** Also when one was deleted or settings changed, but not for progress. */
 export const onBackupEnded = (listener: () => void) => listen("backup-ended", listener);
+export const onUptimeChanged = (listener: () => void) => listen("uptime-changed", listener);
 
 export const updateCheck = () => invoke<UpdateView | null>("update_check");
 /** Restarts WPKeep when it works, so it only ever comes back with an error. */

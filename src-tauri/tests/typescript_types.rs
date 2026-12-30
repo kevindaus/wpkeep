@@ -10,7 +10,7 @@ use wpkeep::views::{
     AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
     BackupStage, BackupView, ErrorView, HostKeyView, LogLineView, OtherSiteView, ProfileView,
     RecoveryCodeView, RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
-    SoftwareView, UpdateView, VaultView,
+    SoftwareView, UpdateView, UptimeState, UptimeView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
@@ -73,6 +73,8 @@ fn generated_types_are_current() {
     check::<SiteView>();
     check::<SoftwareView>();
     check::<UpdateView>();
+    check::<UptimeState>();
+    check::<UptimeView>();
     check::<VaultView>();
     check::<ConnectionStatus>();
     check::<CredentialKind>();

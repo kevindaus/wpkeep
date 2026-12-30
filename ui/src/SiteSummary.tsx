@@ -1,6 +1,7 @@
 import { Icon } from "./Icon";
 import { ErrorNote } from "./Note";
 import { type ListedSite, updatesOf } from "./search";
+import { Uptime } from "./Uptime";
 import { count, kindName, needsAttention, profileState, statuses } from "./words";
 
 /** The state of the connection, in words and with an icon. */
@@ -22,6 +23,7 @@ export function SiteSummary({ site }: { site: ListedSite }) {
   const updates = updatesOf(site);
   return (
     <>
+      {site.uptime && <Uptime uptime={site.uptime} />}
       {software?.problem && <ErrorNote>{software.problem}</ErrorNote>}
       {software && (
         <section className="section" aria-label="WordPress">

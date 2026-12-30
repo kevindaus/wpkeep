@@ -23,6 +23,7 @@ Each record is dated the day Kevin Florenz Daus approved it.
 19. [Update plugins and themes before backups exist](0019-update-without-a-backup.md)
 20. [Build the interface from design tokens with Tailwind](0020-design-system.md)
 21. [Copy sites over SSH into encrypted files on this computer](0021-backups.md)
+22. [Check whether websites are up without logging in](0022-uptime.md)
 23. [How the agent decides what to trust](0023-agent-requests.md)
 24. [Read WordPress by starting it quietly](0024-reading-through-the-agent.md)
 25. [Install, pair and remove the agent](0025-installing-the-agent.md)

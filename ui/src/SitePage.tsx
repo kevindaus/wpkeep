@@ -9,23 +9,25 @@ import {
   sitePause,
   siteRemove,
   siteUpdate,
+  uptimeCheck,
 } from "./core";
 import type { AgentRemovedView } from "./generated/AgentRemovedView";
 import type { SiteView } from "./generated/SiteView";
 import { Icon } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
 import { ProfileRow } from "./ProfileRow";
-import { type Chip, chipName, type Login, type Software } from "./search";
+import { type Chip, chipName, type ListedSite, type Login, type Software } from "./search";
 import { SiteDetails } from "./SiteDetails";
 import { SiteEditor } from "./SiteEditor";
 import { StatusLine } from "./SiteSummary";
 import { SshForm } from "./SshForm";
 import { Tile } from "./Tile";
+import { Uptime } from "./Uptime";
 import { useAction } from "./useAction";
 import { environments, hasSsh, kindName, needsAttention, sameAddress } from "./words";
 
 interface Props {
-  site: SiteView;
+  site: ListedSite;
   others: SiteView[];
   kinds: string[];
   /** Another tab is in front. Everything here keeps running. */
@@ -33,15 +35,14 @@ interface Props {
   onFind: (chip: Chip) => void;
   /** Where the server of this new site is. */
   login: Login | undefined;
-  /** What WPKeep last read from the site, perhaps before it was last closed. */
-  software: Software | undefined;
   /** Reads the versions, plugins and themes, and keeps them. */
   readSoftware: (site: string, request: string) => Promise<Software>;
 }
 
 /** Everything about one site. */
 export function SitePage(props: Props) {
-  const { site, others, kinds, hidden, onFind, login, software, readSoftware } = props;
+  const { site, others, kinds, hidden, onFind, login, readSoftware } = props;
+  const { software, uptime } = site;
   const [open, setOpen] = useState<"edit" | "remove" | "ssh" | "agent" | undefined>(
     login && "ssh",
   );
@@ -49,6 +50,7 @@ export function SitePage(props: Props) {
   const [request, setRequest] = useState<string>();
   const { busy, error, run } = useAction();
   const reading = useAction();
+  const checking = useAction();
   const connection = useRef<HTMLHeadingElement>(null);
   const unused = kinds.filter((kind) => !site.profiles.some((profile) => profile.kind === kind));
   const linked = others.find((other) => other.id === site.linked_site);
@@ -154,6 +156,23 @@ export function SitePage(props: Props) {
             {request && (software ? " Reading again…" : "Reading versions, plugins and themes…")}
           </p>
         </div>
+        {!site.paused && (
+          <section aria-label="Website" className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {uptime ? (
+              <Uptime uptime={uptime} />
+            ) : (
+              <p className="status">WPKeep hasn't checked yet if the website is up.</p>
+            )}
+            <button
+              className="btn"
+              disabled={checking.busy}
+              onClick={() => checking.run(() => uptimeCheck(site.id))}
+            >
+              {checking.busy ? "Checking…" : "Check website"}
+            </button>
+            {checking.error && <ErrorNote>{checking.error}</ErrorNote>}
+          </section>
+        )}
         {site.found_address && !sameAddress(site.found_address, site.url) && (
           <Warning>
             WordPress says its address is {site.found_address}. Is this the right site?

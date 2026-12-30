@@ -41,6 +41,8 @@
     "allow-operation-run",
     "allow-operation-cancel",
     "allow-software-list",
+    "allow-uptime-list",
+    "allow-uptime-check",
     "allow-backup-list",
     "allow-backup-start",
     "allow-backup-wait",

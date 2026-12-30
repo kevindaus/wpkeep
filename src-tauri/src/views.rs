@@ -402,6 +402,32 @@ pub struct SiteBackupView {
     pub before_update: bool,
 }
 
+/// Whether visitors can use a website, as seen from this computer.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct UptimeView {
+    #[ts(type = "string")]
+    pub site: SiteId,
+    pub state: UptimeState,
+    /// Why it isn't up, or why nobody knows.
+    pub problem: Option<String>,
+    /// When WPKeep first saw this state. Starts again with the app.
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub since: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub checked_at: OffsetDateTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UptimeState {
+    Up,
+    Down,
+    /// Such as when a firewall stops WPKeep but lets visitors in.
+    Unclear,
+}
+
 /// How one site, or every site without its own settings, is backed up.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct BackupSettingsView {
