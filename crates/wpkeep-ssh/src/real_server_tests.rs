@@ -250,13 +250,14 @@ async fn real_server_stops_a_slow_command() {
 
         // The search finds its own shell too, which has the pattern in it.
         let idle = as_root(slow()).await.lines().count();
-        let limited = context(Duration::from_secs(5));
-        let (result, running) = tokio::join!(plugins(session.as_ref(), &limited), async {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            as_root(slow()).await.lines().count()
+        let context = context(LIMIT);
+        let (result, ()) = tokio::join!(plugins(session.as_ref(), &context), async {
+            while as_root(slow()).await.lines().count() <= idle {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            context.cancel.cancel();
         });
-        assert_eq!(result.unwrap_err().code, ErrorCode::OperationTimedOut);
-        assert!(running > idle, "{user}");
+        assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled, "{user}");
         // The server needs a moment to hear about it. On its own, the command
         // would go on for minutes.
         let stopped = tokio::time::timeout(Duration::from_secs(5), async {
