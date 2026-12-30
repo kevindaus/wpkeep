@@ -246,7 +246,7 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|_| Err(is_damaged()))
 }
 
-fn open(path: &Path, code: &RecoveryCode) -> Result<BackupReader> {
+pub(crate) fn open(path: &Path, code: &RecoveryCode) -> Result<BackupReader> {
     BackupReader::open(path, code).map_err(|error| match error {
         OpenError::NoBackup => {
             WpKeepError::harmless(ErrorCode::InvalidInput, "This file isn't a WPKeep backup.")
@@ -270,7 +270,7 @@ fn zip_failed(error: ZipError) -> io::Error {
     }
 }
 
-fn failed(error: &io::Error, cancel: &CancellationToken) -> WpKeepError {
+pub(crate) fn failed(error: &io::Error, cancel: &CancellationToken) -> WpKeepError {
     if cancel.is_cancelled() {
         return WpKeepError::harmless(ErrorCode::Cancelled, "This was cancelled.");
     }

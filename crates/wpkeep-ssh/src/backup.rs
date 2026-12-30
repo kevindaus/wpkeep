@@ -16,6 +16,7 @@ use wpkeep_core::{
 use crate::{
     SshConnection,
     command::Command,
+    restore::RESTORE_FOLDERS,
     run::{Output, Stream, find},
     wordpress::{Site, failure, find_json},
 };
@@ -46,9 +47,9 @@ const MOST_NOISE: usize = 64 * 1024;
 const DUMP_TAIL: usize = 4 * 1024;
 
 #[derive(Debug, Deserialize)]
-struct Folders {
+pub(crate) struct Folders {
     wpkeep_root: String,
-    content: String,
+    pub content: String,
     parts: Parts,
 }
 
@@ -63,14 +64,14 @@ struct Parts {
 }
 
 /// One folder to copy.
-#[derive(Debug, PartialEq, Eq)]
-struct Root {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Root {
     /// Where it belongs in the site.
-    name: String,
+    pub name: String,
     /// Where it is on the server.
-    path: String,
+    pub path: String,
     /// Paths inside it.
-    leave_out: Vec<String>,
+    pub leave_out: Vec<String>,
 }
 
 impl Site {
@@ -116,7 +117,11 @@ impl Site {
             .await
     }
 
-    async fn folders(&self, connection: &SshConnection, context: &RunContext) -> Result<Folders> {
+    pub(crate) async fn folders(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<Folders> {
         let command = self.wp(&["eval", FOLDERS])?;
         let output = connection.run(&command, context).await?;
         if output.exit_code != Some(0) {
@@ -257,6 +262,7 @@ impl Site {
             .option("-c")
             .option("-f")
             .option("-");
+        command = command.value("--exclude=./", RESTORE_FOLDERS)?;
         for path in &root.leave_out {
             command = command.value("--exclude=./", path)?;
         }
@@ -301,7 +307,7 @@ impl Copy<'_> {
 
 /// Which folders hold what the user wants. A folder that is a link to another
 /// place comes on its own, because an archive only stores the link.
-fn roots(wanted: &SiteBackupInput, folders: &Folders) -> Result<Vec<Root>> {
+pub(crate) fn roots(wanted: &SiteBackupInput, folders: &Folders) -> Result<Vec<Root>> {
     let Folders {
         wpkeep_root,
         content,
@@ -365,7 +371,7 @@ fn roots(wanted: &SiteBackupInput, folders: &Folders) -> Result<Vec<Root>> {
     Ok(roots)
 }
 
-fn path_inside<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+pub(crate) fn path_inside<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
     path.strip_prefix(folder)?.strip_prefix('/')
 }
 
@@ -425,7 +431,7 @@ fn matches(pattern: &str, name: &str) -> bool {
     }
 }
 
-fn last_number(output: &[u8]) -> Option<u64> {
+pub(crate) fn last_number(output: &[u8]) -> Option<u64> {
     let text = String::from_utf8_lossy(output);
     text.lines().rev().find_map(|line| line.trim().parse().ok())
 }

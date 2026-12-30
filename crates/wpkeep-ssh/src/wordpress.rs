@@ -33,7 +33,7 @@ const ATTEMPT: usize = 64;
 /// it.
 pub struct Site {
     pub(crate) folder: String,
-    wp_cli: String,
+    pub(crate) wp_cli: String,
     pub(crate) owner: Option<Owner>,
 }
 

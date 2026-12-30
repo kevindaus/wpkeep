@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{
-    SiteBackup,
+    SiteBackup, SiteRestore,
     catalog::{
         PluginsActivate, PluginsDeactivate, PluginsList, PluginsUpdate, SiteCheck, SystemInfo,
         ThemesActivate, ThemesList, ThemesUpdate,
@@ -39,6 +39,7 @@ impl Registry {
             .with::<ThemesList>()?
             .with::<SiteCheck>()?
             .with::<SiteBackup>()?
+            .with::<SiteRestore>()?
             .with::<PluginsActivate>()?
             .with::<PluginsDeactivate>()?
             .with::<ThemesActivate>()?

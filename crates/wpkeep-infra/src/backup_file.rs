@@ -12,7 +12,10 @@ use std::{
 
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
-use wpkeep_core::contracts::{BackupPart, SecretBytes};
+use wpkeep_core::{
+    contracts::{BackupPart, SecretBytes},
+    operations::{BackupScope, SiteBackupInput},
+};
 
 use crate::{
     database::keep_private,
@@ -43,6 +46,9 @@ pub struct BackupAbout {
     #[serde(with = "time::serde::rfc3339")]
     pub started_at: time::OffsetDateTime,
     pub wordpress_version: Option<String>,
+    /// Which folders and tables were wanted. A restore leaves the others
+    /// alone.
+    pub copied: SiteBackupInput,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -246,6 +252,7 @@ impl BackupReader {
                 address: String::new(),
                 started_at: time::OffsetDateTime::UNIX_EPOCH,
                 wordpress_version: None,
+                copied: SiteBackupInput::usual(BackupScope::Content),
             },
         };
         reader.about = from_json(&reader.expect(ABOUT)?)?;
@@ -394,6 +401,7 @@ pub(crate) mod tests {
             address: "https://bakery.example.com".to_owned(),
             started_at: time::OffsetDateTime::UNIX_EPOCH,
             wordpress_version: Some("7.0".to_owned()),
+            copied: SiteBackupInput::usual(BackupScope::Content),
         }
     }
 

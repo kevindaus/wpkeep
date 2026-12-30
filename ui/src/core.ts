@@ -19,6 +19,7 @@ import type { ProfileView } from "./generated/ProfileView";
 import type { RecoveryCodeView } from "./generated/RecoveryCodeView";
 import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
+import type { RestoreView } from "./generated/RestoreView";
 import type { SiteBackupView } from "./generated/SiteBackupView";
 import type { SiteView } from "./generated/SiteView";
 import type { SiteCheckOutput } from "./generated/SiteCheckOutput";
@@ -116,6 +117,14 @@ export const backupCancel = (backup: string) => invoke<void>("backup_cancel", { 
 export const backupKeep = (backup: string, keep: boolean) =>
   invoke<void>("backup_keep", { backup, keep });
 export const backupDelete = (backup: string) => invoke<void>("backup_delete", { backup });
+/** Replaces the site with the backup. `name` is the site's name as the user typed it. */
+export const backupRestore = (backup: string, name: string) =>
+  invoke<void>("backup_restore", { backup, name });
+/** The restore that runs, or how the last one ended. */
+export const backupRestoreState = (site: string) =>
+  invoke<RestoreView | null>("backup_restore_state", { site });
+/** Cancels a restore while that is possible, or forgets one that has ended. */
+export const backupRestoreStop = (site: string) => invoke<void>("backup_restore_stop", { site });
 export const backupShow = (backup: string) => invoke<void>("backup_show", { backup });
 /** The core asks where to save it. Answers false if the user chose nothing.
  * `operationCancel` stops it. */

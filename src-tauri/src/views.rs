@@ -199,7 +199,7 @@ impl SoftwareView {
 pub struct BackupView {
     #[ts(type = "string")]
     pub id: BackupId,
-    #[ts(type = "\"hand\" | \"schedule\" | \"update\"")]
+    #[ts(type = "\"hand\" | \"schedule\" | \"update\" | \"restore\"")]
     pub started_by: StartedBy,
     pub scope: BackupScope,
     #[ts(type = "\"running\" | \"complete\" | \"failed\" | \"cancelled\"")]
@@ -280,6 +280,54 @@ impl BackupView {
             is_kept: backup.is_kept,
             progress,
         }
+    }
+}
+
+/// A restore of one site, or how the last one ended.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct RestoreView {
+    #[ts(type = "string")]
+    pub backup: BackupId,
+    /// When that backup was made.
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub from: OffsetDateTime,
+    pub stage: RestoreStage,
+    /// What was sent, in bytes.
+    #[ts(type = "number")]
+    pub done: u64,
+    #[ts(type = "number | null")]
+    pub total: Option<u64>,
+    /// Why it failed, or what is wrong with the site after a restore that
+    /// worked.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreStage {
+    /// Whether the backup is still whole.
+    Checking,
+    /// The site as it is now.
+    BackingUp,
+    Sending,
+    /// The site changes. From here on, nobody can stop it.
+    Restoring,
+    Testing,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl RestoreStage {
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+
+    #[must_use]
+    pub const fn can_stop(self) -> bool {
+        matches!(self, Self::Checking | Self::BackingUp | Self::Sending)
     }
 }
 

@@ -17,8 +17,8 @@ use wpkeep_core::{
     },
     operations::{
         PluginsActivate, PluginsActivateInput, PluginsDeactivate, PluginsDeactivateInput,
-        PluginsList, PluginsUpdate, SiteBackup, SiteCheck, SystemInfo, ThemesActivate, ThemesList,
-        ThemesUpdate,
+        PluginsList, PluginsUpdate, SiteBackup, SiteCheck, SiteRestore, SystemInfo, ThemesActivate,
+        ThemesList, ThemesUpdate,
     },
 };
 
@@ -49,6 +49,7 @@ impl SshAdapter {
                 ThemesList::ID,
                 SiteCheck::ID,
                 SiteBackup::ID,
+                SiteRestore::ID,
                 PluginsActivate::ID,
                 PluginsDeactivate::ID,
                 ThemesActivate::ID,
@@ -214,6 +215,18 @@ impl AdapterSession for SshSession {
             let wanted = question(input)?;
             answer(
                 site.back_up(&wanted, sink, &self.connection, context)
+                    .await?,
+            )
+        } else if *operation == SiteRestore::ID {
+            let source = context.restore.as_deref().ok_or_else(|| {
+                WpKeepError::harmless(
+                    ErrorCode::InvalidInput,
+                    "There is no backup to restore from.",
+                )
+            })?;
+            let wanted = question(input)?;
+            answer(
+                site.restore(&wanted, source, &self.connection, context)
                     .await?,
             )
         } else if *operation == PluginsActivate::ID {

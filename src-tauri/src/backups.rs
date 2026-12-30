@@ -1,5 +1,7 @@
 //! Makes backups of sites and looks after their history. ADR 21 has the rules.
 
+mod restore;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -63,6 +65,7 @@ pub struct Backups {
     outcomes: broadcast::Sender<()>,
     /// When the vault last kept the recovery code from a scheduled backup.
     vault_refused: Mutex<Option<Instant>>,
+    restores: Mutex<restore::Restores>,
 }
 
 struct Running {
@@ -108,6 +111,7 @@ impl Backups {
             changes: broadcast::channel(16).0,
             outcomes: broadcast::channel(16).0,
             vault_refused: Mutex::default(),
+            restores: Mutex::default(),
         })
     }
 
@@ -125,16 +129,28 @@ impl Backups {
 
     #[must_use]
     pub fn is_running(&self) -> bool {
-        !self.running().is_empty()
+        !self.running().is_empty() || self.restores().values().any(restore::Restoring::is_active)
     }
 
     /// Starts a backup and returns at once. The history shows how it goes.
     pub async fn start(self: &Arc<Self>, site: SiteId, by: StartedBy) -> Result<BackupId> {
+        if self.is_restoring(site) {
+            return Err(refused("WPKeep is restoring this site."));
+        }
+        let saved = self.settings_for(site).await?;
+        self.start_with(site, by, saved).await
+    }
+
+    async fn start_with(
+        self: &Arc<Self>,
+        site: SiteId,
+        by: StartedBy,
+        saved: SavedBackupSettings,
+    ) -> Result<BackupId> {
         let snapshot = self.connections.site(site)?;
         if !self.credentials.recovery_code().await?.is_saved {
             return Err(refused("Save your recovery code before the first backup."));
         }
-        let saved = self.settings_for(site).await?;
         let id = BackupId::random();
         let started_at = OffsetDateTime::now_utc();
         let backup = BackupRecord {
@@ -263,6 +279,11 @@ impl Backups {
 
     pub async fn delete(&self, id: BackupId) -> Result<()> {
         let backup = self.finished(id).await?;
+        if self.is_restoring(backup.site_id) {
+            return Err(refused(
+                "WPKeep is restoring this site. Wait until that is done.",
+            ));
+        }
         remove_backup_file(&backup.file)?;
         if let Some(folder) = backup.file.parent() {
             // Only works when it is empty, which is the point.
@@ -365,6 +386,7 @@ impl Backups {
             });
             let so_far = attempts.get(&site).map_or(&[][..], Vec::as_slice);
             if !snapshot.site.paused
+                && !self.is_restoring(site)
                 && can_be_copied
                 && is_due(saved.settings.schedule, saved.scheduled_at, so_far, now)
             {
@@ -601,6 +623,7 @@ impl Backups {
             address: self.connections.site(site)?.site.url,
             started_at: backup.started_at,
             wordpress_version: Some(version),
+            copied: saved.settings.input(),
         };
         let code = self.credentials.recovery_code().await?.code;
         let file = Arc::new(BackupFile::create(backup.file.clone(), code, about).await?);

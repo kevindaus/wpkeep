@@ -9,6 +9,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG WP_CLI
 COPY wp-cli-${WP_CLI}.phar /usr/local/bin/wp
 COPY wp-cli-2.8.1.phar /opt/old/wp
-COPY wordpress.tar.gz ed25519.pub setup.sh start.sh restore.sh /opt/
+COPY wordpress.tar.gz ed25519.pub setup.sh start.sh restore.sh compare.sh /opt/
 RUN chmod 755 /usr/local/bin/wp /opt/old/wp && bash /opt/setup.sh
 CMD ["bash", "/opt/start.sh"]

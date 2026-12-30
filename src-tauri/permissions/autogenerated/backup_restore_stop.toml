@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-backup-restore-stop"
+description = "Enables the backup_restore_stop command without any pre-configured scope."
+commands.allow = ["backup_restore_stop"]
+
+[[permission]]
+identifier = "deny-backup-restore-stop"
+description = "Denies the backup_restore_stop command without any pre-configured scope."
+commands.deny = ["backup_restore_stop"]

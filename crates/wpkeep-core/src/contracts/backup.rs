@@ -30,3 +30,13 @@ pub trait BackupSink: Send + Sync {
     async fn write(&self, data: Vec<u8>) -> Result<()>;
     async fn end(&self) -> Result<()>;
 }
+
+/// Gives a backup back, one part after the other, so that it can be restored.
+#[async_trait]
+pub trait BackupSource: Send + Sync {
+    /// The next part. Nothing once all of them came and the whole backup was
+    /// intact. What is left of the part before is skipped.
+    async fn next(&self) -> Result<Option<BackupPart>>;
+    /// More of the current part, or nothing at its end.
+    async fn read(&self) -> Result<Option<Vec<u8>>>;
+}

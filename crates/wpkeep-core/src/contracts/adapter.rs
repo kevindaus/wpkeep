@@ -12,8 +12,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AdapterKind, Authentication, BackupSink, CapabilityReport, ConnectionProfile, Effect,
-    ErrorCode, InstallationIdentity, OperationId, Result, Risk, RunId, SecretBytes, WpKeepError,
+    AdapterKind, Authentication, BackupSink, BackupSource, CapabilityReport, ConnectionProfile,
+    Effect, ErrorCode, InstallationIdentity, OperationId, Result, Risk, RunId, SecretBytes,
+    WpKeepError,
 };
 
 /// Speaks one protocol. Adapters never call each other and never ask the user
@@ -115,6 +116,8 @@ pub struct RunContext {
     pub on_progress: Option<ProgressListener>,
     /// Where a backup goes. Nothing for every other operation.
     pub backup: Option<Arc<dyn BackupSink>>,
+    /// What a restore puts back. Nothing for every other operation.
+    pub restore: Option<Arc<dyn BackupSource>>,
 }
 
 impl RunContext {
@@ -126,6 +129,7 @@ impl RunContext {
             cancel: CancellationToken::new(),
             on_progress: None,
             backup: None,
+            restore: None,
         }
     }
 

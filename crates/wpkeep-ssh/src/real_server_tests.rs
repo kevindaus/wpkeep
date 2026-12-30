@@ -11,18 +11,21 @@ use serde_json::json;
 use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, Services, SiteDetails},
     contracts::{
-        Adapter, AdapterKind, AdapterSession, BackupSink, CapabilityState, ConnectionExt,
-        CredentialKind, Effect, Environment, ErrorCode, ExecuteOptions, IdentityStrength, KeySetup,
-        Operation, Result, RunContext, SecretBytes, WpKeepError,
+        Adapter, AdapterKind, AdapterSession, BackupId, BackupPart, BackupSink, BackupSource,
+        CapabilityState, ConnectionExt, CredentialKind, Effect, Environment, ErrorCode,
+        ExecuteOptions, IdentityStrength, KeySetup, Operation, Result, RunContext, SecretBytes,
+        WpKeepError,
     },
     operations::{
         BackupScope, Dispatcher, NoInput, PhpSource, PluginsActivate, PluginsDeactivate,
-        PluginsList, PluginsListOutput, PluginsUpdate, Registry, SiteBackup, SiteBackupInput,
-        SiteCheck, SystemInfo, SystemInfoOutput, ThemeState, ThemesActivate, ThemesList,
-        ThemesListOutput, ThemesUpdate,
+        PluginsList, PluginsListOutput, PluginsUpdate, RESTORE_BEGINS, Registry, SiteBackup,
+        SiteBackupInput, SiteCheck, SiteRestore, SiteRestoreInput, SystemInfo, SystemInfoOutput,
+        ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate,
     },
 };
-use wpkeep_infra::{BackupAbout, BackupFile, RecoveryCode, check_backup, save_backup_as_zip};
+use wpkeep_infra::{
+    BackupAbout, BackupContent, BackupFile, RecoveryCode, check_backup, save_backup_as_zip,
+};
 use wpkeep_testkit::{AdapterUnderTest, FakeAuthentication, FakeStore, broken_adapter_rules};
 
 use crate::{
@@ -751,6 +754,7 @@ async fn backup_file(path: &std::path::Path, code: &str) -> Arc<BackupFile> {
         address: "https://copied.test".to_owned(),
         started_at: time::OffsetDateTime::now_utc(),
         wordpress_version: None,
+        copied: SiteBackupInput::usual(BackupScope::Content),
     };
     let code = RecoveryCode::parse(code).unwrap();
     Arc::new(
@@ -880,4 +884,187 @@ async fn real_server_leaves_out_the_tables_that_the_user_names() {
     }
     // The table holds 3000 rows of 2000 letters.
     assert!(sizes[0] > sizes[1] + 6_000_000, "{sizes:?}");
+}
+
+/// Parts that no real backup has.
+struct Parts(std::sync::Mutex<Vec<(BackupPart, Vec<u8>)>>);
+
+#[async_trait::async_trait]
+impl BackupSource for Parts {
+    async fn next(&self) -> Result<Option<BackupPart>> {
+        let mut parts = self.0.lock().unwrap();
+        parts.retain(|(_, data)| data != b"read");
+        Ok(parts.first().map(|(part, _)| part.clone()))
+    }
+
+    async fn read(&self) -> Result<Option<Vec<u8>>> {
+        let mut parts = self.0.lock().unwrap();
+        let data = std::mem::replace(&mut parts[0].1, b"read".to_vec());
+        Ok((data != b"read").then_some(data))
+    }
+}
+
+/// Damages `site` after a backup of it. Answers what a restore needs.
+async fn damaged(
+    folder: &std::path::Path,
+    client: &Client,
+    site: &str,
+    scope: BackupScope,
+) -> (Arc<BackupContent>, serde_json::Value) {
+    let path = folder.join(site);
+    let code = RecoveryCode::random().text();
+    let file = backup_file(&path, &code).await;
+    back_up(client, scope, file.clone()).await.unwrap();
+    file.finish().await.unwrap();
+    compare("remember", site);
+    compare("damage", site);
+    let code = || RecoveryCode::parse(&code).unwrap();
+    let found = check_backup(&path, code(), Default::default()).await;
+    let input = SiteRestoreInput {
+        backup: BackupId::random(),
+        copied: SiteBackupInput::usual(scope),
+        bytes: found.unwrap().bytes,
+    };
+    let content = Arc::new(BackupContent::open(&path, code()));
+    (content, serde_json::to_value(input).unwrap())
+}
+
+fn compare(does: &str, site: &str) {
+    let container = std::env::var("WPKEEP_TEST_CONTAINER").unwrap();
+    docker(&["exec", &container, "bash", "/opt/compare.sh", does, site]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the test server"]
+async fn real_server_puts_a_damaged_site_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let test = async |name: &str, user: &str, scope| {
+        let client = client(user, &format!("/home/site/{name}")).await;
+        let (content, input) = damaged(folder.path(), &client, name, scope).await;
+        let session = open(&client).await.unwrap();
+        let mut context = context(LIMIT);
+        context.restore = Some(content);
+        session
+            .run(&SiteRestore::ID, input, &context)
+            .await
+            .unwrap();
+        compare("same", name);
+        let check = session.run(&SiteCheck::ID, json!({}), &context).await;
+        assert_eq!(check.unwrap(), json!({ "problem": null }), "{name}");
+    };
+    tokio::join!(
+        test("back_site", "site", BackupScope::Content),
+        test("back_root", "root", BackupScope::Content),
+        test("back_everything", "site", BackupScope::Everything),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the test server"]
+async fn real_server_undoes_a_restore_that_fails() {
+    let site = "back_fails";
+    let client = client("site", &format!("/home/site/{site}")).await;
+    let session = open(&client).await.unwrap();
+    // WordPress adds something to its database when it starts the first time.
+    session
+        .run(&SiteCheck::ID, json!({}), &context(LIMIT))
+        .await
+        .unwrap();
+    compare("remember", site);
+    let sql =
+        "-- MySQL dump\nDROP TABLE IF EXISTS wp_options;\nCREATE TABLE wp_options (id INT);\n";
+    let sent = |sql: &str| {
+        let files = |folder: &str| BackupPart::Files {
+            folder: folder.to_owned(),
+        };
+        let nothing = || vec![0; 10_240];
+        Arc::new(Parts(std::sync::Mutex::new(vec![
+            (BackupPart::Database, sql.as_bytes().to_vec()),
+            (files("wp-content"), nothing()),
+            (files("wp-content/uploads"), nothing()),
+        ])))
+    };
+    let input = SiteRestoreInput {
+        backup: BackupId::random(),
+        copied: SiteBackupInput::usual(BackupScope::Content),
+        bytes: 1000,
+    };
+    let restore = async |parts: Arc<Parts>, context: &mut RunContext| {
+        context.restore = Some(parts);
+        let input = serde_json::to_value(&input).unwrap();
+        session.run(&SiteRestore::ID, input, context).await
+    };
+
+    // The database breaks off after its first table.
+    let broken = format!("{sql}CREATE TABLE;\n");
+    let error = restore(sent(&broken), &mut context(LIMIT))
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.contains("database from the backup"),
+        "{error:?}"
+    );
+    assert_eq!(error.effect, Effect::None);
+    compare("same", site);
+
+    // One of the folders can't be moved.
+    let error = restore(sent(sql), &mut context(LIMIT)).await.unwrap_err();
+    assert!(error.message.contains("as it was before"), "{error:?}");
+    assert_eq!(error.effect, Effect::None);
+    compare("same", site);
+
+    // Cancelled at the last moment.
+    let mut context = context(LIMIT);
+    let cancel = context.cancel.clone();
+    context.on_progress = Some(Arc::new(move |now| {
+        if now.phase == RESTORE_BEGINS {
+            cancel.cancel();
+        }
+    }));
+    let error = restore(sent(sql), &mut context).await.unwrap_err();
+    assert_eq!(
+        (error.code, error.effect),
+        (ErrorCode::Cancelled, Effect::None)
+    );
+    compare("same", site);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the test server"]
+async fn real_server_finishes_a_restore_without_a_connection() {
+    let site = "back_cut";
+    let folder = tempfile::tempdir().unwrap();
+    let client = client("site", &format!("/home/site/{site}")).await;
+    let (content, input) = damaged(folder.path(), &client, site, BackupScope::Content).await;
+    let session = open(&client).await.unwrap();
+    let begins = Arc::new(tokio::sync::Notify::new());
+    let mut context = context(LIMIT);
+    context.restore = Some(content);
+    let tell = begins.clone();
+    context.on_progress = Some(Arc::new(move |now| {
+        if now.phase == RESTORE_BEGINS {
+            tell.notify_one();
+        }
+    }));
+    let page = || {
+        Command::tool("find")
+            .value("", &format!("/home/site/{site}/.maintenance"))
+            .unwrap()
+    };
+    let restore = SiteRestore::ID;
+    let (result, ()) = tokio::join!(session.run(&restore, input, &context), async {
+        begins.notified().await;
+        while as_root(page()).await.is_empty() {}
+        session.close().await;
+    });
+    assert_eq!(result.unwrap_err().effect, Effect::Unknown);
+    let finished = tokio::time::timeout(Duration::from_secs(40), async {
+        while !as_root(page()).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        // It tidies up last.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+    });
+    assert!(finished.await.is_ok());
+    compare("same", site);
 }

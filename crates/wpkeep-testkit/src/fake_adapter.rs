@@ -7,11 +7,14 @@ use std::{
 use async_trait::async_trait;
 use serde_json::Value;
 use time::OffsetDateTime;
-use wpkeep_core::contracts::{
-    Adapter, AdapterKind, AdapterSession, Authentication, BackupPart, BackupSink, CapabilityId,
-    CapabilityReport, CapabilityState, ConnectionProfile, Effect, ErrorCode, IdentityStrength,
-    InstallationIdentity, KeySetup, OperationId, Purpose, Result, RunContext, RunId, SecretBytes,
-    UserAction, WpKeepError,
+use wpkeep_core::{
+    contracts::{
+        Adapter, AdapterKind, AdapterSession, Authentication, BackupPart, BackupSink, BackupSource,
+        CapabilityId, CapabilityReport, CapabilityState, ConnectionProfile, Effect, ErrorCode,
+        IdentityStrength, InstallationIdentity, KeySetup, OperationId, Purpose, Result, RunContext,
+        RunId, SecretBytes, UserAction, WpKeepError,
+    },
+    operations::RESTORE_BEGINS,
 };
 
 use crate::SECRET_MARKER;
@@ -96,11 +99,16 @@ impl FakeAdapter {
         self
     }
 
-    /// What a backup of the site consists of.
+    /// What a backup of the site consists of. A restore replaces it.
     #[must_use]
     pub fn with_backup(self, parts: impl IntoIterator<Item = (BackupPart, Vec<u8>)>) -> Self {
         self.state().backup = parts.into_iter().collect();
         self
+    }
+
+    #[must_use]
+    pub fn backup(&self) -> Vec<(BackupPart, Vec<u8>)> {
+        self.state().backup.clone()
     }
 
     #[must_use]
@@ -313,6 +321,25 @@ impl FakeSession {
         Ok(())
     }
 
+    async fn put_back(&self, source: &dyn BackupSource, context: &RunContext) -> Result<()> {
+        let parts = context.limit(Effect::None, async {
+            let mut parts = Vec::new();
+            while let Some(part) = source.next().await? {
+                let mut data = Vec::new();
+                while let Some(piece) = source.read().await? {
+                    data.extend(piece);
+                }
+                parts.push((part, data));
+            }
+            Ok(parts)
+        });
+        let parts = parts.await?;
+        context.step(RESTORE_BEGINS);
+        context.limit(Effect::None, async { Ok(()) }).await?;
+        self.adapter.state().backup = parts;
+        Ok(())
+    }
+
     async fn answer(&self, operation: &OperationId, context: &RunContext) -> Result<Value> {
         let delay = self.adapter.state().delay;
         tokio::time::sleep(delay).await;
@@ -410,6 +437,9 @@ impl AdapterSession for FakeSession {
         }
         if self.adapter.has(Defect::IgnoresDeadline) {
             context.deadline += Duration::from_secs(3600);
+        }
+        if let Some(source) = &context.restore {
+            self.put_back(source.as_ref(), &context).await?;
         }
         context
             .limit(Effect::Unknown, async {

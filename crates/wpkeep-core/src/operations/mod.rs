@@ -7,9 +7,11 @@ mod catalog;
 mod confirmations;
 mod dispatcher;
 mod registry;
+mod restore;
 
 pub use backup::*;
 pub use backup_settings::*;
 pub use catalog::*;
 pub use dispatcher::{Dispatcher, SiteConnection};
 pub use registry::{Registry, RegistryError};
+pub use restore::*;
