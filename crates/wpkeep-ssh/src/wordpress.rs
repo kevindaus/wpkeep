@@ -74,6 +74,21 @@ struct ThemeRow {
     update_version: Option<String>,
 }
 
+/// What WordPress noted when it last looked for a newer version of itself.
+#[derive(Deserialize)]
+struct CoreUpdates {
+    updates: Vec<CoreUpdate>,
+    /// The version that was installed at the time.
+    version_checked: String,
+}
+
+#[derive(Deserialize)]
+struct CoreUpdate {
+    /// `upgrade`, or a word such as `latest` or `autoupdate`.
+    response: String,
+    current: String,
+}
+
 impl Site {
     /// Looks for the folder, decides which account to use, and checks that
     /// WP-CLI is there and new enough.
@@ -164,13 +179,16 @@ impl Site {
         context: &RunContext,
     ) -> Result<SystemInfoOutput> {
         let version = self.wp(&["core", "version"])?;
-        let (version, info, multisite) = tokio::try_join!(
+        let (version, updates, info, multisite) = tokio::try_join!(
             succeed(connection, &version, context),
+            self.core_updates(connection, context),
             self.cli_info(connection, context),
             self.is_multisite(connection, context),
         )?;
+        let version = find_version(&version.stdout).ok_or_else(unreadable)?;
         Ok(SystemInfoOutput {
-            wordpress_version: find_version(&version.stdout).ok_or_else(unreadable)?,
+            wordpress_update: core_update(&updates, &version),
+            wordpress_version: version,
             php_version: info.php_version,
             php_source: PhpSource::CommandLine,
             multisite,
@@ -216,6 +234,32 @@ impl Site {
             .into_iter()
             .max_by_key(Vec::len)
             .ok_or_else(unreadable)
+    }
+
+    /// Reads WordPress's own note. Asking for updates would change the site.
+    async fn core_updates(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<Vec<u8>> {
+        let words = [
+            "transient",
+            "get",
+            "update_core",
+            "--network",
+            "--format=json",
+        ];
+        match succeed(connection, &self.wp(&words)?, context).await {
+            Ok(output) => Ok(output.stdout),
+            Err(error) if error.code.is_transient() || error.code == ErrorCode::Cancelled => {
+                Err(error)
+            }
+            // The versions still count without it.
+            Err(error) => {
+                tracing::info!(code = ?error.code, "the note about updates can't be read");
+                Ok(Vec::new())
+            }
+        }
     }
 
     /// Also shows whether WordPress starts at all.
@@ -513,6 +557,17 @@ fn database_hash(output: &[u8]) -> Option<String> {
     Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// The newer version that WordPress would offer. A note from before the last
+/// update of WordPress is out of date.
+fn core_update(output: &[u8], installed: &str) -> Option<String> {
+    find_json::<CoreUpdates>(output)
+        .into_iter()
+        .filter(|note| note.version_checked == installed)
+        .flat_map(|note| note.updates)
+        .find(|update| update.response == "upgrade" && update.current != installed)
+        .map(|update| update.current)
+}
+
 fn plugin(row: PluginRow) -> Option<Plugin> {
     let active = match row.status.as_str() {
         "active" | "active-network" => true,
@@ -724,6 +779,21 @@ bye []"#;
 
         assert!(find_json::<CliInfo>(b"nothing here").is_empty());
         assert!(find_json::<Vec<PluginRow>>(br#"[{"file":"a"#).is_empty());
+    }
+
+    #[test]
+    fn a_newer_wordpress_counts_only_while_the_note_is_current() {
+        let note = |response: &str, checked: &str| {
+            format!(
+                r#"Hello {{"updates":[{{"response":"{response}","current":"7.1","locale":"en_US"}},{{"response":"autoupdate","current":"7.0.2"}}],"last_checked":1,"version_checked":"{checked}"}}"#
+            )
+        };
+        let found = |note: &str| core_update(note.as_bytes(), "7.0");
+        assert_eq!(found(&note("upgrade", "7.0")).as_deref(), Some("7.1"));
+        assert_eq!(found(&note("latest", "7.0")), None);
+        assert_eq!(found(&note("upgrade", "6.9")), None);
+        assert_eq!(found("false"), None);
+        assert_eq!(found(""), None);
     }
 
     #[test]

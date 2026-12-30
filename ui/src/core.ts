@@ -75,13 +75,12 @@ async function read<T>(operation: string, site: string, request: string): Promis
   const run = await invoke<RunView>("operation_run", { request, site, operation, input: {} });
   return run.result as T;
 }
-export const systemInfo = (site: string, request: string) =>
-  read<SystemInfoOutput>("system.info", site, request);
 export async function softwareRead(site: string, request: string): Promise<Software> {
+  const info = await read<SystemInfoOutput>("system.info", site, request);
   const { plugins } = await read<PluginsListOutput>("plugins.list", site, request);
   const { themes } = await read<ThemesListOutput>("themes.list", site, request);
   const { problem } = await read<SiteCheckOutput>("site.check", site, request);
-  return { plugins, themes, problem, read_at: new Date().toISOString() };
+  return { info, plugins, themes, problem, read_at: new Date().toISOString() };
 }
 /** Runs a change. Only call this once the user has agreed to it. */
 export async function siteChange(site: string, [operation, input]: Step) {

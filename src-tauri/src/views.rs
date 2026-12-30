@@ -14,8 +14,8 @@ use wpkeep_core::{
         SiteId, UserAction, WpKeepError,
     },
     operations::{
-        Plugin, PluginsList, PluginsListOutput, SiteCheck, SiteCheckOutput, Theme, ThemesList,
-        ThemesListOutput,
+        Plugin, PluginsList, PluginsListOutput, SiteCheck, SiteCheckOutput, SystemInfo,
+        SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
     },
 };
 use wpkeep_infra::SavedAnswer;
@@ -152,11 +152,12 @@ pub struct SoftwareView {
     #[ts(type = "string")]
     pub site: SiteId,
     /// Nothing until they were read once.
+    pub info: Option<SystemInfoOutput>,
     pub plugins: Option<Vec<Plugin>>,
     pub themes: Option<Vec<Theme>>,
     /// Why WordPress didn't start when that was last checked.
     pub problem: Option<String>,
-    /// When the older of the two was read.
+    /// When the oldest of these was read.
     #[serde(with = "time::serde::rfc3339")]
     #[ts(type = "string")]
     pub read_at: OffsetDateTime,
@@ -167,6 +168,7 @@ impl SoftwareView {
     pub fn new(site: SiteId, read_at: OffsetDateTime) -> Self {
         Self {
             site,
+            info: None,
             plugins: None,
             themes: None,
             problem: None,
@@ -186,6 +188,8 @@ impl SoftwareView {
         } else if saved.operation == SiteCheck::ID {
             let check = serde_json::from_value::<SiteCheckOutput>(saved.answer);
             self.problem = check.ok().and_then(|check| check.problem);
+        } else if saved.operation == SystemInfo::ID {
+            self.info = serde_json::from_value(saved.answer).ok();
         }
     }
 }

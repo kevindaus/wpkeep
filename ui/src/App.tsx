@@ -95,7 +95,7 @@ export function App() {
           others={sites?.filter((other) => other.id !== site.id) ?? []}
           kinds={info?.connection_kinds ?? []}
           hidden={site.id !== active}
-          problem={software.sites.get(site.id)?.problem ?? undefined}
+          software={software.sites.get(site.id)}
           readSoftware={software.read}
           onFind={(chip) => {
             setSearch(onlyChip(chip));

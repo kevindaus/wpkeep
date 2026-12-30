@@ -160,7 +160,10 @@ async fn real_server_recognizes_a_network() {
     let session = open(&client("root", NETWORK).await).await.unwrap();
     let context = context(LIMIT);
     let info = session.run(&SystemInfo::ID, json!({}), &context).await;
-    assert_eq!(info.unwrap()["multisite"], true);
+    let info = info.unwrap();
+    assert_eq!(info["multisite"], true);
+    // A new site has not looked for updates yet.
+    assert_eq!(info["wordpress_update"], json!(null));
 }
 
 #[tokio::test]
@@ -615,6 +618,11 @@ async fn real_server_updates_plugins_and_themes() {
     let test = async |user: &str| {
         let folder = format!("/home/site/updates-{user}");
         let mut site = Changing::open(user, &folder).await;
+        let info = site
+            .0
+            .run(&SystemInfo::ID, json!({}), &context(LIMIT))
+            .await;
+        assert_eq!(info.unwrap()["wordpress_update"], "7.0.9");
         let update = |name: &str, from: &str, to: &str| {
             let file = format!("{name}/{name}.php");
             json!({ "name": file, "from": from, "to": to })

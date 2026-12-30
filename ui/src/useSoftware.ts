@@ -24,8 +24,8 @@ export function useSoftware() {
   useEffect(() => {
     softwareList().then(
       (saved) => {
-        const known = saved.flatMap(({ site, plugins, themes, problem, read_at }) =>
-          plugins && themes ? [[site, { plugins, themes, problem, read_at }] as const] : [],
+        const known = saved.flatMap(({ site, info, plugins, themes, problem, read_at }) =>
+          plugins && themes ? [[site, { info, plugins, themes, problem, read_at }] as const] : [],
         );
         // What was read since then is newer.
         setSites((read) => new Map([...known, ...read]));

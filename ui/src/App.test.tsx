@@ -58,6 +58,19 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
     site_list: () => [site],
     connection_log: () => [],
     software_list: () => [],
+    // Opening a connected site reads it. This one has nothing installed.
+    operation_run: () => ({
+      result: {
+        wordpress_version: "7.0",
+        wordpress_update: null,
+        php_version: "8.3.6",
+        php_source: "website",
+        multisite: false,
+        plugins: [],
+        themes: [],
+        problem: null,
+      },
+    }),
   };
   mockIPC(
     (command, args) => {
@@ -202,7 +215,6 @@ test("removes a site only after a second click", async () => {
 test("cancels the operation that is running", async () => {
   const calls = core({ operation_run: () => new Promise(() => {}) });
   await openBakery();
-  fireEvent.click(await screen.findByRole("button", { name: "Show versions, plugins and themes" }));
   fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   const started = calls.find(([command]) => command === "operation_run")?.[1];
   const { request } = started as { request: string };
@@ -410,16 +422,20 @@ test("shows the exact problem, and a site with another address", async () => {
   expect(screen.getByText(/its address is https:\/\/shop.example.com/)).toBeTruthy();
 });
 
-test("lists versions and plugins as plain text, until the connection breaks", async () => {
-  let sites = [site];
-  core({
+test("shows versions, plugins and themes as plain text as soon as a site opens", async () => {
+  let sites: SiteView[] = [{ ...site, status: "testing" }];
+  const calls = core({
     site_list: () => sites,
+    software_list: () => [
+      { ...lists("site-1"), info: null, problem: null },
+    ],
     operation_run: (args) => {
       const { operation } = args as { operation: string };
       const result =
         operation === "system.info"
           ? {
               wordpress_version: "7.0",
+              wordpress_update: "7.1",
               php_version: "8.3.6",
               php_source: "command_line",
               multisite: false,
@@ -427,6 +443,7 @@ test("lists versions and plugins as plain text, until the connection breaks", as
           : operation === "plugins.list"
             ? {
                 plugins: [
+                  { file: "0/0.php", name: "Zero", version: "1", active: false, update: null },
                   { file: "a/a.php", name: "<b>A</b>", version: "", active: true, update: "2.0" },
                 ],
               }
@@ -439,17 +456,56 @@ test("lists versions and plugins as plain text, until the connection breaks", as
     },
   });
   await openBakery();
-  fireEvent.click(await screen.findByRole("button", { name: "Show versions, plugins and themes" }));
+  // What was read last time shows while the site still connects.
+  expect(await screen.findByRole("row", { name: /Yoast SEO/ })).toBeTruthy();
+  expect(screen.getByText(/^WPKeep read this on/)).toBeTruthy();
+  expect(calls.some(([command]) => command === "operation_run")).toBe(false);
+
+  sites = [site];
+  await emit("sites-changed");
   const row = await screen.findByRole("row", { name: /<b>A<\/b>/ });
   expect(within(row).getByText("2.0 available")).toBeTruthy();
   expect(within(row).getByText("Active")).toBeTruthy();
+  // The plugin with an update comes before the one without.
+  expect(screen.getAllByRole("row")[1]).toBe(row);
   expect(screen.getByText(/PHP 8.3.6 \(command line/)).toBeTruthy();
   const theme = screen.getByRole("row", { name: /<i>T<\/i>/ });
   expect(within(theme).getByText("Needed by the active theme")).toBeTruthy();
+  const figure = (name: string) => screen.getByRole("region", { name }).textContent;
+  expect(figure("WordPress")).toBe("WordPress7.07.1 available");
+  expect(figure("Plugins")).toBe("Plugins2 installed1 update available");
+  expect(figure("Themes")).toBe("Themes1 installedNo updates known");
 
+  // Another tab in front, or a second look, doesn't read the site again.
+  const reads = () => calls.filter(([command]) => command === "operation_run").length;
+  const before = reads();
+  fireEvent.click(screen.getByRole("button", { name: "Sites" }));
+  fireEvent.click(screen.getAllByRole("button", { name: /^Bakery/ })[0]!);
+  expect(reads()).toBe(before);
+  fireEvent.click(screen.getByRole("button", { name: "Read again" }));
+  await waitFor(() => expect(reads()).toBe(before * 2));
+
+  // The lists stay when the connection breaks, with the time they were read.
   sites = [{ ...site, status: "action_needed" }];
   await emit("sites-changed");
-  await waitFor(() => expect(screen.queryByRole("row")).toBeNull());
+  await waitFor(() =>
+    expect(within(screen.getByRole("main", { name: "Bakery" })).getByText("Needs your attention")).toBeTruthy(),
+  );
+  expect(screen.getByRole("row", { name: /<b>A<\/b>/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Read again" }).hasAttribute("disabled")).toBe(true);
+  Element.prototype.scrollIntoView = () => {};
+  fireEvent.click(screen.getByRole("button", { name: "Show why" }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Connection" }));
+});
+
+test("keeps the last lists when reading a site again fails", async () => {
+  core({
+    software_list: () => [{ ...lists("site-1"), info: null, problem: null }],
+    operation_run: failWith("CONNECT_TIMEOUT", "The server didn't answer in time."),
+  });
+  await openBakery();
+  expect((await screen.findByRole("alert")).textContent).toBe("The server didn't answer in time.");
+  expect(screen.getByRole("row", { name: /Yoast SEO/ })).toBeTruthy();
 });
 
 test("shows the steps of connecting while they happen", async () => {

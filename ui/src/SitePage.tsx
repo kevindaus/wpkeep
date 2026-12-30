@@ -1,4 +1,4 @@
-import { type ComponentProps, useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Badge } from "./Badge";
 import {
@@ -8,7 +8,6 @@ import {
   sitePause,
   siteRemove,
   siteUpdate,
-  systemInfo,
 } from "./core";
 import type { SiteView } from "./generated/SiteView";
 import { ProfileRow } from "./ProfileRow";
@@ -17,7 +16,7 @@ import { SiteDetails } from "./SiteDetails";
 import { SiteEditor } from "./SiteEditor";
 import { SshForm } from "./SshForm";
 import { useAction } from "./useAction";
-import { environments, kindName, sameAddress, statuses } from "./words";
+import { environments, kindName, needsAttention, sameAddress, statuses } from "./words";
 
 interface Props {
   site: SiteView;
@@ -26,38 +25,46 @@ interface Props {
   /** Another tab is in front. Everything here keeps running. */
   hidden: boolean;
   onFind: (chip: Chip) => void;
-  /** Why WordPress didn't start when WPKeep last read the site. */
-  problem: string | undefined;
-  /** Reads the plugins and themes, and keeps them for searching. */
+  /** What WPKeep last read from the site, perhaps before it was last closed. */
+  software: Software | undefined;
+  /** Reads the versions, plugins and themes, and keeps them. */
   readSoftware: (site: string, request: string) => Promise<Software>;
 }
 
 /** Everything about one site. */
-export function SitePage({ site, others, kinds, hidden, onFind, problem, readSoftware }: Props) {
+export function SitePage({ site, others, kinds, hidden, onFind, software, readSoftware }: Props) {
   const [open, setOpen] = useState<"edit" | "remove" | "ssh">();
-  const [details, setDetails] = useState<ComponentProps<typeof SiteDetails>>();
   const [request, setRequest] = useState<string>();
   const { busy, error, run } = useAction();
+  const reading = useAction();
+  const connection = useRef<HTMLHeadingElement>(null);
   const unused = kinds.filter((kind) => !site.profiles.some((profile) => profile.kind === kind));
   const linked = others.find((other) => other.id === site.linked_site);
 
-  // After a problem, another site could answer. Old details must not stay.
-  const connected = site.status === "ready" || site.status === "degraded";
-  useEffect(() => {
-    if (!connected) setDetails(undefined);
-  }, [connected]);
+  const problem = software?.problem;
+  const canRead =
+    (site.status === "ready" || site.status === "degraded") &&
+    !site.paused &&
+    site.profiles.some((profile) => profile.has_credential);
 
   async function readDetails() {
     const id = crypto.randomUUID();
     setRequest(id);
-    setDetails(undefined);
-    await run(async () => {
-      const info = await systemInfo(site.id, id);
-      const { plugins, themes } = await readSoftware(site.id, id);
-      setDetails({ info, plugins, themes });
-    });
+    await reading.run(() => readSoftware(site.id, id));
     setRequest(undefined);
   }
+
+  // Once for each time the site connects, and only for a tab that was looked
+  // at. What was read before stays in view until then.
+  const isRead = useRef(false);
+  const readOnce = useEffectEvent(() => {
+    if (!isRead.current) void readDetails();
+    isRead.current = true;
+  });
+  useEffect(() => {
+    if (!canRead) isRead.current = false;
+    else if (!hidden) readOnce();
+  }, [canRead, hidden]);
 
   const waits =
     site.status === "registered" && site.profiles.some((p) => p.enabled && p.has_credential);
@@ -81,6 +88,18 @@ export function SitePage({ site, others, kinds, hidden, onFind, problem, readSof
         </div>
         <div className="actions">
           <p className={`status ${site.status}`}>{statuses[site.status]}</p>
+          {/* The reason is below the lists, which can be long. */}
+          {needsAttention(site.status) && software && (
+            <button
+              className="plain"
+              onClick={() => {
+                connection.current?.scrollIntoView();
+                connection.current?.focus();
+              }}
+            >
+              Show why
+            </button>
+          )}
           {waits && (
             <button disabled={busy} onClick={() => run(() => siteConnect(site.id))}>
               Connect
@@ -104,7 +123,7 @@ export function SitePage({ site, others, kinds, hidden, onFind, problem, readSof
         <p>WordPress says its address is {site.found_address}. Is this the right site?</p>
       )}
       {problem && (
-        <p role="alert">{problem} Once it is fixed, show the versions again to check.</p>
+        <p role="alert">{problem} Once it is fixed, read the site again to check.</p>
       )}
       {open === "edit" && (
         <SiteEditor
@@ -115,6 +134,29 @@ export function SitePage({ site, others, kinds, hidden, onFind, problem, readSof
         />
       )}
 
+      <div className="reading">
+        <p role="status">
+          {software
+            ? `WPKeep read this on ${new Date(software.read_at).toLocaleString()}.`
+            : !request && "WPKeep hasn't read this site yet. It does so once the site is connected."}
+          {request && (software ? " Reading again…" : "Reading versions, plugins and themes…")}
+        </p>
+        {request ? (
+          <button className="plain" onClick={() => operationCancel(request)}>
+            Cancel
+          </button>
+        ) : (
+          <button className="plain" disabled={!canRead} onClick={() => void readDetails()}>
+            Read again
+          </button>
+        )}
+      </div>
+      {reading.error && <p role="alert">{reading.error}</p>}
+      {software && <SiteDetails software={software} />}
+
+      <h2 ref={connection} tabIndex={-1}>
+        Connection
+      </h2>
       {site.profiles.length > 0 && (
         <ul>
           {site.profiles.map((profile) => (
@@ -122,7 +164,6 @@ export function SitePage({ site, others, kinds, hidden, onFind, problem, readSof
           ))}
         </ul>
       )}
-      {details && <SiteDetails {...details} />}
       {error && <p role="alert">{error}</p>}
 
       {open === "ssh" && (
@@ -152,16 +193,6 @@ export function SitePage({ site, others, kinds, hidden, onFind, problem, readSof
         </div>
       ) : (
         <div className="actions">
-          {request ? (
-            <button onClick={() => operationCancel(request)}>Cancel</button>
-          ) : (
-            <button
-              disabled={busy || site.paused || !site.profiles.some((p) => p.has_credential)}
-              onClick={readDetails}
-            >
-              Show versions, plugins and themes
-            </button>
-          )}
           {unused.map((kind) => (
             <button
               key={kind}

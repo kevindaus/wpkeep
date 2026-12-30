@@ -18,6 +18,7 @@ const theme = (folder: string, state: "active" | "parent" | "inactive") => ({
   update: null,
 });
 const software = (active: string[], current = "astra"): Software => ({
+  info: null,
   plugins: ["a", "b", "c"].map((name) => plugin(name, active.includes(name))),
   themes: ["astra", "divi"].map((name) => theme(name, name === current ? "active" : "inactive")),
   problem: null,
