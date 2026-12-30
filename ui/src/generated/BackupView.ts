@@ -5,7 +5,7 @@ import type { BackupScope } from "./BackupScope";
 /**
  * One attempt to back up a site.
  */
-export type BackupView = { id: string, started_by: "hand" | "schedule" | "update", scope: BackupScope, state: "running" | "complete" | "failed" | "cancelled", problem: string | null, started_at: string, ended_at: string | null, 
+export type BackupView = { id: string, started_by: "hand" | "schedule" | "update" | "restore", scope: BackupScope, state: "running" | "complete" | "failed" | "cancelled", problem: string | null, started_at: string, ended_at: string | null, 
 /**
  * In bytes, on this computer.
  */

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { BackupSettings } from "./BackupSettings";
 import {
@@ -6,6 +6,7 @@ import {
   backupDelete,
   backupKeep,
   backupList,
+  backupRestoreState,
   backupSaveCopy,
   backupSettings,
   backupShow,
@@ -18,11 +19,13 @@ import {
 import type { BackupProgress } from "./generated/BackupProgress";
 import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
+import type { RestoreView } from "./generated/RestoreView";
 import { Icon } from "./Icon";
 import { Menu } from "./Menu";
 import { ErrorNote } from "./Note";
 import { OpenBackup } from "./OpenBackup";
 import { RecoveryCode } from "./RecoveryCode";
+import { AskRestore, isActive, RestoreProgress } from "./Restore";
 import { useAction } from "./useAction";
 import { count, duration, rhythm, size } from "./words";
 
@@ -30,6 +33,7 @@ const startedBy: Record<BackupView["started_by"], string> = {
   hand: "Started by hand",
   schedule: "On schedule",
   update: "Before an update",
+  restore: "Before a restore",
 };
 
 const states: Record<BackupView["state"], string> = {
@@ -68,14 +72,24 @@ function contents(backup: BackupView): string {
     .join(", ");
 }
 
-type Question = { about: "delete" | "copy"; backup: BackupView };
+type Question = { about: "delete" | "copy" | "restore"; backup: BackupView };
+
+interface Props {
+  site: string;
+  name: string;
+  isLive: boolean;
+  canBackUp: boolean;
+  /** The site is another one now, so what is known about it is out of date. */
+  onRestored: () => void;
+}
 
 /** What a site's backups are, and what the user can do with them. */
-export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean }) {
+export function Backups({ site, name, isLive, canBackUp, onRestored }: Props) {
   const [backups, setBackups] = useState<BackupView[]>();
   const [open, setOpen] = useState<"first" | "code" | "file" | "settings">();
   const [settings, setSettings] = useState<BackupSettingsView>();
   const [question, setQuestion] = useState<Question>();
+  const [restore, setRestore] = useState<RestoreView | null>(null);
   /** The copy that is being saved. */
   const [saving, setSaving] = useState<string>();
   const [loadError, setLoadError] = useState<string>();
@@ -84,11 +98,12 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
   useEffect(() => {
     let current = true;
     const read = () =>
-      Promise.all([backupList(site), backupSettings(site)]).then(
-        ([list, settings]) => {
+      Promise.all([backupList(site), backupSettings(site), backupRestoreState(site)]).then(
+        ([list, settings, restore]) => {
           if (!current) return;
           setBackups(list);
           setSettings(settings);
+          setRestore(restore);
           setLoadError(undefined);
         },
         (problem) => current && setLoadError(errorMessage(problem)),
@@ -100,6 +115,15 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
       void listening.then((stop) => stop());
     };
   }, [site]);
+
+  const restores = Boolean(restore && isActive(restore));
+  // Only when it ends while the tab is open.
+  const wasRestoring = useRef(false);
+  const tellRestored = useEffectEvent(onRestored);
+  useEffect(() => {
+    if (wasRestoring.current && restore?.stage === "done") tellRestored();
+    wasRestoring.current = restores;
+  }, [restores, restore?.stage]);
 
   const running = backups?.find((backup) => backup.state === "running");
   const last = backups?.find((backup) => backup.state === "complete" && !backup.is_missing);
@@ -130,14 +154,14 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
     <section className="grid grid-cols-[minmax(0,1fr)] gap-2.5" aria-label="Backups">
       <div className="toolbar">
         <h2 className="heading mr-auto">Backups</h2>
-        {running ? (
+        {running && !restores ? (
           <button className="btn" onClick={() => run(() => backupCancel(running.id))}>
             Cancel backup
           </button>
         ) : (
           <button
             className="btn btn-primary"
-            disabled={!canBackUp || busy || !backups}
+            disabled={!canBackUp || busy || !backups || restores}
             onClick={() => void start()}
           >
             <Icon name="archive" />
@@ -221,7 +245,17 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
       )}
       {open === "settings" && <BackupSettings site={site} onClose={() => setOpen(undefined)} />}
       {open === "file" && <OpenBackup onClose={() => setOpen(undefined)} />}
-      {question && (
+      {restore && <RestoreProgress site={site} restore={restore} />}
+      {question?.about === "restore" && (
+        <AskRestore
+          key={question.backup.id}
+          backup={question.backup}
+          name={name}
+          isLive={isLive}
+          onClose={() => setQuestion(undefined)}
+        />
+      )}
+      {question && question.about !== "restore" && (
         <div className="notice" role="group" aria-label="Please confirm">
           {question.about === "delete" ? (
             <p>
@@ -269,7 +303,8 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
             <BackupRow
               key={backup.id}
               backup={backup}
-              busy={busy}
+              busy={busy || restores}
+              canRestore={canBackUp && !running}
               onAsk={(about) => setQuestion({ about, backup })}
               onRun={(action) => void run(action)}
             />
@@ -283,11 +318,12 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
 interface RowProps {
   backup: BackupView;
   busy: boolean;
+  canRestore: boolean;
   onAsk: (about: Question["about"]) => void;
   onRun: (action: () => Promise<unknown>) => void;
 }
 
-function BackupRow({ backup, busy, onAsk, onRun }: RowProps) {
+function BackupRow({ backup, busy, canRestore, onAsk, onRun }: RowProps) {
   const isWhole = backup.state === "complete" && !backup.is_missing;
   const look =
     backup.state === "failed" || backup.is_missing ? "status-bad" : isWhole ? "status-ok" : "";
@@ -318,10 +354,10 @@ function BackupRow({ backup, busy, onAsk, onRun }: RowProps) {
       {backup.state !== "running" && (
         <Menu label={`Actions for the backup from ${when(backup.started_at)}`} icon="dots">
           {(close) => {
-            const item = (text: string, action: () => void) => (
+            const item = (text: string, action: () => void, disabled = false) => (
               <button
                 className="menu-item"
-                disabled={busy}
+                disabled={busy || disabled}
                 onClick={() => {
                   close();
                   action();
@@ -332,6 +368,7 @@ function BackupRow({ backup, busy, onAsk, onRun }: RowProps) {
             );
             return (
               <>
+                {isWhole && item("Restore this backup", () => onAsk("restore"), !canRestore)}
                 {isWhole && item("Show in folder", () => onRun(() => backupShow(backup.id)))}
                 {isWhole && item("Save as ZIP", () => onAsk("copy"))}
                 {isWhole &&

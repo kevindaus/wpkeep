@@ -126,7 +126,7 @@ impl Updates {
 fn no_backup_runs(started: &Started) -> Result<()> {
     match &started.backend {
         Ok(backend) if backend.backups.is_running() => Err(failure(
-            "A backup is running. Install the update when it is done, or cancel the backup.",
+            "A backup or a restore is running. Install the update when it is done.",
         )),
         _ => Ok(()),
     }

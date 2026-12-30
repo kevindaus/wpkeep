@@ -6,7 +6,7 @@ use bytes::Bytes;
 use russh::{Channel, ChannelMsg, ChannelOpenFailure, ChannelWriteHalf, Error, client::Msg};
 use tokio::sync::SemaphorePermit;
 use wpkeep_core::contracts::{
-    Effect, ErrorCode, Result, RunContext, RunId, UserAction, WpKeepError,
+    BackupSource, Effect, ErrorCode, Result, RunContext, RunId, UserAction, WpKeepError,
 };
 
 use crate::{
@@ -160,6 +160,34 @@ impl SshConnection {
         Err(too_much())
     }
 
+    /// Runs a command that takes `source` as its input, up to the end of the
+    /// current part. `sent` hears about every piece. The caller sets the
+    /// limits. Dropping this early ends the input.
+    pub async fn send(
+        &self,
+        command: &Command,
+        source: &dyn BackupSource,
+        mut sent: impl FnMut(usize) + Send,
+    ) -> Result<Output> {
+        let account = self.account().await?;
+        if account.is_root && command.is_unsafe_for_root() {
+            return Err(site_code_as_root());
+        }
+        let (_turn, channel) = self.open_channel().await?;
+        let mut running = Running::start(channel, &command.line(), Input::Open).await?;
+        while !running.outcome.ended
+            && let Some(data) = source.read().await?
+        {
+            let size = data.len();
+            running.write(data).await?;
+            sent(size);
+        }
+        // What it prints is for nobody.
+        running.end_input().await;
+        while running.next().await?.is_some() {}
+        running.finish(Vec::new())
+    }
+
     async fn execute(&self, line: &str, input: Input) -> Result<Output> {
         let (_turn, channel) = self.open_channel().await?;
         let mut running = Running::start(channel, line, input).await?;
@@ -271,10 +299,36 @@ enum Input {
 struct Running {
     reading: russh::ChannelReadHalf,
     stop: StopOnDrop,
+    outcome: Outcome,
+}
+
+#[derive(Default)]
+struct Outcome {
     /// Whether the server said how the command ended.
     ended: bool,
     exit_code: Option<u32>,
     stderr: Vec<u8>,
+}
+
+impl Outcome {
+    /// Answers normal output and keeps the rest.
+    fn note(&mut self, message: ChannelMsg) -> Result<Option<Bytes>> {
+        match message {
+            ChannelMsg::Data { data } => return Ok(Some(data)),
+            ChannelMsg::ExtendedData { data, .. } => {
+                let room = MOST_ERROR_TEXT - self.stderr.len();
+                self.stderr.extend(data.iter().take(room));
+            }
+            ChannelMsg::Failure => return Err(no_commands()),
+            ChannelMsg::ExitStatus { exit_status } => {
+                self.ended = true;
+                self.exit_code = Some(exit_status);
+            }
+            ChannelMsg::ExitSignal { .. } => self.ended = true,
+            _ => {}
+        }
+        Ok(None)
+    }
 }
 
 struct StopOnDrop(Option<ChannelWriteHalf<Msg>>);
@@ -308,43 +362,76 @@ impl Running {
         Ok(Self {
             reading,
             stop,
-            ended: false,
-            exit_code: None,
-            stderr: Vec::new(),
+            outcome: Outcome::default(),
         })
+    }
+
+    /// Sends all of `data`, unless the command ends before it took everything.
+    async fn write(&mut self, data: Vec<u8>) -> Result<()> {
+        let Self {
+            reading,
+            stop,
+            outcome,
+        } = self;
+        let Some(channel) = &stop.0 else {
+            return Ok(());
+        };
+        let work = async {
+            let sending = channel.data_bytes(data);
+            tokio::pin!(sending);
+            loop {
+                tokio::select! {
+                    result = &mut sending => {
+                        return result.map_err(|error| connection_error(&error));
+                    }
+                    message = reading.wait() => match message {
+                        Some(message) => {
+                            outcome.note(message)?;
+                            if outcome.ended {
+                                return Ok(());
+                            }
+                        }
+                        None => return Err(connection_error(&Error::Disconnect)),
+                    },
+                }
+            }
+        };
+        tokio::time::timeout(LONGEST_SILENCE, work)
+            .await
+            .unwrap_or_else(|_| {
+                Err(WpKeepError::harmless(
+                    ErrorCode::OperationTimedOut,
+                    "The site stopped taking data.",
+                ))
+            })
+    }
+
+    async fn end_input(&self) {
+        if let Some(channel) = &self.stop.0 {
+            let _ = channel.eof().await;
+        }
     }
 
     /// The next piece of normal output, or nothing once the command ended.
     async fn next(&mut self) -> Result<Option<Bytes>> {
         while let Some(message) = self.reading.wait().await {
-            match message {
-                ChannelMsg::Data { data } => return Ok(Some(data)),
-                ChannelMsg::ExtendedData { data, .. } => {
-                    let room = MOST_ERROR_TEXT - self.stderr.len();
-                    self.stderr.extend(data.iter().take(room));
-                }
-                ChannelMsg::Failure => return Err(no_commands()),
-                ChannelMsg::ExitStatus { exit_status } => {
-                    self.ended = true;
-                    self.exit_code = Some(exit_status);
-                }
-                ChannelMsg::ExitSignal { .. } => self.ended = true,
-                _ => {}
+            if let Some(data) = self.outcome.note(message)? {
+                return Ok(Some(data));
             }
         }
         Ok(None)
     }
 
     fn finish(mut self, stdout: Vec<u8>) -> Result<Output> {
-        if !self.ended {
+        if !self.outcome.ended {
             // The connection broke, or the server never said how it went.
             return Err(connection_error(&Error::Disconnect));
         }
         self.stop.0 = None;
         Ok(Output {
-            exit_code: self.exit_code,
+            exit_code: self.outcome.exit_code,
             stdout,
-            stderr: self.stderr,
+            stderr: self.outcome.stderr,
         })
     }
 }

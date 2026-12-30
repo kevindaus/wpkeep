@@ -1,6 +1,6 @@
 # 21. Copy sites over SSH into encrypted files on this computer
 
-Accepted, 30 December 2026, as part of the backup plan. Restoring comes in a later step.
+Accepted, 30 December 2026, as part of the backup plan.
 
 ## Context
 
@@ -42,7 +42,19 @@ An update that goes wrong can't be undone without a backup. A backup holds every
 - **Stop** cancels the backups that run and starts no further update. An update that already began still finishes.
 - The interface puts the two together. The core's update itself doesn't ask for a backup, because the user can turn it off.
 
+**Restoring**
+
+- A restore starts only after the user typed the site's name. WPKeep then reads the whole backup again, and makes a fresh one that covers exactly what will be replaced. Without a complete fresh backup, nothing is restored.
+- Everything is first sent into folders of its own, called `.wpkeep-restore-` and a random name, inside the folders that will be replaced. Only the site's owner can open them. Up to here the site hasn't changed, and the user can cancel.
+- Then one script does the rest on the server: it shows WordPress's maintenance page, sets the present database aside, loads the one from the backup, and moves the old files out and the new ones in. It needs no connection, so a break can't leave the site half restored. If a step fails, it puts the database and the files from before back.
+- What the backup left out stays as it is. So do `wp-config.php`, because the password of the database may be another one by now, and the links to folders that are copied on their own. Tables that were added after the backup stay too. Other files that aren't in the backup are gone afterwards.
+- At the end WPKeep starts WordPress with its plugins and theme, and says if that fails.
+- WPKeep refuses networks of sites, sites that moved their folders since the backup, and sites with a folder on a disk of its own, because such a folder can't be swapped in one step.
+
 ## Alternatives
+
+- Load the backup straight into the site. It needs less space, but a connection that breaks leaves half a site.
+- Unpack over what is there. Files that were added since, such as those of an intruder, would stay.
 
 - Encrypt with the vault's key alone. A broken computer would then take every backup with it.
 - A password chosen by the user. It can be guessed offline, and it is asked for again and again.
@@ -59,3 +71,7 @@ An update that goes wrong can't be undone without a backup. A backup holds every
 - If a database serves several sites, all of its tables are copied.
 - Whoever has the recovery code and the files can read every backup. Whoever loses both the password store and the code can read none.
 - Removing a site from WPKeep keeps its backup files.
+- A restore needs room on the server for the backup, the site and a copy of its database at the same time.
+- WordPress must still start without its plugins and theme, because WPKeep asks it where its folders are. A site whose core files, must-use plugins or database settings are broken has to be repaired first, or restored by hand from the ZIP file.
+- If the server itself restarts while the script runs, nothing undoes the restore. The database and files from before are then in the restore's folder, and WPKeep never deletes that one.
+- A backup is restored to its own site only, not to another one.

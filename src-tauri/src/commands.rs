@@ -27,8 +27,8 @@ use crate::{
     updates::{self, Updates},
     views::{
         AppInfo, BackupSettingsView, BackupView, ErrorView, HostKeyView, LogLineView,
-        OtherSiteView, RecoveryCodeView, RunView, SiteBackupView, SiteForm, SiteView, SoftwareView,
-        UpdateView, VaultView,
+        OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
+        SoftwareView, UpdateView, VaultView,
     },
 };
 
@@ -363,6 +363,26 @@ pub async fn backup_keep(app: State<'_, Started>, backup: BackupId, keep: bool) 
 #[tauri::command]
 pub async fn backup_delete(app: State<'_, Started>, backup: BackupId) -> Answer {
     Ok(app.backend()?.backups.delete(backup).await?)
+}
+
+/// Replaces the site with what is in the backup. `name` is the site's name, as
+/// the user typed it.
+#[tauri::command]
+pub async fn backup_restore(app: State<'_, Started>, backup: BackupId, name: String) -> Answer {
+    Ok(app.backend()?.restore_backup(backup, &name).await?)
+}
+
+#[tauri::command]
+pub fn backup_restore_state(app: State<'_, Started>, site: SiteId) -> Answer<Option<RestoreView>> {
+    Ok(app.backend()?.backups.restore_state(site))
+}
+
+/// Cancels a restore while it can still be cancelled, or forgets one that has
+/// ended.
+#[tauri::command]
+pub fn backup_restore_stop(app: State<'_, Started>, site: SiteId) -> Answer {
+    app.backend()?.backups.stop_restore(site);
+    Ok(())
 }
 
 /// Opens the folder of a backup in the system's file manager.

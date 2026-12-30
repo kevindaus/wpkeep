@@ -185,7 +185,13 @@ export function SitePage(props: Props) {
           )
         )}
 
-        <Backups site={site.id} canBackUp={canRead} />
+        <Backups
+          site={site.id}
+          name={site.name}
+          isLive={site.environment === "production"}
+          canBackUp={canRead}
+          onRestored={() => void readDetails()}
+        />
 
         <section className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
           <h2 ref={connection} tabIndex={-1} className="heading outline-none">

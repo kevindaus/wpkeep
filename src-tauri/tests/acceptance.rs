@@ -6,7 +6,10 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use jiff::{ToSpan, ZonedDateTime};
 use serde_json::json;
-use wpkeep::{backend::Backend, views::BackupView};
+use wpkeep::{
+    backend::Backend,
+    views::{BackupView, RestoreStage, RestoreView},
+};
 use wpkeep_core::{
     connections::SiteDetails,
     contracts::{
@@ -15,7 +18,7 @@ use wpkeep_core::{
     },
     operations::{
         BackupSchedule, BackupScope, BackupSettings, PluginsDeactivate, PluginsList, SiteBackup,
-        SiteCheck, SystemInfo, ThemesList,
+        SiteCheck, SiteRestore, SystemInfo, ThemesList,
     },
 };
 use wpkeep_infra::{BackupState, StartedBy};
@@ -50,6 +53,7 @@ impl Computer {
                 (SiteCheck::ID, json!({ "problem": "It broke." })),
                 (PluginsDeactivate::ID, json!({ "before": ["a/a.php"] })),
                 (SiteBackup::ID, json!({ "changed_files": 2 })),
+                (SiteRestore::ID, json!({})),
             ];
             let files = BackupPart::Files {
                 folder: "wp-content".to_owned(),
@@ -352,6 +356,18 @@ async fn a_key_file_is_saved_encrypted_and_only_for_ssh() {
     assert!(!contains(computer.folder.path(), b"OPENSSH PRIVATE KEY"));
     assert_eq!(app.offered_host_key(ssh).await.unwrap(), None);
     assert!(app.offered_host_key(agent).await.is_err());
+}
+
+/// Waits until the restore has ended.
+async fn restored(app: &Backend, site: SiteId) -> RestoreView {
+    for _ in 0..1000 {
+        let now = app.backups.restore_state(site).unwrap();
+        if !now.stage.is_active() {
+            return now;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the restore did not end");
 }
 
 /// Waits until the newest backup of the site has ended.
@@ -701,4 +717,90 @@ async fn an_update_can_wait_for_its_backup() {
     };
     app.backups.set_settings(None, settings).await.unwrap();
     assert!(!overview().await.before_update);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_backs_the_site_up_first_and_puts_the_backup_back() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    app.backups.recovery_code().await.unwrap();
+    app.backups.recovery_code_was_saved().await.unwrap();
+    // Even when only one may stay, the backup that is restored does.
+    let settings = BackupSettings {
+        keep: 1,
+        ..BackupSettings::default()
+    };
+    app.backups.set_settings(None, settings).await.unwrap();
+    let old = app.start_backup(site, StartedBy::Hand).await.unwrap();
+    assert_eq!(ended(&app, site).await.state, BackupState::Complete);
+    let original = computer.ssh.backup();
+    let later = vec![(BackupPart::Database, b"-- later".to_vec())];
+    let _ = computer.ssh.clone().with_backup(later.clone());
+
+    for wrong in ["", "A", "a site"] {
+        assert!(app.restore_backup(old, wrong).await.is_err(), "{wrong}");
+    }
+    assert!(app.backups.restore_state(site).is_none());
+    app.restore_backup(old, " a ").await.unwrap();
+    assert!(app.restore_backup(old, "a").await.is_err());
+    assert!(app.start_backup(site, StartedBy::Hand).await.is_err());
+    assert!(app.backups.delete(old).await.is_err());
+    assert!(app.backups.is_running());
+    let done = restored(&app, site).await;
+    assert_eq!((done.backup, done.stage), (old, RestoreStage::Done));
+    // The site's own problem is no failure of the restore.
+    assert_eq!(done.problem.as_deref(), Some("It broke."));
+    assert_eq!(computer.ssh.backup(), original);
+    assert!(!app.backups.is_running());
+
+    // The way back.
+    let list = app.backups.list(site).await.unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].started_by, StartedBy::Restore);
+    app.restore_backup(list[0].id, "a").await.unwrap();
+    assert_eq!(restored(&app, site).await.stage, RestoreStage::Done);
+    assert_eq!(computer.ssh.backup(), later);
+    app.backups.stop_restore(site);
+    assert!(app.backups.restore_state(site).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_restored_without_a_fresh_backup_or_after_a_cancel() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    app.backups.recovery_code().await.unwrap();
+    app.backups.recovery_code_was_saved().await.unwrap();
+    let old = app.start_backup(site, StartedBy::Hand).await.unwrap();
+    assert_eq!(ended(&app, site).await.state, BackupState::Complete);
+    let restores = || {
+        let runs = computer.ssh.runs();
+        runs.iter().filter(|(id, _)| *id == SiteRestore::ID).count()
+    };
+
+    computer.ssh.set_delay(Duration::from_millis(300));
+    app.restore_backup(old, "a").await.unwrap();
+    app.backups.stop_restore(site);
+    assert_eq!(restored(&app, site).await.stage, RestoreStage::Cancelled);
+    computer.ssh.set_delay(Duration::ZERO);
+
+    computer.ssh.set_answer(SiteBackup::ID, json!("nonsense"));
+    app.restore_backup(old, "a").await.unwrap();
+    let failed = restored(&app, site).await;
+    assert_eq!(failed.stage, RestoreStage::Failed);
+    assert!(failed.problem.unwrap().contains("didn't restore it"));
+
+    // A damaged file ends it before anything else.
+    let file = app.backups.file(old).await.unwrap();
+    let mut bytes = std::fs::read(&file).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    let before = app.backups.list(site).await.unwrap().len();
+    app.restore_backup(old, "a").await.unwrap();
+    let failed = restored(&app, site).await;
+    assert!(failed.problem.unwrap().contains("damaged"));
+    assert_eq!(app.backups.list(site).await.unwrap().len(), before);
+    assert_eq!(restores(), 0);
 }

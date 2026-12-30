@@ -27,17 +27,28 @@ exit "$code""#;
 /// because half a change is worse than a whole one. The output is held back
 /// until the end: PHP gives up when nobody reads what it prints.
 ///
-/// A command that hangs is stopped after four minutes. That is sooner than
-/// WPKeep stops waiting for a change.
+/// A command that hangs is stopped in the end. The first argument says when,
+/// in steps of five seconds.
 const FINISH: &str = r#"(i=0
-while [ "$i" -lt 48 ]; do sleep 5; i=$((i+1)); done
+while [ "$i" -lt "$1" ]; do sleep 5; i=$((i+1)); done
 kill 0) </dev/null >/dev/null 2>&1 &
 watcher=$!
+shift
 said=$("$@" 2>&1 </dev/null)
 code=$?
 kill "$watcher" 2>/dev/null
 printf '%s\n' "$said" >&2
 exit "$code""#;
+
+/// Four minutes, which is sooner than WPKeep stops waiting for a change.
+const USUAL_LIMIT: &str = "48";
+/// Six hours, for putting back a big database.
+const LONG_LIMIT: &str = "4320";
+
+/// Runs its arguments as a command that gets its input from WPKeep. It sees
+/// the end of the input when WPKeep has sent everything, and also when the
+/// connection breaks.
+const RECEIVE: &str = r#"exec "$@""#;
 
 /// Goes to the folder in its first argument, because a site's settings file can
 /// load other files from there by name alone.
@@ -65,6 +76,14 @@ shift
 /// Puts the website first when the server is busy.
 const GENTLY: [&str; 3] = ["nice", "-n", "19"];
 
+/// What happens to a command when WPKeep lets go of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    Stops,
+    Finishes(&'static str),
+    Receives,
+}
+
 /// One program with its arguments.
 ///
 /// The program and the options come from WPKeep's source code, which
@@ -75,7 +94,7 @@ pub struct Command {
     words: Vec<String>,
     folder: Option<String>,
     runs_site_code: bool,
-    finishes: bool,
+    ending: Ending,
     gently: bool,
     owner: Option<Owner>,
 }
@@ -87,7 +106,7 @@ impl Command {
             words: vec![program.to_owned()],
             folder: None,
             runs_site_code: false,
-            finishes: false,
+            ending: Ending::Stops,
             gently: false,
             owner: None,
         }
@@ -118,7 +137,19 @@ impl Command {
     /// For a command that changes the site. See `FINISH`. Everything it prints
     /// arrives as error text.
     pub fn finishes(mut self) -> Self {
-        self.finishes = true;
+        self.ending = Ending::Finishes(USUAL_LIMIT);
+        self
+    }
+
+    /// Like [`Self::finishes`], for a change that can take hours.
+    pub fn finishes_late(mut self) -> Self {
+        self.ending = Ending::Finishes(LONG_LIMIT);
+        self
+    }
+
+    /// For [`SshConnection::send`](crate::SshConnection::send).
+    pub fn receives(mut self) -> Self {
+        self.ending = Ending::Receives;
         self
     }
 
@@ -153,6 +184,14 @@ impl Command {
         let mut words = Vec::new();
         words.extend(marker);
         words.extend(self.folder.as_deref());
+        let script = match self.ending {
+            Ending::Stops => WATCH,
+            Ending::Finishes(limit) => {
+                words.push(limit);
+                FINISH
+            }
+            Ending::Receives => RECEIVE,
+        };
         if let Some(Owner(name)) = &self.owner {
             words.extend(["runuser", "-u", name, "--", "env", NO_HOME]);
         }
@@ -163,7 +202,6 @@ impl Command {
         let quoted: Vec<_> = words.into_iter().map(quote).collect();
         let mark = if marker.is_some() { MARK } else { "" };
         let enter = if self.folder.is_some() { ENTER } else { "" };
-        let script = if self.finishes { FINISH } else { WATCH };
         format!(
             "cd / && exec sh -c {} wpkeep {}",
             quote(&format!("{mark}{enter}{script}")),

@@ -8,6 +8,7 @@ import { Backups } from "./Backups";
 import type { BackupView } from "./generated/BackupView";
 import { BackupSettings } from "./BackupSettings";
 import type { BackupSettingsView } from "./generated/BackupSettingsView";
+import type { RestoreView } from "./generated/RestoreView";
 import { duration, size } from "./words";
 
 afterEach(async () => {
@@ -69,13 +70,19 @@ function show(answers: Answers, canBackUp = true, forAll = false) {
   );
   render(
     forAll ? <BackupSettings onClose={() => calls.push(["closed", null])} /> : (
-      <Backups site="site-1" canBackUp={canBackUp} />
+      <Backups
+        site="site-1"
+        name="Corner Bakery"
+        isLive
+        canBackUp={canBackUp}
+        onRestored={() => calls.push(["restored", null])}
+      />
     ),
   );
   return calls;
 }
 
-const button = (name: string) => screen.findByRole("button", { name });
+const button = (name: string | RegExp) => screen.findByRole("button", { name });
 const called = (calls: [string, unknown][], command: string) =>
   calls.filter(([name]) => name === command).map(([, args]) => args);
 
@@ -268,4 +275,58 @@ test("a site can have its own settings and give them up again", async () => {
   await waitFor(() =>
     expect(called(calls, "backup_settings_share")).toEqual([{ site: "site-1" }]),
   );
+});
+
+test("a restore starts only once the site's name is typed", async () => {
+  let restore: RestoreView | null = null;
+  const calls = show({
+    backup_list: () => [backup],
+    backup_restore_state: () => restore,
+    backup_restore: () => {
+      restore = {
+        backup: "one",
+        from: backup.started_at,
+        stage: "sending",
+        done: 2_000_000,
+        total: 8_000_000,
+        problem: null,
+      };
+      return null;
+    },
+  });
+  fireEvent.click(await button(/Actions for/));
+  fireEvent.click(await button("Restore this backup"));
+  await screen.findByText(/This replaces the database, plugins, themes and uploads/);
+  await screen.findByText(/This is a live site/);
+  const start = await button("Restore this backup");
+  expect(start).toHaveProperty("disabled", true);
+  const field = screen.getByLabelText(/Type Corner Bakery to confirm/);
+  fireEvent.change(field, { target: { value: "corner" } });
+  expect(start).toHaveProperty("disabled", true);
+  fireEvent.change(field, { target: { value: "Corner Bakery" } });
+  fireEvent.click(start);
+  await waitFor(() =>
+    expect(called(calls, "backup_restore")).toEqual([{ backup: "one", name: "Corner Bakery" }]),
+  );
+
+  const stage = async (change: Partial<RestoreView>) => {
+    restore = { ...restore!, ...change };
+    await emit("backups-changed");
+  };
+  await emit("backups-changed");
+  await screen.findByText(/sent 2 MB of 8 MB/);
+  expect(await button("Back up now")).toHaveProperty("disabled", true);
+  fireEvent.click(await button("Cancel restore"));
+  await waitFor(() => expect(called(calls, "backup_restore_stop")).toHaveLength(1));
+
+  await stage({ stage: "restoring" });
+  await screen.findByText(/It can't be stopped now/);
+  expect(screen.queryByRole("button", { name: "Cancel restore" })).toBeNull();
+  expect(called(calls, "restored")).toHaveLength(0);
+
+  await stage({ stage: "done", problem: "A plugin is missing." });
+  await screen.findByText(/The site is restored/);
+  await screen.findByText(/A plugin is missing\./);
+  await waitFor(() => expect(called(calls, "restored")).toHaveLength(1));
+  await button("Close");
 });

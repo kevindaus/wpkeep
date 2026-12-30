@@ -14,6 +14,7 @@ use super::{
     capabilities::{probe, readiness},
     confirmations::Confirmations,
     registry::Registry,
+    restore::SiteRestore,
 };
 use crate::{
     connections::{ConnectionManager, Session, SiteSnapshot},
@@ -185,6 +186,7 @@ impl Dispatcher {
             cancel: options.cancel,
             on_progress: options.on_progress,
             backup: options.backup,
+            restore: options.restore,
         };
 
         let _backup = if definition.id == SiteBackup::ID {
@@ -337,12 +339,16 @@ impl Dispatcher {
             self.check_ready(&session, definition, context).await?;
             trail.adapter = Some(profile.kind.clone());
             trail.attempts += 1;
-            let value = context
-                .limit(
-                    interrupted_effect(definition.risk),
-                    session.run(&definition.id, input.clone(), context),
-                )
-                .await?;
+            let work = session.run(&definition.id, input.clone(), context);
+            let value = if definition.id == SiteRestore::ID {
+                // It cleans up when it is cancelled, and knows whether it had
+                // begun to change the site.
+                work.await?
+            } else {
+                context
+                    .limit(interrupted_effect(definition.risk), work)
+                    .await?
+            };
             definition.check_output(&value).map_err(|_| {
                 WpKeepError::new(
                     ErrorCode::InvalidResponse,

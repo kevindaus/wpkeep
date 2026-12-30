@@ -61,6 +61,8 @@ pub enum StartedBy {
     Hand,
     Schedule,
     Update,
+    /// Before a restore replaces what is there.
+    Restore,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

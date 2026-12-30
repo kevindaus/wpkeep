@@ -6,8 +6,8 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AdapterKind, BackupSink, CapabilitySet, ErrorCode, Operation, OperationId, ProgressListener,
-    Result, RunId, SiteId, WpKeepError, interrupted_effect,
+    AdapterKind, BackupSink, BackupSource, CapabilitySet, ErrorCode, Operation, OperationId,
+    ProgressListener, Result, RunId, SiteId, WpKeepError, interrupted_effect,
 };
 
 /// Where a site stands, taking all of its adapters together.
@@ -60,6 +60,8 @@ pub struct ExecuteOptions {
     pub confirmation: Option<ConfirmationToken>,
     /// Where a backup goes. Nothing for every other operation.
     pub backup: Option<Arc<dyn BackupSink>>,
+    /// What a restore puts back. Nothing for every other operation.
+    pub restore: Option<Arc<dyn BackupSource>>,
 }
 
 /// One registered site. Features receive this and nothing below it.

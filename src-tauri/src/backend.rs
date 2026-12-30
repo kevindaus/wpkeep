@@ -61,7 +61,10 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
     #[cfg(feature = "fake-adapters")]
     {
         use serde_json::json;
-        use wpkeep_core::{contracts::BackupPart, operations::SiteBackup};
+        use wpkeep_core::{
+            contracts::BackupPart,
+            operations::{SiteBackup, SiteRestore},
+        };
         use wpkeep_testkit::FakeAdapter;
 
         let _ = host_keys;
@@ -96,6 +99,7 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
                         (ThemesList::ID, themes),
                         (SiteCheck::ID, json!({ "problem": null })),
                         (SiteBackup::ID, json!({ "changed_files": 0 })),
+                        (SiteRestore::ID, json!({})),
                     ],
                 )
                 .with_password("demo")
@@ -361,6 +365,12 @@ impl Backend {
     pub async fn start_backup(&self, site: SiteId, by: StartedBy) -> Result<BackupId> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
         self.backups.start(site, by).await
+    }
+
+    /// Starts a restore and returns at once. See [`Backups::restore`].
+    pub async fn restore_backup(&self, backup: BackupId, name: &str) -> Result<()> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        self.backups.restore(backup, name).await
     }
 
     /// Starts scheduled backups for as long as the app runs. One that was
