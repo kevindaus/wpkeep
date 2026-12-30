@@ -13,6 +13,7 @@ import {
   type Chip,
   everything,
   findSites,
+  hasProblem,
   isEmpty,
   type ListedSite,
   type Login,
@@ -29,7 +30,7 @@ import { GroupCard, SiteCard } from "./SiteCard";
 import { SiteEditor } from "./SiteEditor";
 import { SiteSummary, StatusLine } from "./SiteSummary";
 import type { SoftwareReader } from "./useSoftware";
-import { count, needsAttention } from "./words";
+import { count } from "./words";
 
 interface Props {
   sites: ListedSite[];
@@ -56,7 +57,7 @@ const orders = {
   updates: { name: "Most updates", by: updatesOf },
   attention: {
     name: "Needs attention first",
-    by: (site: ListedSite) => Number(needsAttention(site.status) || Boolean(site.software?.problem)),
+    by: (site: ListedSite) => Number(hasProblem(site)),
   },
 };
 

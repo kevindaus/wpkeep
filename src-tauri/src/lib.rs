@@ -9,6 +9,7 @@ mod show;
 #[cfg(feature = "smoke-test")]
 mod smoke_test;
 pub mod updates;
+pub mod uptime;
 pub mod views;
 
 use std::sync::Arc;
@@ -29,6 +30,8 @@ const SITES_CHANGED: &str = "sites-changed";
 const BACKUPS_CHANGED: &str = "backups-changed";
 /// The same, but not for the progress of one that runs.
 const BACKUP_ENDED: &str = "backup-ended";
+/// Tells the interface to read which websites are up again.
+const UPTIME_CHANGED: &str = "uptime-changed";
 
 /// Opens the main window and runs until the user quits.
 ///
@@ -59,6 +62,8 @@ pub fn run() -> tauri::Result<()> {
                 announce(window, backend.connections.changes(), SITES_CHANGED);
                 announce(window, backend.backups.changes(), BACKUPS_CHANGED);
                 announce(window, backend.backups.outcomes(), BACKUP_ENDED);
+                announce(window, backend.uptime.changes(), UPTIME_CHANGED);
+                tauri::async_runtime::spawn(backend.uptime.clone().keep_checking());
                 tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
             }
             app.manage(Updates::default());
@@ -95,6 +100,8 @@ pub fn run() -> tauri::Result<()> {
             commands::operation_run,
             commands::operation_cancel,
             commands::software_list,
+            commands::uptime_list,
+            commands::uptime_check,
             commands::backup_list,
             commands::backup_start,
             commands::backup_wait,
