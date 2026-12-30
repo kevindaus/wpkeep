@@ -1,6 +1,6 @@
 # 21. Copy sites over SSH into encrypted files on this computer
 
-Accepted, 30 December 2026, as part of the backup plan. Settings, a schedule, backups before updates and restoring come in later steps.
+Accepted, 30 December 2026, as part of the backup plan. Backups before updates and restoring come in later steps.
 
 ## Context
 
@@ -28,11 +28,20 @@ An update that goes wrong can't be undone without a backup. A backup holds every
 - One recovery code opens all backups: 128 random bits and 12 bits that catch typing mistakes, as 28 letters and digits. WPKeep stores it like every other secret (ADR 7) and asks the user to save it before the first backup. It is the only secret that WPKeep shows.
 - A backup can be saved as a normal ZIP file, which isn't encrypted. WPKeep says so first.
 
+**Settings and schedule**
+
+- One set of settings is for all sites, and a site can have its own. They say what to copy, what to leave out, when, how many stay, and in which folder.
+- The user always chooses the folder in the system's own window, so the interface never passes a path. A chosen folder that is gone, such as one on a disk that isn't connected, fails the backup. WPKeep doesn't create it again.
+- The schedule uses this computer's time and runs while WPKeep is open. A missed backup starts at the next start. After a failure, WPKeep tries again after 30 minutes, three times in all. A new schedule begins with its next time.
+- At most three scheduled backups run at once, on different servers. This is the one exception to ADR 17: they log in without the user opening the site. Connections that they opened are closed again.
+- Old backups are deleted only after a new one is complete and checked. Those that the user keeps forever, those whose disk is away and the newest of each kind always stay.
+
 ## Alternatives
 
 - Encrypt with the vault's key alone. A broken computer would then take every backup with it.
 - A password chosen by the user. It can be guessed offline, and it is asked for again and again.
 - Write an archive on the server and download it. It needs free space there and can be left behind in a public folder.
+- A schedule in the operating system. It would run without WPKeep, but needs a second program that can open the password store.
 - `rsync` with small steps. It saves traffic but keeps files readable here and isn't on every host. It can come later.
 
 ## Consequences

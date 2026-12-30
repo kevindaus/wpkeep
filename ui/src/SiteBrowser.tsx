@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useRef, useState } from "react";
 
+import { BackupSettings } from "./BackupSettings";
 import { ChangeSites } from "./ChangeSites";
 import { type Change, plan, type SoftwareChip } from "./changes";
 import { siteAdd, siteUpdate } from "./core";
@@ -63,6 +64,7 @@ type Panel =
   | { add?: Login }
   | { group: string }
   | { label: Search }
+  | { backups: true }
   | { act: Change; sites: ListedSite[] };
 
 /** The panel then lies over the list. */
@@ -269,6 +271,13 @@ export function SiteBrowser({
         ),
       };
     }
+    if (panel && "backups" in panel) {
+      return {
+        name: "Backup settings",
+        key: "backups",
+        content: <BackupSettings onClose={close} />,
+      };
+    }
     if (labelling && panel.label === search && marked) {
       return {
         name: "Tags and group",
@@ -369,7 +378,20 @@ export function SiteBrowser({
           {tags.length > 0 && <h2 className="meta px-2.5 pt-4 pb-1 font-medium">Tags</h2>}
           {tags.map(([tag]) => filter("tag", tag, { kind: "tag", value: tag }))}
         </nav>
-        <div className="sidebar-foot">{children}</div>
+        <div className="sidebar-foot">
+          <button
+            className="nav-item"
+            disabled={changing}
+            onClick={() => {
+              setDrawer(false);
+              setPanel({ backups: true });
+            }}
+          >
+            <Icon name="archive" />
+            <span className="truncate">Backup settings</span>
+          </button>
+          {children}
+        </div>
       </aside>
 
       <main aria-label="Sites" className="flex min-w-0 flex-1 flex-col">

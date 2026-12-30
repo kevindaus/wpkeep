@@ -729,10 +729,18 @@ async fn real_server_updates_plugins_and_themes() {
 }
 
 async fn back_up(client: &Client, scope: BackupScope, file: Arc<BackupFile>) -> Result<()> {
+    back_up_with(client, SiteBackupInput::usual(scope), file).await
+}
+
+async fn back_up_with(
+    client: &Client,
+    input: SiteBackupInput,
+    file: Arc<BackupFile>,
+) -> Result<()> {
     let session = open(client).await.unwrap();
     let mut context = context(LIMIT);
     context.backup = Some(file);
-    let input = serde_json::to_value(SiteBackupInput::usual(scope)).unwrap();
+    let input = serde_json::to_value(input).unwrap();
     session.run(&SiteBackup::ID, input, &context).await?;
     Ok(())
 }
@@ -839,4 +847,37 @@ async fn real_server_never_calls_half_a_copy_a_backup() {
             .is_err()
     );
     file.discard().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the test server"]
+async fn real_server_leaves_out_the_tables_that_the_user_names() {
+    let folder = tempfile::tempdir().unwrap();
+    let code = RecoveryCode::random().text();
+    let client = client("site", "/home/site/copied").await;
+    let mut sizes = Vec::new();
+    for (name, tables, works) in [
+        ("whole", vec![], true),
+        ("less", vec!["plugin_d*", "not_there"], true),
+        ("nothing", vec!["wp_*", "plugin_data"], false),
+    ] {
+        let path = folder.path().join(name);
+        let file = backup_file(&path, &code).await;
+        let input = SiteBackupInput {
+            leave_out_tables: tables.into_iter().map(str::to_owned).collect(),
+            ..SiteBackupInput::usual(BackupScope::Database)
+        };
+        let result = back_up_with(&client, input, file.clone()).await;
+        assert_eq!(result.is_ok(), works, "{name}");
+        if works {
+            file.finish().await.unwrap();
+            let code = RecoveryCode::parse(&code).unwrap();
+            let found = check_backup(&path, code, Default::default()).await;
+            sizes.push(found.unwrap().bytes);
+        } else {
+            file.discard().await;
+        }
+    }
+    // The table holds 3000 rows of 2000 letters.
+    assert!(sizes[0] > sizes[1] + 6_000_000, "{sizes:?}");
 }

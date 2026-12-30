@@ -6,8 +6,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
+use jiff::ZonedDateTime;
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::{RwLock, RwLockWriteGuard};
@@ -32,6 +34,7 @@ use crate::{
     views::{HostKeyView, OtherSiteView, SoftwareView, VaultView},
 };
 
+const LOOK_AT_SCHEDULE_EVERY: Duration = Duration::from_secs(60);
 /// Larger than any private key.
 const LARGEST_KEY_FILE: u64 = 64 * 1024;
 
@@ -216,6 +219,7 @@ impl Backend {
         if let Some(vault) = &self.passphrase {
             vault.unlock(passphrase).await?;
         }
+        self.backups.vault_unlocked();
         self.connections.vault_unlocked();
         Ok(())
     }
@@ -357,6 +361,24 @@ impl Backend {
     pub async fn start_backup(&self, site: SiteId) -> Result<BackupId> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
         self.backups.start(site, StartedBy::Hand).await
+    }
+
+    /// Starts scheduled backups for as long as the app runs. One that was
+    /// missed, because it didn't run, starts now.
+    pub async fn keep_to_the_schedule(self: Arc<Self>) {
+        let mut ended = self.backups.ended();
+        loop {
+            // An app update waits for nothing new to start.
+            if let Ok(_active) = self.activity.try_read()
+                && let Err(error) = self.backups.start_due(&ZonedDateTime::now()).await
+            {
+                tracing::warn!(code = ?error.code, "scheduled backups could not start");
+            }
+            tokio::select! {
+                () = tokio::time::sleep(LOOK_AT_SCHEDULE_EVERY) => {}
+                _ = ended.recv() => {}
+            }
+        }
     }
 
     /// Writes a backup as a normal ZIP file. `request` is for

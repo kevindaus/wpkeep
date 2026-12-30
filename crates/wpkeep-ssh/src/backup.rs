@@ -27,6 +27,8 @@ const CONTENT: &str = "wp-content";
 /// link to somewhere else.
 const FOLDERS: &str = r#"echo json_encode(["wpkeep_root" => realpath(ABSPATH), "content" => realpath(WP_CONTENT_DIR), "parts" => ["plugins" => realpath(WP_PLUGIN_DIR), "themes" => realpath(get_theme_root()), "mu-plugins" => realpath(WPMU_PLUGIN_DIR), "uploads" => realpath(wp_get_upload_dir()["basedir"])]]);"#;
 
+const TABLES: &str = r#"global $wpdb; echo json_encode($wpdb->get_col("SHOW TABLES"));"#;
+
 /// How the programs that write a dump begin it. Newer ones start with a
 /// setting that keeps a dump from running commands.
 const DUMP_STARTS: [&[u8]; 4] = [
@@ -90,6 +92,9 @@ impl Site {
             let folders = self.folders(connection, &look).await?;
             roots(wanted, &folders)?
         };
+        let without = self
+            .tables(&wanted.leave_out_tables, connection, &look)
+            .await?;
         let total = self.size(&roots, connection, &look).await?;
         context.limit(Effect::None, sink.expect(total)).await?;
 
@@ -101,7 +106,7 @@ impl Site {
         };
         context
             .limit(Effect::None, async {
-                self.copy_database(&mut copy, connection).await?;
+                self.copy_database(&without, &mut copy, connection).await?;
                 let mut changed_files = 0;
                 for root in &roots {
                     changed_files += self.copy_folder(root, &mut copy, connection).await?;
@@ -123,6 +128,41 @@ impl Site {
                 "WordPress didn't say where its files are.",
             )
         })
+    }
+
+    /// The tables that match what the user leaves out.
+    async fn tables(
+        &self,
+        leave_out: &[String],
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<Vec<String>> {
+        if leave_out.is_empty() {
+            return Ok(Vec::new());
+        }
+        let command = self.wp(&["eval", TABLES])?;
+        let output = connection.run(&command, context).await?;
+        if output.exit_code != Some(0) {
+            return Err(failure(&output));
+        }
+        let tables: Vec<String> = find_json(&output.stdout).pop().ok_or_else(|| {
+            WpKeepError::harmless(
+                ErrorCode::InvalidResponse,
+                "WordPress didn't say which tables it has.",
+            )
+        })?;
+        let is_left_out = |table: &&String| {
+            // A comma would make it the name of another table.
+            !table.contains(',') && leave_out.iter().any(|pattern| matches(pattern, table))
+        };
+        let without: Vec<_> = tables.iter().filter(is_left_out).cloned().collect();
+        if without.len() == tables.len() {
+            return Err(WpKeepError::harmless(
+                ErrorCode::InvalidInput,
+                "The backup settings leave out every table of the database.",
+            ));
+        }
+        Ok(without)
     }
 
     /// About how many bytes will come. Nothing if the server can't tell.
@@ -157,18 +197,25 @@ impl Site {
         Ok(Some(total))
     }
 
-    async fn copy_database(&self, copy: &mut Copy<'_>, connection: &SshConnection) -> Result<()> {
+    async fn copy_database(
+        &self,
+        without: &[String],
+        copy: &mut Copy<'_>,
+        connection: &SshConnection,
+    ) -> Result<()> {
         // One view of the data for the whole dump, without locking a table.
-        let command = self
-            .wp(&[
-                "db",
-                "export",
-                "-",
-                "--single-transaction",
-                "--quick",
-                "--hex-blob",
-            ])?
-            .gently();
+        let mut command = self.wp(&[
+            "db",
+            "export",
+            "-",
+            "--single-transaction",
+            "--quick",
+            "--hex-blob",
+        ])?;
+        if !without.is_empty() {
+            command = command.value("--exclude_tables=", &without.join(","))?;
+        }
+        let command = command.gently();
         copy.sink.begin(BackupPart::Database).await?;
         let mut stream = connection.stream(&command).await?;
         let mut dump = Dump::default();
@@ -365,6 +412,19 @@ fn unreadable_files(text: &str) -> WpKeepError {
     }
 }
 
+/// Whether the name fits a pattern in which `*` stands for any text.
+fn matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((start, rest)) => name.strip_prefix(start).is_some_and(|name| {
+            name.char_indices()
+                .map(|(at, _)| &name[at..])
+                .chain([""])
+                .any(|name| matches(rest, name))
+        }),
+    }
+}
+
 fn last_number(output: &[u8]) -> Option<u64> {
     let text = String::from_utf8_lossy(output);
     text.lines().rev().find_map(|line| line.trim().parse().ok())
@@ -448,11 +508,18 @@ mod tests {
 
     fn found(scope: BackupScope, folders: &Folders) -> Vec<(String, String, Vec<String>)> {
         let leave_out = vec!["cache".to_owned(), "uploads/cache".to_owned()];
-        roots(&SiteBackupInput { scope, leave_out }, folders)
-            .unwrap()
-            .into_iter()
-            .map(|root| (root.name, root.path, root.leave_out))
-            .collect()
+        roots(
+            &SiteBackupInput {
+                scope,
+                leave_out,
+                leave_out_tables: Vec::new(),
+            },
+            folders,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|root| (root.name, root.path, root.leave_out))
+        .collect()
     }
 
     fn root(name: &str, path: &str, leave_out: &[&str]) -> (String, String, Vec<String>) {
@@ -479,6 +546,22 @@ mod tests {
                 &["wp-content/cache", "wp-content/uploads/cache"]
             )]
         );
+    }
+
+    #[test]
+    fn a_star_stands_for_any_text() {
+        for (pattern, name) in [
+            ("wp_logs", "wp_logs"),
+            ("*_logs", "wp_logs"),
+            ("wp_*", "wp_"),
+            ("*a*a", "banana"),
+            ("*", ""),
+        ] {
+            assert!(matches(pattern, name), "{pattern} {name}");
+        }
+        for (pattern, name) in [("logs", "wp_logs"), ("*_logs", "wp_logs2"), ("*a*b", "ba")] {
+            assert!(!matches(pattern, name), "{pattern} {name}");
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@ use wpkeep_core::contracts::{
     AdapterKind, BackupId, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId,
     SecretBytes, SiteId, WpKeepError,
 };
+use wpkeep_core::operations::BackupSettings;
 
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot::error::RecvError;
@@ -23,8 +24,9 @@ use crate::{
     show::show_in_folder,
     updates::{self, Updates},
     views::{
-        AppInfo, BackupView, ErrorView, HostKeyView, LogLineView, OtherSiteView, RecoveryCodeView,
-        RunView, SiteForm, SiteView, SoftwareView, UpdateView, VaultView,
+        AppInfo, BackupSettingsView, BackupView, ErrorView, HostKeyView, LogLineView,
+        OtherSiteView, RecoveryCodeView, RunView, SiteForm, SiteView, SoftwareView, UpdateView,
+        VaultView,
     },
 };
 
@@ -415,6 +417,62 @@ async fn save_copy(
 
 fn path(chosen: Result<Option<FilePath>, RecvError>) -> Option<PathBuf> {
     chosen.ok().flatten()?.into_path().ok()
+}
+
+/// Without a site, the settings of all sites that have none of their own.
+#[tauri::command]
+pub async fn backup_settings(
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+) -> Answer<BackupSettingsView> {
+    Ok(app.backend()?.backups.settings(site).await?)
+}
+
+#[tauri::command]
+pub async fn backup_settings_save(
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+    settings: BackupSettings,
+) -> Answer {
+    Ok(app.backend()?.backups.set_settings(site, settings).await?)
+}
+
+/// The site then uses the settings for all sites.
+#[tauri::command]
+pub async fn backup_settings_share(app: State<'_, Started>, site: SiteId) -> Answer {
+    Ok(app.backend()?.backups.share_settings(site).await?)
+}
+
+/// Lets the user choose where new backups go. The window never passes a path.
+/// Answers false if the user chose nothing.
+#[tauri::command]
+pub async fn backup_folder_choose(
+    window: tauri::WebviewWindow,
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+) -> Answer<bool> {
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Choose a folder for new backups")
+        .pick_folder(move |folder| {
+            let _ = send.send(folder);
+        });
+    let Some(folder) = path(chosen.await) else {
+        return Ok(false);
+    };
+    app.backend()?
+        .backups
+        .set_folder(site, Some(folder))
+        .await?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn backup_folder_reset(app: State<'_, Started>, site: Option<SiteId>) -> Answer {
+    Ok(app.backend()?.backups.set_folder(site, None).await?)
 }
 
 #[tauri::command]

@@ -1,6 +1,7 @@
 //! Starts the desktop app and exposes a short list of commands to the interface.
 
 pub mod backend;
+mod backup_schedule;
 pub mod backups;
 pub mod command_names;
 pub mod commands;
@@ -55,6 +56,7 @@ pub fn run() -> tauri::Result<()> {
                 let window = app.handle();
                 announce(window, backend.connections.changes(), SITES_CHANGED);
                 announce(window, backend.backups.changes(), BACKUPS_CHANGED);
+                tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
             }
             app.manage(Updates::default());
             app.manage(Started {
@@ -98,6 +100,11 @@ pub fn run() -> tauri::Result<()> {
             commands::backup_show,
             commands::backup_save_copy,
             commands::backup_open_file,
+            commands::backup_settings,
+            commands::backup_settings_save,
+            commands::backup_settings_share,
+            commands::backup_folder_choose,
+            commands::backup_folder_reset,
             commands::recovery_code,
             commands::recovery_code_saved,
             commands::recovery_code_enter,

@@ -25,6 +25,7 @@ async-trait = "0.1"
 bytes = "1.12"
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 flate2 = "1.2"
+jiff = "1.1"
 keyring-core = "1.1"
 # Exact, because it changes often and guards every login. The features leave out
 # SHA-1, CBC, 3DES, DSA and compression.
