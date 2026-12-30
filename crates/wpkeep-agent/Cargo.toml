@@ -28,7 +28,9 @@ zip.workspace = true
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
+tempfile = "3"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+wpkeep-infra.workspace = true
 wpkeep-ssh.workspace = true
 wpkeep-testkit.workspace = true
 

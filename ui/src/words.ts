@@ -3,6 +3,7 @@ import type { ConnectionStatus } from "./generated/ConnectionStatus";
 import type { Environment } from "./generated/Environment";
 import type { ErrorCode } from "./generated/ErrorCode";
 import type { ProfileView } from "./generated/ProfileView";
+import type { SiteView } from "./generated/SiteView";
 import type { VaultView } from "./generated/VaultView";
 
 export const environments: Record<Environment, string> = {
@@ -70,11 +71,28 @@ const problems: Partial<Record<ErrorCode, string>> = {
   WORDPRESS_ERROR: "WordPress couldn't start on this site.",
   WP_CLI_FAILED: "WP-CLI couldn't read this site.",
   INVALID_RESPONSE: "The site sent an answer WPKeep doesn't understand.",
+  REQUEST_REJECTED: "The agent doesn't accept this computer's key.",
+  CLOCK_SKEW: "The clocks of this computer and the server differ too much.",
+  NOT_GRANTED: "The agent on this site doesn't allow that.",
+  AGENT_INCOMPATIBLE: "The agent and this version of WPKeep don't fit together. Update both.",
+  RATE_LIMITED: "The site gets too many requests. Try again in a minute.",
+  FILESYSTEM_ERROR: "The server couldn't read or write the site's files.",
   NO_ADAPTER: "This version of WPKeep can't use this kind of connection.",
 };
 
+/** The user hasn't agreed to the site that this agent is on yet. */
+export const isUnpaired = ({ kind, settings }: ProfileView) =>
+  kind === "agent" && settings.key === undefined;
+
+/** Changes and backups need SSH, because the agent only reads. */
+export const hasSsh = ({ profiles }: Pick<SiteView, "profiles">) =>
+  profiles.some(
+    (profile) => profile.kind === "ssh" && profile.enabled && profile.has_credential,
+  );
+
 export function profileState(profile: ProfileView): string {
   if (!profile.enabled) return "Turned off";
+  if (isUnpaired(profile)) return "Not paired yet";
   if (profile.state === "ok") return "Working";
   if (profile.last_error) {
     return profile.problem ?? problems[profile.last_error] ?? "The connection failed.";

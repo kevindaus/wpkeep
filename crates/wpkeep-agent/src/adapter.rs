@@ -65,7 +65,12 @@ impl Adapter for AgentAdapter {
     }
 
     fn check_settings(&self, settings: &BTreeMap<String, String>) -> Result<()> {
-        settings::read(settings).map(|_| ())
+        // One that isn't paired yet is still being added.
+        settings::place(settings)?;
+        if settings.contains_key(settings::KEY) {
+            settings::read(settings)?;
+        }
+        Ok(())
     }
 
     /// Nothing stays open between requests. This finds out whether the agent

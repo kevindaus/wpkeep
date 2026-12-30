@@ -12,16 +12,16 @@ use crate::{
 const EXPIRES: &str = "2099-01-01";
 
 /// Signs the pretend releases of these tests.
-fn maker() -> SigningKey {
+pub fn maker() -> SigningKey {
     SigningKey::from_bytes(&[7; 32])
 }
 
-fn spare() -> SigningKey {
+pub fn spare() -> SigningKey {
     SigningKey::from_bytes(&[8; 32])
 }
 
 /// A new version, changed as the test likes and then signed.
-fn release(version: &str, change: impl Fn(&mut String)) -> AgentRelease {
+pub fn release(version: &str, change: impl Fn(&mut String)) -> AgentRelease {
     let mut code = code_with(version, &[&maker(), &spare()]);
     change(code.get_mut("src/start.php").unwrap());
     let list = list_of(&code, EXPIRES).unwrap();

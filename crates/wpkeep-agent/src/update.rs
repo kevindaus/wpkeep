@@ -43,6 +43,22 @@ struct Asking<'a> {
 }
 
 impl AgentClient {
+    /// The version of a paired agent.
+    pub async fn version(
+        &self,
+        settings: &BTreeMap<String, String>,
+        signer: &dyn Signer,
+        context: &RunContext,
+    ) -> Result<String> {
+        let address = settings::read(settings)?;
+        let agent = Asking {
+            client: self,
+            address: &address,
+            signer,
+        };
+        agent.version(None, context).await
+    }
+
     /// Replaces the agent's code if the release is newer. The new version is
     /// tried beside the old one first, and the old one comes back if the new
     /// one doesn't answer. Returns whether anything was replaced.

@@ -1,21 +1,35 @@
 import { useState } from "react";
 
+import { AgentDetails, RemoveAgent } from "./AgentDetails";
+import { AgentPairing } from "./AgentSetup";
 import { ConnectionLog } from "./ConnectionLog";
 import { credentialDelete, profileRemove, profileTest, profileUpdate } from "./core";
+import type { AgentRemovedView } from "./generated/AgentRemovedView";
 import type { ProfileView } from "./generated/ProfileView";
+import type { SiteView } from "./generated/SiteView";
 import { Icon } from "./Icon";
 import { LoginForm } from "./LoginForm";
 import { ErrorNote } from "./Note";
 import { SshForm } from "./SshForm";
 import { HostKeyCheck, OtherSiteCheck } from "./TrustChecks";
 import { useAction } from "./useAction";
-import { kindName, profileState } from "./words";
+import { isUnpaired, kindName, profileState } from "./words";
+
+interface Props {
+  profile: ProfileView;
+  site: SiteView;
+  /** The one that waits to be paired can't be used. */
+  onNewAgent: () => void;
+  onAgentRemoved: (removed: AgentRemovedView) => void;
+}
 
 /** One way to reach a site. */
-export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: boolean }) {
+export function ProfileRow({ profile, site, onNewAgent, onAgentRemoved }: Props) {
   // A connection without a login can't do anything, so ask for it at once.
-  const [open, setOpen] = useState<"login" | "settings" | undefined>(
-    profile.has_credential ? undefined : "login",
+  const isAgent = profile.kind === "agent";
+  const unpaired = isUnpaired(profile);
+  const [open, setOpen] = useState<"login" | "settings" | "details" | "remove" | undefined>(
+    profile.has_credential || isAgent ? undefined : "login",
   );
   const [showLog, setShowLog] = useState(false);
   const { busy, error, run } = useAction();
@@ -34,17 +48,19 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
           <p className="text-ink-muted">{profileState(profile)}</p>
         </div>
         <div className="toolbar">
-          <button
-            className="btn"
-            aria-label={`Test ${name}`}
-            disabled={busy || paused || !profile.enabled || !profile.has_credential}
-            onClick={() => {
-              setShowLog(true);
-              void run(() => profileTest(profile.id));
-            }}
-          >
-            {busy ? "Working…" : "Test"}
-          </button>
+          {!unpaired && (
+            <button
+              className="btn"
+              aria-label={`Test ${name}`}
+              disabled={busy || site.paused || !profile.enabled || !profile.has_credential}
+              onClick={() => {
+                setShowLog(true);
+                void run(() => profileTest(profile.id));
+              }}
+            >
+              {busy ? "Working…" : "Test"}
+            </button>
+          )}
           <button
             className="btn"
             aria-expanded={showLog}
@@ -52,15 +68,22 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
           >
             {showLog ? "Hide log" : "Show log"}
           </button>
-          <button className="btn" onClick={() => toggle("login")}>
-            {profile.has_credential ? "Change login" : "Add login"}
-          </button>
+          {isAgent && profile.state === "ok" && profile.enabled && (
+            <button className="btn" onClick={() => toggle("details")}>
+              {open === "details" ? "Hide details" : "Show details"}
+            </button>
+          )}
+          {!isAgent && (
+            <button className="btn" onClick={() => toggle("login")}>
+              {profile.has_credential ? "Change login" : "Add login"}
+            </button>
+          )}
           {profile.kind === "ssh" && (
             <button className="btn" onClick={() => toggle("settings")}>
               Change connection
             </button>
           )}
-          {profile.has_credential && (
+          {profile.has_credential && !isAgent && (
             <button
               className="btn"
               disabled={busy}
@@ -69,20 +92,22 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
               Delete login
             </button>
           )}
-          <button
-            className="btn"
-            disabled={busy}
-            onClick={() =>
-              run(() => profileUpdate(profile.id, profile.settings, !profile.enabled))
-            }
-          >
-            {profile.enabled ? "Turn off" : "Turn on"}
-          </button>
+          {!unpaired && (
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() =>
+                run(() => profileUpdate(profile.id, profile.settings, !profile.enabled))
+              }
+            >
+              {profile.enabled ? "Turn off" : "Turn on"}
+            </button>
+          )}
           <button
             className="btn"
             aria-label={`Remove ${name}`}
             disabled={busy}
-            onClick={() => run(() => profileRemove(profile.id))}
+            onClick={() => (isAgent ? toggle("remove") : void run(() => profileRemove(profile.id)))}
           >
             Remove
           </button>
@@ -101,6 +126,16 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
           save={(settings) => profileUpdate(profile.id, settings, profile.enabled)}
           onClose={() => setOpen(undefined)}
         />
+      )}
+      {open === "details" && <AgentDetails profile={profile} />}
+      {open === "remove" ? (
+        <RemoveAgent
+          profile={profile}
+          onRemoved={onAgentRemoved}
+          onClose={() => setOpen(undefined)}
+        />
+      ) : (
+        unpaired && <AgentPairing profile={profile} site={site} onStartAgain={onNewAgent} />
       )}
       {asksAboutServer && <HostKeyCheck profile={profile} />}
       {asksAboutSite && <OtherSiteCheck profile={profile} />}

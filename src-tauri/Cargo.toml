@@ -12,8 +12,8 @@ publish.workspace = true
 smoke-test = ["dep:tempfile"]
 # Like `smoke-test`, but installs an update by itself. See .github/test-update.sh.
 update-test = ["smoke-test"]
-# Adds two pretend connections that contact nothing, for trying the app before
-# real ones exist. The password is "demo". Refused in a release build.
+# Adds a pretend connection that contacts nothing, for trying the app without a
+# server. The password is "demo". Refused in a release build.
 fake-adapters = ["dep:wpkeep-testkit"]
 
 [build-dependencies]
@@ -37,6 +37,7 @@ tracing.workspace = true
 ts-rs.workspace = true
 url.workspace = true
 uuid.workspace = true
+wpkeep-agent.workspace = true
 wpkeep-core = { workspace = true, features = ["typescript"] }
 wpkeep-infra.workspace = true
 wpkeep-ssh.workspace = true

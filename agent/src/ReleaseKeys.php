@@ -11,5 +11,7 @@ namespace WPKeep\Agent;
 final class ReleaseKeys
 {
     const KEYS = [
+        'AAAAC3NzaC1lZDI1NTE5AAAAION9I+86XXgkINvmLjHFUB4a8jYXM4JtrxW+0MpG68ll',
+        'AAAAC3NzaC1lZDI1NTE5AAAAIBF3MxkcYzakg1taA+Jb+3pIVFKd+xGAGvdSVLKO+nAV',
     ];
 }

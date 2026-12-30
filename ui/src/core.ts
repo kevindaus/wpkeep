@@ -2,6 +2,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import type { AgentRemovedView } from "./generated/AgentRemovedView";
+import type { AgentSiteView } from "./generated/AgentSiteView";
+import type { AgentView } from "./generated/AgentView";
 import type { AppInfo } from "./generated/AppInfo";
 import type { BackupSettings } from "./generated/BackupSettings";
 import type { BackupSettingsView } from "./generated/BackupSettingsView";
@@ -76,6 +79,22 @@ export const identityOffered = (profile: string) =>
   invoke<OtherSiteView | null>("identity_offered", { profile });
 export const identityAccept = (profile: string, finding: string) =>
   invoke<void>("identity_accept", { profile, finding });
+
+/** The core asks where to save it. Answers false if the user chose nothing. */
+export const agentSaveZip = (site: string, address: string) =>
+  invoke<boolean>("agent_save_zip", { site, address });
+export const agentInstall = (site: string, address: string) =>
+  invoke<void>("agent_install", { site, address });
+/** Asks a new agent which site it is on. */
+export const agentCheck = (profile: string) =>
+  invoke<AgentSiteView>("agent_check", { profile });
+/** Only call this once the user has agreed to what `agentCheck` found. */
+export const agentConfirm = (profile: string) => invoke<void>("agent_confirm", { profile });
+export const agentAbout = (profile: string) => invoke<AgentView>("agent_about", { profile });
+export const agentUpdate = (profile: string) => invoke<void>("agent_update", { profile });
+/** With `anyway`, WPKeep forgets an agent that it can't reach. */
+export const agentRemove = (profile: string, anyway: boolean) =>
+  invoke<AgentRemovedView>("agent_remove", { profile, anyway });
 
 /** The core has already checked the answer against this type. */
 async function read<T>(operation: string, site: string, request: string): Promise<T> {

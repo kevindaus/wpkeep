@@ -22,6 +22,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub use host_keys::HostKeys;
+pub use identity::is_same_site;
 pub use link::Session;
 use link::{Link, stopped};
 use log::Log;
@@ -406,6 +407,61 @@ impl ConnectionManager {
             saved?;
         }
         self.inner.start(id);
+        Ok(())
+    }
+
+    /// Gives a profile another credential, which is stored already, together
+    /// with other settings. With `identity`, the user agreed that this is the
+    /// site. Deletes the old credential. Doesn't connect.
+    pub async fn repoint(
+        &self,
+        id: ProfileId,
+        credential: CredentialRef,
+        settings: BTreeMap<String, String>,
+        identity: Option<InstallationIdentity>,
+    ) -> Result<()> {
+        {
+            let _writing = self.inner.writing.lock().await;
+            let (mut site, profile) = self.inner.profile(id)?;
+            self.inner
+                .adapter(&profile.kind)?
+                .check_settings(&settings)?;
+            if identity.is_some() {
+                site.identity = identity;
+                self.inner.save_site(site.clone()).await?;
+            }
+            self.inner
+                .change_profile(id, |profile| {
+                    profile.credential = Some(credential);
+                    profile.settings = settings;
+                })
+                .await?;
+            if let Some(old) = profile.credential.filter(|old| *old != credential)
+                && let Err(error) = self.inner.credentials.remove(site.id, old).await
+            {
+                // It is of no use to anyone now.
+                tracing::warn!(code = ?error.code, "an old credential could not be deleted");
+            }
+        }
+        Ok(())
+    }
+
+    /// Stores settings that don't change how the site is reached, so that an
+    /// open connection stays open.
+    pub async fn note_settings(
+        &self,
+        id: ProfileId,
+        settings: BTreeMap<String, String>,
+    ) -> Result<()> {
+        let _writing = self.inner.writing.lock().await;
+        let (_, mut profile) = self.inner.profile(id)?;
+        self.inner
+            .adapter(&profile.kind)?
+            .check_settings(&settings)?;
+        profile.settings.clone_from(&settings);
+        self.inner.store.save_profile(&profile).await?;
+        self.inner
+            .with_slot(id, |slot| slot.profile.settings = settings);
         Ok(())
     }
 
