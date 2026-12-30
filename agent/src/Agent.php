@@ -9,6 +9,8 @@ final class Agent
     private $folder;
     /** @var State */
     private $state;
+    /** @var Pairing */
+    private $pairing;
     /** @var Settings */
     private $settings;
     /** @var Request */
@@ -32,15 +34,17 @@ final class Agent
     public function receive(): void
     {
         try {
-            $this->settings = Settings::read($this->folder);
+            $this->pairing = new Pairing($this->state);
+            $this->settings = Settings::read($this->folder, $this->pairing);
             $this->request = Request::check($_SERVER, $this->settings, $this->state);
             // Counted after the signature, so that nobody else can use it up.
             $withinLimit = $this->state->withinLimit();
+            // Makes one for the first request, so that its answer is signed.
+            $this->pairing->secretKey();
         } catch (\Throwable $error) {
             // A mistake in the agent must never let a request through either.
             $this->state->log('refused: ' . ($error instanceof Refused ? $error->getMessage() : 'error'));
-            // The same for every reason, so that a stranger learns nothing.
-            $this->send(401, '', []);
+            $this->refuse($error instanceof Refused && $error->cannotSave);
         }
         if (!$withinLimit) {
             $this->fail('RATE_LIMITED');
@@ -58,7 +62,7 @@ final class Agent
         }
         $this->operation = $operation;
         $this->run = $run;
-        if (!in_array($operation, $this->settings->grants, true)) {
+        if (!Operations::isAllowed($operation, $this->settings, $this->pairing)) {
             $this->fail('NOT_GRANTED');
         }
         $needs = Operations::needs($operation, $version);
@@ -70,8 +74,11 @@ final class Agent
         if ($asked['input'] !== []) {
             $this->fail('INVALID_INPUT');
         }
+        if ($operation === 'agent.revoke') {
+            $this->remove();
+        }
         if ($needs === '') {
-            $this->succeed(Operations::run($operation, $this->settings->grants));
+            $this->run();
         }
 
         $this->reserve = str_repeat(' ', 500000);
@@ -95,7 +102,11 @@ final class Agent
     {
         WordPress::started();
         try {
-            $output = Operations::run($this->operation, $this->settings->grants);
+            if (!in_array($this->operation, Operations::ON_ANOTHER_SITE, true)
+                && !$this->pairing->isFor(Operations::identify())) {
+                $this->fail('IDENTITY_MISMATCH');
+            }
+            $this->run();
         } catch (\Throwable $error) {
             $this->fail('WORDPRESS_ERROR', WordPress::explain(
                 E_ERROR,
@@ -104,7 +115,33 @@ final class Agent
                 $error->getLine()
             ));
         }
+    }
+
+    private function run(): void
+    {
+        try {
+            $output = Operations::run($this->operation, $this->settings, $this->pairing);
+        } catch (Refused $error) {
+            $this->fail('FILESYSTEM_ERROR');
+        }
         $this->succeed($output);
+    }
+
+    private function remove(): void
+    {
+        try {
+            $gone = Removal::run($this->folder, $this->state);
+        } catch (Refused $error) {
+            $this->fail('FILESYSTEM_ERROR');
+        }
+        $this->succeed(['gone' => $gone]);
+    }
+
+    /** The same for every reason, so that a stranger learns nothing. */
+    private function refuse(bool $cannotSave): void
+    {
+        // Only a request with WPKeep's signature gets to know this.
+        $this->send(401, '', $cannotSave ? ['X-WPKeep-Problem: cannot-save'] : []);
     }
 
     private function stoppedEarly(): void
@@ -139,10 +176,13 @@ final class Agent
         $this->state->log($result, $this->operation, $this->run);
         $body = json_encode($answer, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
         $text = Signing::answerText($this->settings->agent, $this->request->nonce, $body);
-        $this->send(200, $body, [
-            'Content-Type: application/json',
-            'X-WPKeep-Signature: ' . Signing::encode(Signing::sign($text, $this->settings->ownSecretKey)),
-        ]);
+        $signature = Signing::sign($text, $this->pairing->secretKey());
+        $headers = ['Content-Type: application/json', 'X-WPKeep-Signature: ' . Signing::encode($signature)];
+        if (!$this->pairing->isComplete()) {
+            // WPKeep doesn't know it yet.
+            $headers[] = 'X-WPKeep-Key: ' . Signing::encode($this->pairing->publicKey());
+        }
+        $this->send(200, $body, $headers);
     }
 
     /** @param string[] $headers */

@@ -6,14 +6,14 @@
  */
 
 const ALLOWED = [
-    'abs', 'array_filter', 'array_values', 'base64_decode', 'base64_encode', 'class_exists', 'clearstatcache',
+    'abs', 'array_filter', 'array_values', 'base64_decode', 'base64_encode', 'basename', 'chmod', 'class_exists', 'clearstatcache',
     'define', 'defined', 'dirname', 'error_get_last', 'extension_loaded', 'fclose', 'file_exists',
-    'file_get_contents', 'file_put_contents', 'filesize', 'flock', 'fopen', 'ftruncate', 'function_exists', 'fwrite',
+    'file_get_contents', 'file_put_contents', 'fileperms', 'filesize', 'flock', 'fopen', 'ftruncate', 'function_exists', 'fwrite',
     'gmdate', 'hash', 'hash_equals', 'header', 'header_remove', 'headers_list', 'http_response_code', 'implode',
     'in_array', 'ini_set', 'intdiv', 'is_array', 'is_dir', 'is_file', 'is_int', 'is_object', 'is_string',
     'json_decode', 'json_encode', 'mkdir', 'ob_end_clean', 'ob_get_level', 'ob_start', 'preg_match',
-    'register_shutdown_function', 'rename', 'rewind', 'rtrim', 'scandir', 'sodium_crypto_sign_detached',
-    'sodium_crypto_sign_verify_detached', 'str_repeat', 'stream_get_contents', 'stripos', 'strlen', 'strncmp',
+    'random_bytes', 'realpath', 'register_shutdown_function', 'rename', 'rewind', 'rmdir', 'rtrim', 'scandir', 'sodium_crypto_sign_detached', 'sodium_crypto_sign_keypair',
+    'sodium_crypto_sign_secretkey',    'sodium_crypto_sign_verify_detached', 'str_repeat', 'stream_get_contents', 'stripos', 'strlen', 'strncmp',
     'strpos', 'strtolower', 'strtr', 'substr', 'time', 'trim', 'unlink', 'version_compare',
     // WordPress
     'get_option', 'get_plugins', 'get_site_transient', 'is_blog_installed', 'is_multisite', 'is_plugin_active',

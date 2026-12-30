@@ -23,18 +23,15 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(15);
 const MOST_SENT: usize = 1_000_000;
 const PROTOCOL: &str = "1";
 
-/// Where an agent is, and how to recognise it.
+/// Where an agent is.
 #[derive(Clone, Debug)]
-pub struct AgentAddress {
+pub struct AgentPlace {
     url: Url,
     agent: AgentId,
-    key: VerifyingKey,
 }
 
-impl AgentAddress {
-    /// `key` is the public key that the agent signs its answers with.
-    pub fn new(url: &str, agent: AgentId, key: &[u8]) -> Result<Self> {
-        let invalid = |message: &str| WpKeepError::harmless(ErrorCode::InvalidInput, message);
+impl AgentPlace {
+    pub fn new(url: &str, agent: AgentId) -> Result<Self> {
         let url =
             Url::parse(url).map_err(|_| invalid("The agent's address isn't a web address."))?;
         if url.scheme() != "https" {
@@ -49,14 +46,60 @@ impl AgentAddress {
                 "The agent's address may only have a name and a path.",
             ));
         }
+        Ok(Self { url, agent })
+    }
+
+    /// `site` is the web address of the folder that WordPress is in.
+    pub fn beside(site: &str, folder: &str, agent: AgentId) -> Result<Self> {
+        Self::new(
+            &format!("{}/{folder}/agent.php", site.trim_end_matches('/')),
+            agent,
+        )
+    }
+
+    pub(crate) fn url(&self) -> &Url {
+        &self.url
+    }
+
+    pub(crate) fn agent(&self) -> AgentId {
+        self.agent
+    }
+
+    pub(crate) fn host(&self) -> &str {
+        self.url.host_str().unwrap_or_default()
+    }
+}
+
+/// Where an agent is, and how to recognise it.
+#[derive(Clone, Debug)]
+pub struct AgentAddress {
+    place: AgentPlace,
+    key: VerifyingKey,
+}
+
+impl AgentAddress {
+    /// `key` is the public key that the agent signs its answers with.
+    pub fn new(place: AgentPlace, key: &[u8]) -> Result<Self> {
         let key = key
             .try_into()
             .ok()
             .and_then(|key| VerifyingKey::from_bytes(key).ok())
             .filter(|key| !key.is_weak())
             .ok_or_else(|| invalid("The agent's key isn't valid."))?;
-        Ok(Self { url, agent, key })
+        Ok(Self { place, key })
     }
+
+    pub(crate) fn place(&self) -> &AgentPlace {
+        &self.place
+    }
+
+    pub(crate) fn key(&self) -> &VerifyingKey {
+        &self.key
+    }
+}
+
+fn invalid(message: &str) -> WpKeepError {
+    WpKeepError::harmless(ErrorCode::InvalidInput, message)
 }
 
 /// What to ask an agent.
@@ -104,17 +147,23 @@ impl AgentClient {
 
     /// Asks once. The caller limits how long it may take.
     pub async fn send(&self, to: &AgentAddress, signer: &dyn Signer, call: &Call) -> Result<Value> {
-        let sent = Sent::new(
-            to,
-            signer,
-            body(call),
-            OffsetDateTime::now_utc().unix_timestamp(),
-        )
-        .await?;
-        read(self.deliver(to, &sent).await?, to, &sent.nonce)
+        let (received, nonce) = self.ask(to.place(), signer, call).await?;
+        read(received, to, &nonce)
     }
 
-    pub(crate) async fn deliver(&self, to: &AgentAddress, sent: &Sent) -> Result<Received> {
+    /// The answer isn't checked yet. Also returns what it has to be signed for.
+    pub(crate) async fn ask(
+        &self,
+        to: &AgentPlace,
+        signer: &dyn Signer,
+        call: &Call,
+    ) -> Result<(Received, String)> {
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let sent = Sent::new(to, signer, body(call), now).await?;
+        Ok((self.deliver(to, &sent).await?, sent.nonce))
+    }
+
+    pub(crate) async fn deliver(&self, to: &AgentPlace, sent: &Sent) -> Result<Received> {
         let answer = self
             .0
             .post(to.url.clone())
@@ -132,24 +181,9 @@ impl AgentClient {
     }
 
     /// Opens an address as a visitor would.
-    #[cfg(test)]
-    pub(crate) async fn get(&self, url: &str) -> Received {
-        let answer = self.0.get(url).send().await.unwrap();
-        Received::from(answer).await.unwrap()
-    }
-}
-
-impl AgentAddress {
-    pub(crate) fn agent(&self) -> AgentId {
-        self.agent
-    }
-
-    pub(crate) fn host(&self) -> &str {
-        self.url.host_str().unwrap_or_default()
-    }
-
-    pub(crate) fn key(&self) -> &VerifyingKey {
-        &self.key
+    pub(crate) async fn visit(&self, url: Url) -> Result<Received> {
+        let answer = self.0.get(url).send().await;
+        Received::from(answer.map_err(|error| errors::no_answer(&error))?).await
     }
 }
 
@@ -164,7 +198,7 @@ pub(crate) struct Sent {
 
 impl Sent {
     pub async fn new(
-        to: &AgentAddress,
+        to: &AgentPlace,
         signer: &dyn Signer,
         body: Vec<u8>,
         timestamp: i64,
@@ -265,7 +299,8 @@ mod tests {
 
     async fn ask(client: &AgentClient, url: &str) -> WpKeepError {
         let key = own_key().verifying_key().to_bytes();
-        let to = AgentAddress::new(url, AgentId::random(), &key).unwrap();
+        let place = AgentPlace::new(url, AgentId::random()).unwrap();
+        let to = AgentAddress::new(place, &key).unwrap();
         let call = Call {
             operation: OperationId::from_static("system.status"),
             version: 1,
@@ -318,8 +353,7 @@ mod tests {
 
     #[test]
     fn only_a_plain_https_address_is_accepted() {
-        let key = own_key().verifying_key().to_bytes();
-        let new = |url: &str| AgentAddress::new(url, AgentId::random(), &key);
+        let new = |url: &str| AgentPlace::new(url, AgentId::random());
         assert!(new("https://example.com/wpkeep-agent-a/agent.php").is_ok());
         for wrong in [
             "http://example.com/agent.php",
@@ -335,7 +369,8 @@ mod tests {
     #[test]
     fn a_key_that_anyone_could_sign_for_is_refused() {
         for key in [vec![], vec![0; 32], vec![1; 31]] {
-            let made = AgentAddress::new("https://example.com/a.php", AgentId::random(), &key);
+            let made = AgentPlace::new("https://example.com/a.php", AgentId::random())
+                .and_then(|place| AgentAddress::new(place, &key));
             assert_eq!(made.unwrap_err().code, ErrorCode::InvalidInput);
         }
     }

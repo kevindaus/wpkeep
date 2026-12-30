@@ -11,9 +11,9 @@ use tokio::sync::OnceCell;
 use wpkeep_core::{
     connections::HostKeys,
     contracts::{
-        Adapter, AdapterKind, AdapterSession, Authentication, CapabilityId, CapabilityReport,
-        CapabilityState, ConnectionProfile, ErrorCode, InstallationIdentity, KeySetup, Operation,
-        OperationId, Result, RunContext, SecretBytes, WpKeepError,
+        Adapter, AdapterKind, AdapterSession, AgentInstaller, Authentication, CapabilityId,
+        CapabilityReport, CapabilityState, ConnectionProfile, ErrorCode, InstallationIdentity,
+        KeySetup, Operation, OperationId, Result, RunContext, SecretBytes, WpKeepError,
     },
     operations::{
         PluginsActivate, PluginsActivateInput, PluginsDeactivate, PluginsDeactivateInput,
@@ -24,6 +24,7 @@ use wpkeep_core::{
 
 use crate::{
     SshConnection, SshSettings,
+    agent::SshInstaller,
     changes::{Kind, Switch},
     keys::new_key,
     setup::set_up_key,
@@ -104,7 +105,9 @@ impl Adapter for SshAdapter {
 
 impl SshAdapter {
     fn session(&self, connection: SshConnection, settings: SshSettings) -> Box<dyn AdapterSession> {
+        let connection = Arc::new(connection);
         Box::new(SshSession {
+            installer: SshInstaller::new(connection.clone(), settings.site_folder.clone()),
             connection,
             settings,
             handles: self.handles.clone(),
@@ -114,7 +117,8 @@ impl SshAdapter {
 }
 
 struct SshSession {
-    connection: SshConnection,
+    connection: Arc<SshConnection>,
+    installer: SshInstaller,
     settings: SshSettings,
     handles: BTreeSet<OperationId>,
     site: OnceCell<Site>,
@@ -254,6 +258,10 @@ impl AdapterSession for SshSession {
         } else {
             answer(site.plugins(&self.connection, context).await?)
         }
+    }
+
+    fn installer(&self) -> Option<&dyn AgentInstaller> {
+        Some(&self.installer)
     }
 
     async fn close(&self) {

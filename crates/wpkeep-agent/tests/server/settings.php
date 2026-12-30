@@ -1,18 +1,22 @@
 <?php
-/** Writes the settings of each test site. The keys are public. */
+/** Writes two paired agents for a test site. The keys are public. */
 
 require '/agent/src/PrivateFile.php';
 
+[, $folder, $home, $prefix] = $argv;
 $all = json_decode(file_get_contents('/agent/tests/vectors.json'), true);
-foreach (array_slice($argv, 1) as $folder) {
-    save("$folder/config.php", [
+foreach (['agent', 'reader'] as $agent) {
+    save("$folder/$agent/config.php", [
         'agent' => $all['agent'],
         'appKey' => $all['appPublicKey'],
-        'grants' => basename($folder) === 'agent'
-            ? ['system.status', 'made.up']
-            : ['system.status', 'system.identify', 'system.info', 'plugins.list', 'themes.list', 'site.check'],
+        'grants' => $agent === 'agent' ? ['made.up'] : ['system.info', 'plugins.list', 'themes.list', 'site.check'],
+        'made' => 0,
     ]);
-    save("$folder/state/keys.php", ['secretKey' => $all['agentSecretKey']]);
+    save("$folder/$agent/state/keys.php", [
+        'secretKey' => $all['agentSecretKey'],
+        'site' => ['home_url' => $home, 'database_hash' => hash('sha256', "db\0wp\0$prefix")],
+        'paired' => true,
+    ]);
 }
 
 function save(string $file, array $data): void

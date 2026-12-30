@@ -1,6 +1,6 @@
 # WPKeep Agent
 
-A small PHP program that lets the WPKeep app read a WordPress site that has no SSH. It isn't finished: it can read a site, and the app can't install it yet. It never changes a site.
+A small PHP program that lets the WPKeep app read a WordPress site that has no SSH. It isn't finished: it works in tests, and the app has no screen for it yet. It never changes a site.
 
 It needs PHP 7.4, WordPress 6.0 or newer, and HTTPS. It checks signatures with PHP's sodium library, or with the copy that comes with WordPress.
 
@@ -8,21 +8,25 @@ It needs PHP 7.4, WordPress 6.0 or newer, and HTTPS. It checks signatures with P
 
 - Every request is signed by the app, works once, and is at most two minutes old. Everything else gets an empty 401, before WordPress starts.
 - A request picks an operation from the fixed list in `src/Operations.php`. It can't bring code, commands, paths to load or addresses.
-- Without valid settings and keys, everything is refused.
+- Without valid settings, everything is refused. An agent that nobody pairs within a day switches itself off.
+- It works for the site that the user agreed to. After a change of address or database it only says who it is.
 - Private files start with a line that stops PHP. The agent reads them as text and never runs them.
 - An error's text stays on the server, because it can hold passwords. The app gets a reason from a fixed list.
 - The agent calls only the functions listed in `tests/forbidden.php`. Adding one there is a security decision.
 
-[ADR 23](../docs/adr/0023-agent-requests.md) has the reasons. [ADR 24](../docs/adr/0024-reading-through-the-agent.md) says how it starts WordPress.
+[ADR 23](../docs/adr/0023-agent-requests.md) has the reasons. [ADR 24](../docs/adr/0024-reading-through-the-agent.md) says how it starts WordPress, and [ADR 25](../docs/adr/0025-installing-the-agent.md) how it is installed, paired and removed.
 
 ## Files on a site
 
 | File | Holds |
 |---|---|
 | `agent.php`, `src/` | The code, the same on every site |
-| `config.php` | The agent's ID, the app's public key, and which operations are allowed |
-| `state/keys.php` | The key that the agent signs its answers with |
-| `state/` | Requests seen in the last five minutes, the request limit, and a log |
+| `config.php` | The agent's ID, the app's public key, which operations are allowed, and when it was made |
+| `keys.php` | The key that the agent signs its answers with, and the site it was paired with |
+| `rate.php`, `agent-log.php`, `nonces/` | The request limit, a log, and requests seen in the last five minutes |
+| `revoked.php` | Only there if the agent was removed and couldn't delete itself. It refuses everything |
+
+All but the first two are in `<agent folder>-private` beside the website's folder, or in `state/` where the host doesn't allow that.
 
 ## Tests
 

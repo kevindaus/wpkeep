@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 
-use super::{AgentId, Result, Site};
+use super::{AgentId, Result, RunContext};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallMethod {
@@ -34,11 +34,13 @@ pub enum Verification {
     NotPossible,
 }
 
-/// Puts the agent on a site. First implemented in Phase 4.
+/// Puts the agent on the site that a session is open to, and takes it off.
 #[async_trait]
 pub trait AgentInstaller: Send + Sync {
     fn method(&self) -> InstallMethod;
-    async fn install(&self, site: &Site, bundle: &AgentBundle) -> Result<InstallReceipt>;
-    async fn verify(&self, receipt: &InstallReceipt) -> Result<Verification>;
-    async fn uninstall(&self, receipt: &InstallReceipt) -> Result<()>;
+    /// Leaves nothing behind if it fails, as far as the connection allows.
+    async fn install(&self, bundle: &AgentBundle, context: &RunContext) -> Result<InstallReceipt>;
+    async fn verify(&self, receipt: &InstallReceipt, context: &RunContext) -> Result<Verification>;
+    /// Also removes what the agent saved. Succeeds when it is already gone.
+    async fn uninstall(&self, receipt: &InstallReceipt, context: &RunContext) -> Result<()>;
 }

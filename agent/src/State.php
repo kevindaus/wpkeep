@@ -10,12 +10,109 @@ final class State
     const REQUESTS_PER_MINUTE = 60;
     const LOG_BYTES = 1000000;
 
+    const FILES = ['keys', 'revoked', 'rate', 'agent-log', 'agent-log-old'];
+
     /** @var string */
     private $folder;
+    /** @var string[] Where it may be, the best place first. */
+    private $places;
 
     public function __construct(string $folder)
     {
+        $this->places = [$folder . '/state'];
+        $outside = self::outside($folder);
+        if ($outside !== null) {
+            $this->places = [$outside, $folder . '/state'];
+        }
         $this->folder = $folder . '/state';
+        foreach ($this->places as $place) {
+            if (@is_dir($place)) {
+                $this->folder = $place;
+                break;
+            }
+        }
+    }
+
+    /**
+     * A folder beside the website's own, which no visitor can reach. Null if
+     * the host has no such place.
+     */
+    private static function outside(string $folder): ?string
+    {
+        $root = @realpath((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''));
+        $inside = @realpath($folder);
+        if (!is_string($root) || !is_string($inside) || strpos($inside, $root . '/') !== 0) {
+            return null;
+        }
+        $above = dirname($root);
+        $rights = @fileperms($above);
+        // Where everyone may write, someone else could put a folder first.
+        if ($above === $root || $above === '/' || $rights === false || ($rights & 0002)) {
+            return null;
+        }
+        return $above . '/' . basename($inside) . '-private';
+    }
+
+    /** Only a signed request gets this far, so a stranger can't make folders. */
+    private function prepare(): void
+    {
+        if (@is_dir($this->folder)) {
+            return;
+        }
+        foreach ($this->places as $place) {
+            if (@mkdir($place, 0700) || @is_dir($place)) {
+                $this->folder = $place;
+                return;
+            }
+        }
+        throw Refused::cannotSave();
+    }
+
+    /** @param string $name One of FILES. */
+    public function read(string $name): ?array
+    {
+        return PrivateFile::readJson($this->file($name));
+    }
+
+    public function write(string $name, array $data): void
+    {
+        PrivateFile::writeJson($this->file($name), $data);
+    }
+
+    public function tryWrite(string $name, array $data): bool
+    {
+        try {
+            $this->write($name, $data);
+            return true;
+        } catch (Refused $error) {
+            return false;
+        }
+    }
+
+    public function delete(string $name): bool
+    {
+        return Removal::delete($this->file($name));
+    }
+
+    /** Answers whether nothing else is left. */
+    public function deleteAllBut(?string $kept): bool
+    {
+        $gone = true;
+        foreach (@scandir($this->folder . '/nonces') ?: [] as $name) {
+            if (preg_match('/^[0-9]{10}-[0-9a-f]{64}$/D', $name)) {
+                $gone = Removal::delete($this->folder . '/nonces/' . $name) && $gone;
+            }
+        }
+        @rmdir($this->folder . '/nonces');
+        foreach (self::FILES as $name) {
+            $gone = $name === $kept || $this->delete($name) && $gone;
+        }
+        return $kept !== null ? $gone : @rmdir($this->folder) && $gone;
+    }
+
+    private function file(string $name): string
+    {
+        return $this->folder . '/' . $name . '.php';
     }
 
     /**
@@ -24,16 +121,17 @@ final class State
      */
     public function useOnce(int $timestamp, string $nonce): void
     {
+        $this->prepare();
         $folder = $this->folder . '/nonces';
         if (!is_dir($folder) && !@mkdir($folder, 0700) && !is_dir($folder)) {
-            throw new Refused('state not writable');
+            throw Refused::cannotSave();
         }
         // The time comes first, so that old ones are found by name. The clock
         // of the server's disk may differ from the one of PHP.
         $file = $folder . '/' . $timestamp . '-' . hash('sha256', $nonce);
         $handle = @fopen($file, 'x');
         if ($handle === false) {
-            throw new Refused(file_exists($file) ? 'repeated' : 'state not writable');
+            throw file_exists($file) ? new Refused('repeated') : Refused::cannotSave();
         }
         fclose($handle);
         $this->forgetOldNonces($folder);
@@ -52,9 +150,9 @@ final class State
     /** False if there were too many requests in this minute. */
     public function withinLimit(): bool
     {
-        $handle = @fopen($this->folder . '/rate.php', 'c+');
+        $handle = @fopen($this->file('rate'), 'c+');
         if ($handle === false || !flock($handle, LOCK_EX)) {
-            throw new Refused('state not writable');
+            throw Refused::cannotSave();
         }
         $minute = intdiv(time(), 60);
         $text = (string) stream_get_contents($handle);
@@ -65,7 +163,7 @@ final class State
         $written = fwrite($handle, PrivateFile::GUARD . json_encode([$minute, $count]));
         fclose($handle);
         if (!$written) {
-            throw new Refused('state not writable');
+            throw Refused::cannotSave();
         }
         return $count <= self::REQUESTS_PER_MINUTE;
     }
@@ -76,10 +174,10 @@ final class State
      */
     public function log(string $result, string $operation = '', string $run = ''): void
     {
-        $file = $this->folder . '/log.php';
+        $file = $this->file('agent-log');
         $size = @filesize($file);
         if ($size !== false && $size > self::LOG_BYTES) {
-            @rename($file, $this->folder . '/log-old.php');
+            @rename($file, $this->file('agent-log-old'));
             clearstatcache();
             $size = false;
         }

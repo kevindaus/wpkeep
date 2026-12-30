@@ -5,6 +5,22 @@ namespace WPKeep\Agent;
 /** Everything this agent can do. A request picks one by name and can't add any. */
 final class Operations
 {
+    /** Until the user confirms the site, the agent does nothing else. */
+    const BEFORE_PAIRING = ['pair.begin', 'pair.confirm', 'agent.revoke'];
+    /** These need no permission. The rest is in the agent's settings. */
+    const ALWAYS = ['system.status', 'system.identify', 'pair.confirm', 'pair.rebind', 'agent.revoke'];
+    /** Allowed where the site isn't the one that the user confirmed. */
+    const ON_ANOTHER_SITE = ['system.identify', 'pair.begin', 'pair.rebind'];
+
+    public static function isAllowed(string $operation, Settings $settings, Pairing $pairing): bool
+    {
+        if (!$pairing->isComplete()) {
+            return in_array($operation, self::BEFORE_PAIRING, true);
+        }
+        return in_array($operation, self::ALWAYS, true)
+            || !in_array($operation, self::BEFORE_PAIRING, true) && in_array($operation, $settings->grants, true);
+    }
+
     /**
      * How WordPress has to start for an operation, or '' if it needn't. Null
      * if there is no such operation.
@@ -13,7 +29,11 @@ final class Operations
     {
         switch ($operation . ' ' . $version) {
             case 'system.status 1':
+            case 'pair.confirm 1':
+            case 'agent.revoke 1':
                 return '';
+            case 'pair.begin 1':
+            case 'pair.rebind 1':
             case 'system.identify 1':
             case 'system.info 1':
             case 'plugins.list 1':
@@ -26,20 +46,27 @@ final class Operations
         }
     }
 
-    /** @param string[] $grants */
-    public static function run(string $operation, array $grants): array
+    /** @throws Refused if the agent can't save what it has to. */
+    public static function run(string $operation, Settings $settings, Pairing $pairing): array
     {
         switch ($operation) {
             case 'system.status':
                 return [
                     'agent_version' => WPKEEP_AGENT_VERSION,
                     'php_version' => PHP_VERSION,
-                    'operations' => array_values(array_filter($grants, static function ($name) {
+                    'operations' => array_values(array_filter($settings->grants, static function ($name) {
                         return self::needs($name, 1) !== null;
                     })),
                 ];
             case 'system.identify':
                 return self::identify();
+            case 'pair.begin':
+            case 'pair.rebind':
+                $site = self::identify();
+                $pairing->setSite($site);
+                return $site + self::introduce();
+            case 'pair.confirm':
+                return ['paired' => $pairing->complete()];
             case 'system.info':
                 return self::info();
             case 'plugins.list':
@@ -55,13 +82,24 @@ final class Operations
     }
 
     /** The values are the same as over SSH, or WPKeep would see two sites. */
-    private static function identify(): array
+    public static function identify(): array
     {
         $database = null;
         if (defined('DB_HOST') && defined('DB_NAME') && isset($GLOBALS['table_prefix'])) {
             $database = hash('sha256', implode("\0", [DB_HOST, DB_NAME, $GLOBALS['table_prefix']]));
         }
         return ['home_url' => (string) get_option('home'), 'database_hash' => $database];
+    }
+
+    /** What helps the user to recognise the site. */
+    private static function introduce(): array
+    {
+        return [
+            'name' => (string) get_option('blogname'),
+            'wordpress_version' => (string) $GLOBALS['wp_version'],
+            'php_version' => PHP_VERSION,
+            'agent_version' => WPKEEP_AGENT_VERSION,
+        ];
     }
 
     private static function info(): array

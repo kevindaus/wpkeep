@@ -13,9 +13,8 @@ use time::OffsetDateTime;
 use wpkeep_core::{
     contracts::{
         Adapter, AdapterKind, AdapterSession, Authentication, CapabilityId, CapabilityReport,
-        CapabilityState, ConnectionProfile, Effect, ErrorCode, IdentityStrength,
-        InstallationIdentity, Operation, OperationId, Purpose, Result, RunContext, Signer,
-        UserAction, WpKeepError,
+        CapabilityState, ConnectionProfile, Effect, ErrorCode, InstallationIdentity, Operation,
+        OperationId, Purpose, Result, RunContext, Signer, UserAction, WpKeepError,
     },
     operations::{
         PluginsList, PluginsListOutput, SiteCheck, SiteCheckOutput, SystemInfo, SystemInfoOutput,
@@ -25,6 +24,7 @@ use wpkeep_core::{
 
 use crate::{
     AgentAddress, AgentClient, Call,
+    pairing::FoundIdentity,
     problem::{Problem, tidy},
     settings,
 };
@@ -96,7 +96,10 @@ impl Adapter for AgentAdapter {
             handles: self.handles.clone(),
             closed: AtomicBool::new(false),
         };
-        context.step(format!("Asking the agent at {}.", session.address.host()));
+        context.step(format!(
+            "Asking the agent at {}.",
+            session.address.place().host()
+        ));
         let status = session.status(context).await?;
         context.step(format!(
             "The agent answers. It has version {} and runs with PHP {}.",
@@ -121,12 +124,6 @@ struct Status {
     php_version: String,
     /// What this agent can do and is allowed to.
     operations: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct Identity {
-    home_url: String,
-    database_hash: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -165,24 +162,8 @@ impl AgentSession {
 
     async fn identity(&self, context: &RunContext) -> Result<InstallationIdentity> {
         context.step("Starting WordPress to ask for its address.");
-        let found: Identity = self.ask(IDENTIFY, 1, context).await?;
-        let usual = |url: &str| url.starts_with("http://") || url.starts_with("https://");
-        let is_hash = |hash: &String| {
-            hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        };
-        if !usual(&found.home_url)
-            || found.home_url.len() > 2000
-            || found.home_url.chars().any(char::is_control)
-            || !found.database_hash.as_ref().is_none_or(is_hash)
-        {
-            return Err(unreadable());
-        }
-        Ok(InstallationIdentity {
-            home_url: found.home_url,
-            database_hash: found.database_hash,
-            agent_id: Some(self.address.agent()),
-            strength: IdentityStrength::Verified,
-        })
+        let found: FoundIdentity = self.ask(IDENTIFY, 1, context).await?;
+        found.read(self.address.place().agent())
     }
 }
 
@@ -294,7 +275,7 @@ impl AdapterSession for AgentSession {
     }
 }
 
-fn unreadable() -> WpKeepError {
+pub(crate) fn unreadable() -> WpKeepError {
     WpKeepError::harmless(
         ErrorCode::InvalidResponse,
         "The agent gave an answer that WPKeep doesn't understand.",

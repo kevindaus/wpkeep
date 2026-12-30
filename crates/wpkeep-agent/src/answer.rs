@@ -44,7 +44,7 @@ impl Received {
         })
     }
 
-    fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name)?.to_str().ok()
     }
 }
@@ -62,7 +62,13 @@ pub(crate) fn read(received: Received, from: &AgentAddress, nonce: &str) -> Resu
     let signed = received
         .header("x-wpkeep-signature")
         .is_some_and(|signature| {
-            is_answer(from.key(), from.agent(), nonce, &received.body, signature)
+            is_answer(
+                from.key(),
+                from.place().agent(),
+                nonce,
+                &received.body,
+                signature,
+            )
         });
     // A crash in WordPress turns the status into 500, and the answer still
     // counts. So only the signature decides.
@@ -104,18 +110,33 @@ fn refusal(code: ErrorCode, detail: Option<&Problem>) -> WpKeepError {
             Some(problem) => return WpKeepError::harmless(code, problem.explain()),
             None => return unreadable(),
         },
+        ErrorCode::IdentityMismatch => {
+            return WpKeepError::harmless(
+                code,
+                "The site's address or database has changed since its agent was paired. Confirm that it is still the right site.",
+            )
+            .with_action(UserAction::ConfirmIdentity);
+        }
+        ErrorCode::FilesystemError => CANNOT_SAVE,
         _ => return unreadable(),
     };
     WpKeepError::harmless(code, message)
 }
 
-fn not_the_agent(received: &Received, now: OffsetDateTime) -> WpKeepError {
+const CANNOT_SAVE: &str =
+    "The agent can't save files in its folder. The website's PHP needs the right to write there.";
+
+pub(crate) fn not_the_agent(received: &Received, now: OffsetDateTime) -> WpKeepError {
     let status = received.status.as_u16();
     let (code, message) = match status {
         _ if received.headers.contains_key("cf-mitigated") => (
             ErrorCode::InvalidResponse,
             "Cloudflare stopped the request. Allow the agent's folder in its firewall.",
         ),
+        // Without a signature, so it is only a hint.
+        401 if received.header("x-wpkeep-problem") == Some("cannot-save") => {
+            (ErrorCode::FilesystemError, CANNOT_SAVE)
+        }
         401 if clock_differs(received, now) => (
             ErrorCode::ClockSkew,
             "This computer's clock and the server's differ by more than two minutes. Correct the wrong one.",
@@ -171,6 +192,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        AgentPlace,
         signing::encode,
         support::{own_key, vectors},
     };
@@ -196,8 +218,7 @@ mod tests {
         );
         let signature = encode(&own_key().sign(text.as_bytes()).to_bytes());
         let from = AgentAddress::new(
-            "https://example.com/agent.php",
-            vectors.agent,
+            AgentPlace::new("https://example.com/agent.php", vectors.agent)?,
             own_key().verifying_key().as_bytes(),
         )?;
         read(

@@ -3,8 +3,10 @@
 
 mod adapter;
 mod answer;
+mod bundle;
 mod client;
 mod errors;
+mod pairing;
 mod problem;
 #[cfg(test)]
 mod real_server_tests;
@@ -14,4 +16,6 @@ mod signing;
 mod support;
 
 pub use adapter::AgentAdapter;
-pub use client::{AgentAddress, AgentClient, Call};
+pub use bundle::{NewAgent, agent_zip, new_agent};
+pub use client::{AgentAddress, AgentClient, AgentPlace, Call};
+pub use pairing::PairedSite;

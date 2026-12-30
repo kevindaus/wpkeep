@@ -1,30 +1,45 @@
 //! Tests against the agent on real web servers. They only run through
 //! `tests/server/run.sh`.
 
-use std::{collections::BTreeMap, env, fs, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::Duration,
+};
 
+use ed25519_dalek::SigningKey;
 use reqwest::Certificate;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::time::Instant;
 use wpkeep_core::{
+    connections::HostKeys,
     contracts::{
         Adapter, AdapterKind, AdapterSession, AgentId, CapabilityState, ConnectionProfile,
-        CredentialRef, ErrorCode, IdentityStrength, Operation, OperationId, ProfileId,
-        ProfileState, Result, RunContext, RunId, SiteId,
+        CredentialKind, CredentialRef, Effect, ErrorCode, IdentityStrength, Operation, OperationId,
+        ProfileId, ProfileState, Result, RunContext, RunId, SecretBytes, ServerAddress, SiteId,
+        Verification,
     },
     operations::{
         PhpSource, PluginsList, PluginsListOutput, PluginsUpdate, SiteCheck, SiteCheckOutput,
         SystemInfo, SystemInfoOutput, ThemeState, ThemesList, ThemesListOutput,
     },
 };
-use wpkeep_testkit::{AdapterUnderTest, SECRET_MARKER, broken_adapter_rules};
+use wpkeep_ssh::SshAdapter;
+use wpkeep_testkit::{
+    AdapterUnderTest, FakeAuthentication, FakeStore, SECRET_MARKER, broken_adapter_rules,
+};
 
 use crate::{
-    AgentAdapter, AgentAddress, AgentClient, Call,
+    AgentAdapter, AgentAddress, AgentClient, AgentPlace, Call, NewAgent, agent_zip,
     answer::read,
     client::{Sent, body},
-    signing::encode,
+    new_agent,
+    signing::{encode, hash},
     support::{TestKeys, TestSigner, app_key, own_key, vectors},
 };
 
@@ -59,7 +74,8 @@ fn targets() -> Vec<Target> {
 
 fn address(site: &str, agent: AgentId) -> AgentAddress {
     let key = own_key().verifying_key().to_bytes();
-    AgentAddress::new(&format!("{site}/agent/agent.php"), agent, &key).unwrap()
+    let place = AgentPlace::beside(site, "agent", agent).unwrap();
+    AgentAddress::new(place, &key).unwrap()
 }
 
 fn call(operation: &'static str) -> Call {
@@ -84,14 +100,19 @@ impl Target {
 
     async fn signed(&self, timestamp: i64) -> Sent {
         let body = body(&call("system.status"));
-        Sent::new(&self.address, &TestSigner(app_key()), body, timestamp)
-            .await
-            .unwrap()
+        Sent::new(
+            self.address.place(),
+            &TestSigner(app_key()),
+            body,
+            timestamp,
+        )
+        .await
+        .unwrap()
     }
 
     /// The agent must say nothing at all, except no.
     async fn refuses(&self, to: &AgentAddress, sent: &Sent, why: &str) {
-        let received = self.client.deliver(to, sent).await.unwrap();
+        let received = self.client.deliver(to.place(), sent).await.unwrap();
         let name = &self.name;
         assert_eq!(received.status, 401, "{name}, {why}");
         assert!(received.body.is_empty(), "{name}, {why}");
@@ -109,7 +130,7 @@ impl Target {
     }
 
     fn log(&self) -> String {
-        fs::read_to_string(format!("{}/agent/state/log.php", self.files)).unwrap()
+        fs::read_to_string(format!("{}/agent/state/agent-log.php", self.files)).unwrap()
     }
 }
 
@@ -169,18 +190,13 @@ async fn changed_requests(target: &Target) {
 
     // Signed by a key that this agent doesn't know.
     let body = body(&call("system.status"));
-    let sent = Sent::new(address, &TestSigner(own_key()), body, now())
+    let sent = Sent::new(address.place(), &TestSigner(own_key()), body, now())
         .await
         .unwrap();
     target.refuses(address, &sent, "signature").await;
 
     // Signed for another path on the same site.
-    let elsewhere = AgentAddress::new(
-        &format!("{}/agent/other/agent.php", target.site),
-        vectors().agent,
-        own_key().verifying_key().as_bytes(),
-    )
-    .unwrap();
+    let elsewhere = AgentPlace::beside(&target.site, "agent/other", vectors().agent).unwrap();
     let sent = Sent::new(&elsewhere, &TestSigner(app_key()), good.body.clone(), now())
         .await
         .unwrap();
@@ -198,7 +214,7 @@ async fn repeated_requests(target: &Target) {
     for _ in 0..10 {
         let (client, address, sent) = (target.client.clone(), target.address.clone(), sent.clone());
         running.spawn(async move {
-            let received = client.deliver(&address, &sent).await.unwrap();
+            let received = client.deliver(address.place(), &sent).await.unwrap();
             read(received, &address, &sent.nonce).is_ok()
         });
     }
@@ -251,14 +267,15 @@ async fn private_files(target: &Target) {
     for file in [
         "config.php",
         "state/keys.php",
-        "state/log.php",
+        "state/agent-log.php",
         "state/rate.php",
         "src/Agent.php",
     ] {
         let answer = target
             .client
-            .get(&format!("{}/agent/{file}", target.site))
-            .await;
+            .visit(format!("{}/agent/{file}", target.site).parse().unwrap())
+            .await
+            .unwrap();
         assert!(
             answer.body.is_empty() || answer.status == 403,
             "{} {file}",
@@ -268,8 +285,9 @@ async fn private_files(target: &Target) {
     }
     let visited = target
         .client
-        .get(&format!("{}/agent/agent.php", target.site))
-        .await;
+        .visit(target.address.place().url().clone())
+        .await
+        .unwrap();
     assert_eq!(
         (visited.status.as_u16(), visited.body.len()),
         (401, 0),
@@ -356,6 +374,16 @@ impl Reader {
             keys: Arc::new(keys),
             wrong,
         }
+    }
+
+    /// Uses an agent that was just paired.
+    fn of(target: &Target, agent: &NewAgent, settings: BTreeMap<String, String>) -> Self {
+        let mut reader = Self::new(target, "");
+        let site = reader.profile.site_id;
+        let credential = reader.profile.credential.unwrap();
+        reader.keys = Arc::new(TestKeys([(credential, (site, seed(agent)))].into()));
+        reader.profile.settings = settings;
+        reader
     }
 
     async fn open(&self) -> Box<dyn AdapterSession> {
@@ -608,4 +636,321 @@ async fn problems(target: &Target) {
         .unwrap();
     assert!(plain.active, "{}", target.name);
     let _: ThemesListOutput = read_as::<ThemesList>(session.as_ref()).await.unwrap();
+}
+
+fn seed(agent: &NewAgent) -> SigningKey {
+    SigningKey::try_from(agent.key.expose()).unwrap()
+}
+
+impl Target {
+    fn place(&self, agent: &NewAgent) -> AgentPlace {
+        let bundle = &agent.bundle;
+        AgentPlace::beside(&self.site, &bundle.folder, bundle.agent_id).unwrap()
+    }
+
+    /// Where the agent's files are on this computer.
+    fn folder(&self, agent: &NewAgent) -> PathBuf {
+        Path::new(&self.files).join(&agent.bundle.folder)
+    }
+
+    /// Beside the website's own folder.
+    fn outside(&self, agent: &NewAgent) -> PathBuf {
+        let name = format!("{}-private", agent.bundle.folder);
+        Path::new(&self.files).parent().unwrap().join(name)
+    }
+
+    /// Does what the user does with the ZIP file. PHP runs as another user,
+    /// and `writable` says whether it may save files here.
+    fn unpack(&self, agent: &NewAgent, writable: bool) {
+        let zip = Cursor::new(agent_zip(&agent.bundle).unwrap());
+        zip::ZipArchive::new(zip)
+            .unwrap()
+            .extract(&self.files)
+            .unwrap();
+        let folder = self.folder(agent);
+        for path in [folder.join("src"), folder] {
+            open_up(&path, writable);
+        }
+    }
+}
+
+fn open_up(folder: &Path, writable: bool) {
+    let mode = if writable { "777" } else { "755" };
+    let done = Command::new("chmod").arg(mode).arg(folder).status();
+    assert!(done.unwrap().success());
+}
+
+#[tokio::test]
+#[ignore = "needs tests/server/run.sh"]
+async fn real_server_takes_a_site_from_no_agent_to_paired_and_back() {
+    let mut running = tokio::task::JoinSet::new();
+    for target in targets() {
+        running.spawn(async move { pair_and_remove(&target).await });
+    }
+    running.join_all().await;
+}
+
+async fn pair_and_remove(target: &Target) {
+    let (name, client) = (&target.name, &target.client);
+    let agent = new_agent(OffsetDateTime::now_utc()).unwrap();
+    let (place, signer) = (target.place(&agent), TestSigner(seed(&agent)));
+    assert!(client.is_gone(&place, &context()).await.unwrap(), "{name}");
+    target.unpack(&agent, true);
+    assert!(!client.is_gone(&place, &context()).await.unwrap(), "{name}");
+
+    // A stranger who has the files can't pair, and leaves nothing behind.
+    let stranger = client
+        .begin_pairing(&place, &TestSigner(app_key()), &context())
+        .await;
+    assert_eq!(stranger.unwrap_err().code, ErrorCode::RequestRejected);
+    let inside = target.folder(&agent).join("state");
+    let outside = target.outside(&agent);
+    assert!(!inside.exists() && !outside.exists(), "{name}");
+
+    let found = client
+        .begin_pairing(&place, &signer, &context())
+        .await
+        .unwrap();
+    let known = Reader::new(target, "").open().await;
+    let known = known.identify(&context()).await.unwrap();
+    assert_eq!(found.identity.home_url, known.home_url);
+    assert_eq!(found.identity.database_hash, known.database_hash);
+    assert_eq!(found.identity.agent_id, Some(agent.bundle.agent_id));
+    assert_eq!(found.name, "Test");
+    // Nginx's sites have a private place, and Apache's don't.
+    let is_outside = name.starts_with("nginx");
+    assert_eq!(
+        (inside.exists(), outside.exists()),
+        (!is_outside, is_outside)
+    );
+
+    // The user hasn't agreed yet.
+    let reader = Reader::of(target, &agent, found.settings.clone());
+    let opened = reader
+        .adapter
+        .open(&reader.profile, reader.keys.clone(), &context())
+        .await;
+    assert_eq!(opened.err().unwrap().code, ErrorCode::NotGranted, "{name}");
+
+    // Asking again changes nothing, and neither does agreeing twice.
+    let again = client
+        .begin_pairing(&place, &signer, &context())
+        .await
+        .unwrap();
+    assert_eq!(again.settings, found.settings, "{name}");
+    for _ in 0..2 {
+        client
+            .confirm_pairing(&found.settings, &signer, &context())
+            .await
+            .unwrap();
+    }
+    let late = client.begin_pairing(&place, &signer, &context()).await;
+    let late = late.unwrap_err();
+    assert_eq!(late.code, ErrorCode::NotGranted, "{name}");
+    assert!(late.message.contains("already"), "{name}: {late}");
+
+    let session = reader.open().await;
+    let list = read_as::<PluginsList>(session.as_ref()).await.unwrap();
+    assert!(!list.plugins.is_empty(), "{name}");
+
+    let gone = client
+        .revoke(&found.settings, &signer, &context())
+        .await
+        .unwrap();
+    assert!(gone, "{name}");
+    assert!(
+        !target.folder(&agent).exists() && !outside.exists(),
+        "{name}"
+    );
+    assert!(client.is_gone(&place, &context()).await.unwrap(), "{name}");
+}
+
+#[tokio::test]
+#[ignore = "needs tests/server/run.sh"]
+async fn real_server_refuses_an_agent_that_is_late_locked_or_revoked() {
+    let mut running = tokio::task::JoinSet::new();
+    for target in targets() {
+        if target.name.ends_with("8.3") {
+            running.spawn(async move { awkward_agents(&target).await });
+        }
+    }
+    assert_eq!(running.join_all().await.len(), 2);
+}
+
+async fn awkward_agents(target: &Target) {
+    let (name, client) = (&target.name, &target.client);
+    let now = OffsetDateTime::now_utc();
+
+    let late = new_agent(now - Duration::from_secs(86_500)).unwrap();
+    target.unpack(&late, true);
+    let begun = client
+        .begin_pairing(&target.place(&late), &TestSigner(seed(&late)), &context())
+        .await;
+    let error = begun.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequestRejected, "{name}");
+    assert!(error.message.contains("a day old"), "{name}: {error}");
+
+    // PHP can't write to the agent's folder.
+    let locked = new_agent(now).unwrap();
+    target.unpack(&locked, false);
+    let (place, signer) = (target.place(&locked), TestSigner(seed(&locked)));
+    let begun = client.begin_pairing(&place, &signer, &context()).await;
+    let settings = if name.starts_with("nginx") {
+        // It has its private place outside.
+        begun.unwrap().settings
+    } else {
+        let error = begun.unwrap_err();
+        assert_eq!(error.code, ErrorCode::FilesystemError, "{name}");
+        // Only for who has the key.
+        let stranger = client
+            .begin_pairing(&place, &TestSigner(app_key()), &context())
+            .await;
+        assert_eq!(stranger.unwrap_err().code, ErrorCode::RequestRejected);
+        open_up(&target.folder(&locked), true);
+        let found = client.begin_pairing(&place, &signer, &context()).await;
+        open_up(&target.folder(&locked), false);
+        found.unwrap().settings
+    };
+    client
+        .confirm_pairing(&settings, &signer, &context())
+        .await
+        .unwrap();
+
+    // It can't delete itself, and still never answers again.
+    let gone = client.revoke(&settings, &signer, &context()).await.unwrap();
+    assert!(!gone, "{name}");
+    assert!(!client.is_gone(&place, &context()).await.unwrap(), "{name}");
+    for _ in 0..2 {
+        let error = client.begin_pairing(&place, &signer, &context()).await;
+        assert_eq!(error.unwrap_err().code, ErrorCode::RequestRejected);
+        let error = client.revoke(&settings, &signer, &context()).await;
+        assert_eq!(error.unwrap_err().code, ErrorCode::RequestRejected);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs tests/server/run.sh"]
+async fn real_server_waits_for_the_user_when_the_site_is_another_one() {
+    let places = env::var("WPKEEP_AGENT_PROBLEMS").unwrap();
+    for target in targets() {
+        if !places.split_whitespace().any(|place| place == target.name) {
+            continue;
+        }
+        for site in ["/moved", "/copied"] {
+            let reader = Reader::new(&target, site);
+            let session = reader.open().await;
+            let session = session.as_ref();
+            for operation in [PluginsList::ID, SystemInfo::ID, SiteCheck::ID] {
+                let error = session.run(&operation, json!({}), &context()).await;
+                assert_eq!(error.unwrap_err().code, ErrorCode::IdentityMismatch);
+            }
+            let found = session.identify(&context()).await.unwrap();
+            let accepted = target
+                .client
+                .accept_site(&reader.profile.settings, &TestSigner(app_key()), &context())
+                .await
+                .unwrap();
+            assert_eq!(accepted, found);
+            read_as::<PluginsList>(session).await.unwrap();
+        }
+    }
+}
+
+/// Logs in to the server that has all of the test sites.
+async fn ssh(user: &str, folder: &str) -> Box<dyn AdapterSession> {
+    let address: std::net::SocketAddr = env::var("WPKEEP_AGENT_SSH").unwrap().parse().unwrap();
+    let logins = Arc::new(FakeAuthentication::default());
+    let host_keys = Arc::new(HostKeys::new(Arc::new(FakeStore::default())));
+    let site_id = SiteId::random();
+    let key = include_bytes!("../../wpkeep-ssh/tests/keys/ed25519").to_vec();
+    let key = wpkeep_ssh::unlock_key(&SecretBytes::new(key), None).unwrap();
+    let key = str::from_utf8(key.expose()).unwrap();
+    let settings = [
+        ("host", address.ip().to_string()),
+        ("port", address.port().to_string()),
+        ("user", user.to_owned()),
+        ("path", folder.to_owned()),
+    ];
+    let profile = ConnectionProfile {
+        id: ProfileId::random(),
+        site_id,
+        kind: AdapterKind::SSH,
+        enabled: true,
+        credential: Some(logins.add_kind(site_id, CredentialKind::SshPrivateKey, key)),
+        settings: settings
+            .map(|(name, value)| (name.to_owned(), value))
+            .into(),
+        state: ProfileState::Unverified,
+        last_error: None,
+        last_checked_at: None,
+    };
+    let adapter = SshAdapter::new(host_keys.clone());
+    let first = adapter.open(&profile, logins.clone(), &context()).await;
+    assert_eq!(first.err().unwrap().code, ErrorCode::HostKeyUnknown);
+    let server = ServerAddress::new(&address.ip().to_string(), address.port()).unwrap();
+    let shown = host_keys.waiting(&server).unwrap().fingerprint;
+    host_keys.accept(&server, &shown).await.unwrap();
+    adapter.open(&profile, logins, &context()).await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs tests/server/run.sh"]
+async fn real_server_gets_and_loses_an_agent_over_ssh() {
+    for target in targets() {
+        if !["nginx/8.5", "apache/8.1"].contains(&target.name.as_str()) {
+            continue;
+        }
+        for user in ["www-data", "root"] {
+            over_ssh(&target, user).await;
+        }
+    }
+}
+
+async fn over_ssh(target: &Target, user: &str) {
+    let client = &target.client;
+    let session = ssh(user, &format!("/files/{}", target.name)).await;
+    let installer = session.installer().unwrap();
+    let agent = new_agent(OffsetDateTime::now_utc()).unwrap();
+    let (place, signer) = (target.place(&agent), TestSigner(seed(&agent)));
+
+    let receipt = installer.install(&agent.bundle, &context()).await.unwrap();
+    let hashes = agent
+        .bundle
+        .files
+        .iter()
+        .map(|(file, content)| (file.clone(), hash(content)))
+        .collect();
+    let verified = installer.verify(&receipt, &context()).await.unwrap();
+    assert_eq!(verified, Verification::Hashes(hashes), "{user}");
+    // One that is there already stays as it is.
+    let twice = installer.install(&agent.bundle, &context()).await;
+    let twice = twice.unwrap_err();
+    assert_eq!(
+        (twice.code, twice.effect),
+        (ErrorCode::FilesystemError, Effect::None)
+    );
+
+    let found = client
+        .begin_pairing(&place, &signer, &context())
+        .await
+        .unwrap();
+    client
+        .confirm_pairing(&found.settings, &signer, &context())
+        .await
+        .unwrap();
+    let reader = Reader::of(target, &agent, found.settings.clone())
+        .open()
+        .await;
+    read_as::<SystemInfo>(reader.as_ref()).await.unwrap();
+
+    if user == "root" {
+        let gone = client.revoke(&found.settings, &signer, &context()).await;
+        assert!(gone.unwrap());
+    }
+    // Without the first step it works too, for an agent that is broken.
+    installer.uninstall(&receipt, &context()).await.unwrap();
+    installer.uninstall(&receipt, &context()).await.unwrap();
+    assert!(!target.folder(&agent).exists());
+    assert!(!target.outside(&agent).exists());
+    assert!(client.is_gone(&place, &context()).await.unwrap());
 }

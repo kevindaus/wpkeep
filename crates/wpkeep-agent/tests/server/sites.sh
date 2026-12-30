@@ -4,6 +4,7 @@
 # The single quotes hold PHP.
 # shellcheck disable=SC2016
 set -euo pipefail
+umask 022
 
 wp() { php -d memory_limit=512M /files/wp.phar --allow-root "$@"; }
 
@@ -17,14 +18,17 @@ site() { # folder version
     "$folder/wp-config-sample.php" >"$folder/wp-config.php"
   for agent in agent reader; do
     mkdir -p "$folder/$agent/state"
-    cp -r /agent/agent.php /agent/.htaccess /agent/src "$folder/$agent/"
+    cp -R /agent/agent.php /agent/.htaccess /agent/src "$folder/$agent/"
     chmod 777 "$folder/$agent/state"
   done
-  php /server/settings.php "$folder/agent" "$folder/reader"
+  pair "$1" https://none.test "$prefix"
 }
+prefix() { grep -oE "'[a-z0-9_]+_'" "/files/$1/wp-config.php" | tail -1 | tr -d "'"; }
+pair() { php /server/settings.php "/files/$1" "$2" "${3:-$(prefix "$1")}"; } # folder home prefix
 install() { # folder
   wp core install --path="/files/$1" --url="https://${1//[\/.]/-}.test" --title=Test --admin_user=admin \
     --admin_password=wpkeep-fake-secret-password --admin_email=a@example.com --skip-email >/dev/null
+  pair "$1" "$(wp option get home --path="/files/$1")"
 }
 plugin() { # folder name code
   mkdir -p "/files/$1/wp-content/plugins/$2"
@@ -38,6 +42,9 @@ unprinted() { sed 's/^printed by the site//; s/printed late$//'; }
 usual() { # folder version
   site "$1" "$2"
   install "$1"
+  # The tests put new agents here, as another user.
+  chown www-data "/files/$1"
+  chmod 777 "/files/$1"
   local content=/files/$1/wp-content
   plugin "$1" plain ''
   printf '<?php\n/*\nPlugin Name: Noisy, "the" <b>[one]</b> é\nVersion: 1.2\n*/\n' >"$content/plugins/noisy.php"
@@ -72,6 +79,13 @@ PHP
 }
 
 states() { # folder version
+  # Paired under another address, and with another database.
+  site "$1/moved" "$2"
+  install "$1/moved"
+  pair "$1/moved" https://old.test
+  site "$1/copied" "$2"
+  install "$1/copied"
+  pair "$1/copied" "$(wp option get home --path="/files/$1/copied")" old_
   local at
   for at in broken stops redirects memory syntax cached; do site "$1/$at" "$2"; install "$1/$at"; done
   active "$1/broken" boom 'missing_thing("wpkeep-fake-secret-password");'
@@ -98,6 +112,7 @@ states() { # folder version
   site "$1/network" "$2"
   wp core multisite-install --path="/files/$1/network" --url=https://network.test --title=Test --admin_user=admin \
     --admin_password=wpkeep-fake-secret-password --admin_email=a@example.com --skip-email >/dev/null
+  pair "$1/network" "$(wp option get home --path="/files/$1/network" --url=https://network.test)"
   # The tests can only connect to "localhost".
   sed -i "2i if (!defined('WP_CLI')) { \$_SERVER['HTTP_HOST'] = 'network.test'; }" "/files/$1/network/wp-config.php"
   plugin "$1/network" plain ''
