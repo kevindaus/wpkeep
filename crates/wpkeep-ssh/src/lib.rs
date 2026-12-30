@@ -1,6 +1,7 @@
 //! Reaches a site over SSH. Nothing outside this crate uses the SSH library.
 
 mod adapter;
+mod backup;
 mod changes;
 mod command;
 mod connection;

@@ -89,8 +89,8 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
           )}
           {change.verb === "update" && tasks.length > 0 && (
             <Warning>
-              WPKeep makes no backup yet, and an update can't be undone. Make sure you have a
-              backup.
+              WPKeep doesn't make a backup before an update yet, and an update can't be undone. Make
+              sure you have a recent one.
             </Warning>
           )}
           {change.verb === "activate" && change.target.kind === "theme" && tasks.length > 0 && (

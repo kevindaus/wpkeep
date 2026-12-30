@@ -1,4 +1,4 @@
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -6,8 +6,8 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AdapterKind, CapabilitySet, ErrorCode, Operation, OperationId, ProgressListener, Result, RunId,
-    SiteId, WpKeepError, interrupted_effect,
+    AdapterKind, BackupSink, CapabilitySet, ErrorCode, Operation, OperationId, ProgressListener,
+    Result, RunId, SiteId, WpKeepError, interrupted_effect,
 };
 
 /// Where a site stands, taking all of its adapters together.
@@ -58,6 +58,8 @@ pub struct ExecuteOptions {
     pub cancel: CancellationToken,
     pub on_progress: Option<ProgressListener>,
     pub confirmation: Option<ConfirmationToken>,
+    /// Where a backup goes. Nothing for every other operation.
+    pub backup: Option<Arc<dyn BackupSink>>,
 }
 
 /// One registered site. Features receive this and nothing below it.

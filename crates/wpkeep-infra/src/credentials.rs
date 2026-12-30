@@ -22,7 +22,7 @@ const OWN_KEY: &str = "wpkeep-own-key-v1";
 /// Keeps credentials encrypted in the database. Each site has its own key,
 /// and the vault holds the keys.
 pub struct EncryptedCredentials {
-    database: Database,
+    pub(crate) database: Database,
     vault: Arc<dyn CredentialVault>,
     /// Stops two new credentials from each creating a key for the same site.
     creating_key: Mutex<()>,
@@ -44,7 +44,7 @@ impl EncryptedCredentials {
         }
     }
 
-    async fn key_or_new(&self, site: SiteId) -> Result<SecretBytes> {
+    pub(crate) async fn key_or_new(&self, site: SiteId) -> Result<SecretBytes> {
         let _guard = self.creating_key.lock().await;
         match self.vault.get(site).await {
             Err(error) if error.code == ErrorCode::CredentialNotFound => {
@@ -59,7 +59,7 @@ impl EncryptedCredentials {
     }
 
     /// The key for something that was encrypted before.
-    async fn vault_key(&self, site: SiteId) -> Result<SecretBytes> {
+    pub(crate) async fn vault_key(&self, site: SiteId) -> Result<SecretBytes> {
         match self.vault.get(site).await {
             Ok(key) if key.expose().len() == KEY_LENGTH => Ok(key),
             Err(error) if error.code != ErrorCode::CredentialNotFound => Err(error),
@@ -265,7 +265,7 @@ impl Authentication for EncryptedCredentials {
 
 /// Names the vault entry for WPKeep's own key. Real sites have random IDs, so
 /// none can have this one.
-fn no_site() -> Result<SiteId> {
+pub(crate) fn no_site() -> Result<SiteId> {
     SiteId::from_str("00000000-0000-0000-0000-000000000000").map_err(|_| unreadable())
 }
 

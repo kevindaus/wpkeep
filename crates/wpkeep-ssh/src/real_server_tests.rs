@@ -11,16 +11,18 @@ use serde_json::json;
 use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, Services, SiteDetails},
     contracts::{
-        Adapter, AdapterKind, AdapterSession, CapabilityState, ConnectionExt, CredentialKind,
-        Effect, Environment, ErrorCode, ExecuteOptions, IdentityStrength, KeySetup, Operation,
-        Result, RunContext, SecretBytes, WpKeepError,
+        Adapter, AdapterKind, AdapterSession, BackupSink, CapabilityState, ConnectionExt,
+        CredentialKind, Effect, Environment, ErrorCode, ExecuteOptions, IdentityStrength, KeySetup,
+        Operation, Result, RunContext, SecretBytes, WpKeepError,
     },
     operations::{
-        Dispatcher, NoInput, PhpSource, PluginsActivate, PluginsDeactivate, PluginsList,
-        PluginsListOutput, PluginsUpdate, Registry, SiteCheck, SystemInfo, SystemInfoOutput,
-        ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate,
+        BackupScope, Dispatcher, NoInput, PhpSource, PluginsActivate, PluginsDeactivate,
+        PluginsList, PluginsListOutput, PluginsUpdate, Registry, SiteBackup, SiteBackupInput,
+        SiteCheck, SystemInfo, SystemInfoOutput, ThemeState, ThemesActivate, ThemesList,
+        ThemesListOutput, ThemesUpdate,
     },
 };
+use wpkeep_infra::{BackupAbout, BackupFile, RecoveryCode, check_backup, save_backup_as_zip};
 use wpkeep_testkit::{AdapterUnderTest, FakeAuthentication, FakeStore, broken_adapter_rules};
 
 use crate::{
@@ -713,4 +715,117 @@ async fn real_server_updates_plugins_and_themes() {
         assert_eq!(site.problem().await, None);
     };
     tokio::join!(test("site"), test("root"));
+}
+
+async fn back_up(client: &Client, scope: BackupScope, file: Arc<BackupFile>) -> Result<()> {
+    let session = open(client).await.unwrap();
+    let mut context = context(LIMIT);
+    context.backup = Some(file);
+    let input = serde_json::to_value(SiteBackupInput::usual(scope)).unwrap();
+    session.run(&SiteBackup::ID, input, &context).await?;
+    Ok(())
+}
+
+async fn backup_file(path: &std::path::Path, code: &str) -> Arc<BackupFile> {
+    let about = BackupAbout {
+        site: "Copied".to_owned(),
+        address: "https://copied.test".to_owned(),
+        started_at: time::OffsetDateTime::now_utc(),
+        wordpress_version: None,
+    };
+    let code = RecoveryCode::parse(code).unwrap();
+    Arc::new(
+        BackupFile::create(path.to_owned(), code, about)
+            .await
+            .unwrap(),
+    )
+}
+
+fn docker(arguments: &[&str]) {
+    let output = std::process::Command::new("docker")
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The whole way: from the server into an encrypted file, from there into a
+/// normal ZIP file, and by hand into an empty site.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the test server"]
+async fn real_server_copies_a_site_that_can_be_restored() {
+    let container = std::env::var("WPKEEP_TEST_CONTAINER").unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    for (name, user, scope) in [
+        ("site", "site", BackupScope::Content),
+        ("root", "root", BackupScope::Content),
+        ("everything", "site", BackupScope::Everything),
+    ] {
+        let path = folder.path().join(name);
+        let zip = folder.path().join(format!("{name}.zip"));
+        let code = RecoveryCode::random().text();
+        let again = || RecoveryCode::parse(&code).unwrap();
+
+        let file = backup_file(&path, &code).await;
+        let client = client(user, "/home/site/copied").await;
+        back_up(&client, scope, file.clone()).await.unwrap();
+        file.finish().await.unwrap();
+        let found = check_backup(&path, again(), Default::default())
+            .await
+            .unwrap();
+        assert!(found.files > 5 && found.bytes > 9_000_000);
+        assert_eq!(found.links, 1);
+        save_backup_as_zip(&path, again(), &zip, Default::default())
+            .await
+            .unwrap();
+        docker(&[
+            "cp",
+            zip.to_str().unwrap(),
+            &format!("{container}:/opt/{name}.zip"),
+        ]);
+        docker(&["exec", &container, "bash", "/opt/restore.sh", name]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the test server"]
+async fn real_server_never_calls_half_a_copy_a_backup() {
+    let folder = tempfile::tempdir().unwrap();
+    let code = RecoveryCode::random().text();
+    let attempt = async |user: &str, site: &str| {
+        let path = folder
+            .path()
+            .join(format!("{user}{}", site.replace('/', "-")));
+        let file = backup_file(&path, &code).await;
+        let client = client(user, site).await;
+        let result = back_up(&client, BackupScope::Content, file.clone()).await;
+        file.discard().await;
+        assert!(!path.exists());
+        result
+    };
+    // One file is missing in the copy.
+    let error = attempt("site", "/home/site/hidden").await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert_eq!(error.effect, Effect::None);
+    // Root copies as the site's owner, so it sees no more than that.
+    let error = attempt("root", "/home/site/hidden").await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert!(attempt("site", "/home/site/broken").await.is_err());
+
+    // A file that takes nothing more ends the copy.
+    let path = folder.path().join("taken");
+    let file = backup_file(&path, &code).await;
+    file.expect(None).await.unwrap();
+    let client = client("site", "/home/site/copied").await;
+    assert!(
+        back_up(&client, BackupScope::Database, file.clone())
+            .await
+            .is_err()
+    );
+    file.discard().await;
 }

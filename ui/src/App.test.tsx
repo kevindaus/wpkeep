@@ -894,7 +894,7 @@ test("updates to the versions that were shown, and asks for a backup first", asy
   });
   await selectAll("plugin: yoast");
   click("Update (2)");
-  expect(screen.getByText(/Make sure you have a backup/)).toBeTruthy();
+  expect(screen.getByText(/sure you have a recent one/)).toBeTruthy();
   const planned = screen.getByRole("list", { name: "Sites that will change" });
   expect(planned.textContent).toBe("Shop24.1 to 24.2Yard24.1 to 24.2");
   click("Update on 2 sites");

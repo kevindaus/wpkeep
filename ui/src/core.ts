@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { AppInfo } from "./generated/AppInfo";
+import type { BackupView } from "./generated/BackupView";
 import type { CredentialKind } from "./generated/CredentialKind";
 import type { ErrorView } from "./generated/ErrorView";
 import type { HostKeyView } from "./generated/HostKeyView";
@@ -13,6 +14,7 @@ import type { ErrorCode } from "./generated/ErrorCode";
 import type { PluginsListOutput } from "./generated/PluginsListOutput";
 import type { PluginsSwitchOutput } from "./generated/PluginsSwitchOutput";
 import type { ProfileView } from "./generated/ProfileView";
+import type { RecoveryCodeView } from "./generated/RecoveryCodeView";
 import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
 import type { SiteView } from "./generated/SiteView";
@@ -98,6 +100,28 @@ export async function siteChange(site: string, [operation, input]: Step) {
 /** What every site last answered. Asks no server. */
 export const softwareList = () => invoke<SoftwareView[]>("software_list");
 export const operationCancel = (request: string) => invoke<void>("operation_cancel", { request });
+
+/** The newest first. */
+export const backupList = (site: string) => invoke<BackupView[]>("backup_list", { site });
+/** Starts a backup. The list shows how it goes. */
+export const backupStart = (site: string) => invoke<string>("backup_start", { site });
+export const backupCancel = (backup: string) => invoke<void>("backup_cancel", { backup });
+export const backupKeep = (backup: string, keep: boolean) =>
+  invoke<void>("backup_keep", { backup, keep });
+export const backupDelete = (backup: string) => invoke<void>("backup_delete", { backup });
+export const backupShow = (backup: string) => invoke<void>("backup_show", { backup });
+/** The core asks where to save it. Answers false if the user chose nothing.
+ * `operationCancel` stops it. */
+export const backupSaveCopy = (backup: string, request: string) =>
+  invoke<boolean>("backup_save_copy", { backup, request });
+/** Like `backupSaveCopy`, for a file that the user chooses. */
+export const backupOpenFile = (code: string, request: string) =>
+  invoke<boolean>("backup_open_file", { code, request });
+export const recoveryCode = () => invoke<RecoveryCodeView>("recovery_code");
+export const recoveryCodeSaved = () => invoke<void>("recovery_code_saved");
+export const recoveryCodeEnter = (code: string) => invoke<void>("recovery_code_enter", { code });
+export const recoveryCodeReplace = () => invoke<void>("recovery_code_replace");
+export const onBackupsChanged = (listener: () => void) => listen("backups-changed", listener);
 
 export const updateCheck = () => invoke<UpdateView | null>("update_check");
 /** Restarts WPKeep when it works, so it only ever comes back with an error. */

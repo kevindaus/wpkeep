@@ -10,18 +10,24 @@ publish.workspace = true
 argon2.workspace = true
 async-trait.workspace = true
 chacha20poly1305.workspace = true
+flate2.workspace = true
+fs4 = { version = "1.1", default-features = false }
 keyring-core.workspace = true
 rusqlite.workspace = true
 rusqlite_migration.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
 time.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 wpkeep-core.workspace = true
 zeroize.workspace = true
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0", features = ["keychain"] }

@@ -15,17 +15,22 @@ use tokio_util::sync::CancellationToken;
 use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, OtherSite, Services},
     contracts::{
-        Adapter, AdapterKind, ConfirmationToken, Connection, CredentialKind, CredentialVault,
-        ErrorCode, ExecuteOptions, Operation, OperationId, Outcome, ProfileId, Result, RunStore,
-        SecretBytes, ServerAddress, SiteId, VaultStatus, WpKeepError,
+        Adapter, AdapterKind, BackupId, ConfirmationToken, Connection, CredentialKind,
+        CredentialVault, ErrorCode, ExecuteOptions, Operation, OperationId, Outcome, ProfileId,
+        Result, RunStore, SecretBytes, ServerAddress, SiteId, VaultStatus, WpKeepError,
     },
     operations::{Dispatcher, PluginsList, Registry, SiteCheck, SystemInfo, ThemesList},
 };
-use wpkeep_infra::{Database, EncryptedCredentials, OsVault, PassphraseVault, SavedAnswer};
+use wpkeep_infra::{
+    Database, EncryptedCredentials, OsVault, PassphraseVault, SavedAnswer, StartedBy,
+};
 
 use wpkeep_ssh::{SshSettings, unlock_key};
 
-use crate::views::{HostKeyView, OtherSiteView, SoftwareView, VaultView};
+use crate::{
+    backups::Backups,
+    views::{HostKeyView, OtherSiteView, SoftwareView, VaultView},
+};
 
 /// Larger than any private key.
 const LARGEST_KEY_FILE: u64 = 64 * 1024;
@@ -33,6 +38,7 @@ const LARGEST_KEY_FILE: u64 = 64 * 1024;
 /// The running app: its data, its sites and their connections.
 pub struct Backend {
     pub connections: Arc<ConnectionManager>,
+    pub backups: Arc<Backups>,
     host_keys: Arc<HostKeys>,
     dispatcher: Arc<Dispatcher>,
     database: Database,
@@ -52,6 +58,7 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
     #[cfg(feature = "fake-adapters")]
     {
         use serde_json::json;
+        use wpkeep_core::{contracts::BackupPart, operations::SiteBackup};
         use wpkeep_testkit::FakeAdapter;
 
         let _ = host_keys;
@@ -85,9 +92,11 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
                         (PluginsList::ID, plugins),
                         (ThemesList::ID, themes),
                         (SiteCheck::ID, json!({ "problem": null })),
+                        (SiteBackup::ID, json!({ "changed_files": 0 })),
                     ],
                 )
-                .with_password("demo"),
+                .with_password("demo")
+                .with_backup([(BackupPart::Database, b"-- A pretend database\n".to_vec())]),
             )
         };
         vec![fake(AdapterKind::SSH), fake(AdapterKind::AGENT)]
@@ -116,6 +125,7 @@ impl Backend {
             || (cfg!(target_os = "linux") && system.status().await == VaultStatus::Absent);
         if use_passphrase {
             Self::with_vault(
+                folder,
                 lock,
                 database,
                 passphrase.clone(),
@@ -124,7 +134,7 @@ impl Backend {
             )
             .await
         } else {
-            Self::with_vault(lock, database, system, None, adapters).await
+            Self::with_vault(folder, lock, database, system, None, adapters).await
         }
     }
 
@@ -136,10 +146,11 @@ impl Backend {
     ) -> Result<Self> {
         let lock = only_copy(folder)?;
         let database = Database::open(&database_file(folder))?;
-        Self::with_vault(lock, database, vault, None, adapters).await
+        Self::with_vault(folder, lock, database, vault, None, adapters).await
     }
 
     async fn with_vault(
+        folder: &Path,
         lock: File,
         database: Database,
         vault: Arc<dyn CredentialVault>,
@@ -153,7 +164,7 @@ impl Backend {
             ConnectionManager::load(Services {
                 store: Arc::new(database.clone()),
                 credentials: credentials.clone(),
-                authentication: credentials,
+                authentication: credentials.clone(),
                 adapters: adapters(&host_keys),
             })
             .await?,
@@ -162,12 +173,21 @@ impl Backend {
             tracing::error!(%error, "an operation is defined wrongly");
             WpKeepError::harmless(ErrorCode::Unsupported, "This copy of WPKeep is faulty.")
         })?;
+        let dispatcher = Arc::new(Dispatcher::new(
+            connections.clone(),
+            registry,
+            Arc::new(database.clone()),
+        ));
+        let backups = Backups::open(
+            folder,
+            dispatcher.clone(),
+            connections.clone(),
+            database.clone(),
+            credentials,
+        );
         Ok(Self {
-            dispatcher: Arc::new(Dispatcher::new(
-                connections.clone(),
-                registry,
-                Arc::new(database.clone()),
-            )),
+            backups: Arc::new(backups.await?),
+            dispatcher,
             database,
             connections,
             host_keys,
@@ -285,12 +305,7 @@ impl Backend {
         input: Value,
         confirmation: Option<ConfirmationToken>,
     ) -> Result<Outcome<Value>> {
-        let _active = self.activity.try_read().map_err(|_| {
-            WpKeepError::harmless(
-                ErrorCode::UpdateFailed,
-                "WPKeep is about to restart for an update. Try again after that.",
-            )
-        })?;
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
         let connection = self.dispatcher.connection(site)?;
         let options = ExecuteOptions {
             confirmation,
@@ -338,6 +353,29 @@ impl Backend {
         Ok(sites.into_values().collect())
     }
 
+    /// Starts a backup and returns at once. See [`Backups::start`].
+    pub async fn start_backup(&self, site: SiteId) -> Result<BackupId> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        self.backups.start(site, StartedBy::Hand).await
+    }
+
+    /// Writes a backup as a normal ZIP file. `request` is for
+    /// [`Self::cancel`].
+    pub async fn save_backup_as_zip(
+        &self,
+        request: String,
+        file: &Path,
+        code: Option<&str>,
+        target: &Path,
+    ) -> Result<()> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        let cancel = CancellationToken::new();
+        self.running().insert(request.clone(), cancel.clone());
+        let result = self.backups.save_as_zip(file, code, target, cancel).await;
+        self.running().remove(&request);
+        result
+    }
+
     /// Does nothing when the operation has already finished.
     pub fn cancel(&self, request: &str) {
         if let Some(cancel) = self.running().get(request) {
@@ -359,6 +397,13 @@ impl Backend {
     fn running(&self) -> std::sync::MutexGuard<'_, HashMap<String, CancellationToken>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn is_updating() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::UpdateFailed,
+        "WPKeep is about to restart for an update. Try again after that.",
+    )
 }
 
 fn is_kept(operation: &OperationId) -> bool {

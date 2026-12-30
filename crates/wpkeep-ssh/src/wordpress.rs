@@ -32,9 +32,9 @@ const ATTEMPT: usize = 64;
 /// A WordPress folder that was found on the server, and how to run WP-CLI for
 /// it.
 pub struct Site {
-    folder: String,
+    pub(crate) folder: String,
     wp_cli: String,
-    owner: Option<Owner>,
+    pub(crate) owner: Option<Owner>,
 }
 
 #[derive(Deserialize)]
