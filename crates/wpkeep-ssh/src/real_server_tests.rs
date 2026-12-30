@@ -698,11 +698,20 @@ async fn real_server_updates_plugins_and_themes() {
         assert_eq!(result.unwrap_err().effect, Effect::Unknown, "{user}");
         site = Changing::open(user, &folder).await;
         let finished = tokio::time::timeout(Duration::from_secs(30), async {
-            while version(&site, "slow").await != new {
+            // WordPress takes the old folder away before it puts the new one
+            // there, so the plugin can be missing for a moment.
+            let is_new = async || {
+                let list = plugins(site.0.as_ref(), &context(LIMIT)).await.unwrap();
+                list.plugins
+                    .iter()
+                    .any(|plugin| plugin.name == "slow" && plugin.version == new.0)
+            };
+            while !is_new().await {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         });
         assert!(finished.await.is_ok(), "{user}");
+        assert_eq!(version(&site, "slow").await, new);
 
         // The update itself works, and the site doesn't start any more.
         site.run::<PluginsUpdate>(update("breaks", "1.0", "2.0"))
