@@ -17,7 +17,7 @@ use wpkeep_core::{
     },
     operations::{
         PluginsActivate, PluginsActivateInput, PluginsDeactivate, PluginsDeactivateInput,
-        PluginsList, PluginsUpdate, SiteCheck, SystemInfo, ThemesActivate, ThemesList,
+        PluginsList, PluginsUpdate, SiteBackup, SiteCheck, SystemInfo, ThemesActivate, ThemesList,
         ThemesUpdate,
     },
 };
@@ -48,6 +48,7 @@ impl SshAdapter {
                 PluginsList::ID,
                 ThemesList::ID,
                 SiteCheck::ID,
+                SiteBackup::ID,
                 PluginsActivate::ID,
                 PluginsDeactivate::ID,
                 ThemesActivate::ID,
@@ -203,6 +204,18 @@ impl AdapterSession for SshSession {
             answer(site.themes(&self.connection, context).await?)
         } else if *operation == SiteCheck::ID {
             answer(site.check(&self.connection, context).await?)
+        } else if *operation == SiteBackup::ID {
+            let sink = context.backup.as_deref().ok_or_else(|| {
+                WpKeepError::harmless(
+                    ErrorCode::InvalidInput,
+                    "This backup has no place to go to.",
+                )
+            })?;
+            let wanted = question(input)?;
+            answer(
+                site.back_up(&wanted, sink, &self.connection, context)
+                    .await?,
+            )
         } else if *operation == PluginsActivate::ID {
             let PluginsActivateInput { files } = question(input)?;
             let switch = Switch::On(&files);

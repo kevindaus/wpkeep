@@ -51,6 +51,10 @@ uuid_id!(
     RunId
 );
 uuid_id!(
+    /// One attempt to back up a site.
+    BackupId
+);
+uuid_id!(
     /// The agent installed on a site.
     AgentId
 );

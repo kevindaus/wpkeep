@@ -8,10 +8,10 @@ use async_trait::async_trait;
 use serde_json::Value;
 use time::OffsetDateTime;
 use wpkeep_core::contracts::{
-    Adapter, AdapterKind, AdapterSession, Authentication, CapabilityId, CapabilityReport,
-    CapabilityState, ConnectionProfile, Effect, ErrorCode, IdentityStrength, InstallationIdentity,
-    KeySetup, OperationId, Purpose, Result, RunContext, RunId, SecretBytes, UserAction,
-    WpKeepError,
+    Adapter, AdapterKind, AdapterSession, Authentication, BackupPart, BackupSink, CapabilityId,
+    CapabilityReport, CapabilityState, ConnectionProfile, Effect, ErrorCode, IdentityStrength,
+    InstallationIdentity, KeySetup, OperationId, Purpose, Result, RunContext, RunId, SecretBytes,
+    UserAction, WpKeepError,
 };
 
 use crate::SECRET_MARKER;
@@ -37,6 +37,7 @@ struct State {
     installed_keys: Vec<Vec<u8>>,
     identity: InstallationIdentity,
     answers: BTreeMap<OperationId, Value>,
+    backup: Vec<(BackupPart, Vec<u8>)>,
     capabilities: HashMap<OperationId, CapabilityState>,
     open_failures: VecDeque<WpKeepError>,
     run_failures: VecDeque<WpKeepError>,
@@ -75,6 +76,7 @@ impl FakeAdapter {
                     strength: IdentityStrength::Verified,
                 },
                 answers,
+                backup: Vec::new(),
                 capabilities: HashMap::new(),
                 open_failures: VecDeque::new(),
                 run_failures: VecDeque::new(),
@@ -91,6 +93,13 @@ impl FakeAdapter {
     #[must_use]
     pub fn with_password(self, password: &str) -> Self {
         password.clone_into(&mut self.state().password);
+        self
+    }
+
+    /// What a backup of the site consists of.
+    #[must_use]
+    pub fn with_backup(self, parts: impl IntoIterator<Item = (BackupPart, Vec<u8>)>) -> Self {
+        self.state().backup = parts.into_iter().collect();
         self
     }
 
@@ -292,6 +301,18 @@ impl FakeSession {
         Ok(())
     }
 
+    async fn copy_to(&self, sink: &dyn BackupSink) -> Result<()> {
+        let parts = self.adapter.state().backup.clone();
+        let size = parts.iter().map(|(_, data)| data.len() as u64).sum();
+        sink.expect(Some(size)).await?;
+        for (part, data) in parts {
+            sink.begin(part).await?;
+            sink.write(data).await?;
+            sink.end().await?;
+        }
+        Ok(())
+    }
+
     async fn answer(&self, operation: &OperationId, context: &RunContext) -> Result<Value> {
         let delay = self.adapter.state().delay;
         tokio::time::sleep(delay).await;
@@ -391,7 +412,12 @@ impl AdapterSession for FakeSession {
             context.deadline += Duration::from_secs(3600);
         }
         context
-            .limit(Effect::Unknown, self.answer(operation, &context))
+            .limit(Effect::Unknown, async {
+                if let Some(sink) = &context.backup {
+                    self.copy_to(sink.as_ref()).await?;
+                }
+                self.answer(operation, &context).await
+            })
             .await
     }
 

@@ -77,6 +77,7 @@ impl Updates {
             return Err(failure("The update has an unsafe address."));
         }
 
+        no_backup_runs(started)?;
         update.timeout = Some(DOWNLOAD_LIMIT);
         let package = update.download(|_, _| {}, || {}).await.map_err(|error| {
             failed(
@@ -94,6 +95,7 @@ impl Updates {
             Some(backend) => (Some(backend.wait_until_idle().await), None),
             None => (None, Some(backend::only_copy(&started.folder)?)),
         };
+        no_backup_runs(started)?;
         if let Err(error) = wpkeep_infra::back_up(&database)
             && running.is_some()
         {
@@ -117,6 +119,16 @@ impl Updates {
 
     fn found(&self) -> std::sync::MutexGuard<'_, Option<Update>> {
         self.found.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A backup can take hours, so the user decides instead of waiting for it.
+fn no_backup_runs(started: &Started) -> Result<()> {
+    match &started.backend {
+        Ok(backend) if backend.backups.is_running() => Err(failure(
+            "A backup is running. Install the update when it is done, or cancel the backup.",
+        )),
+        _ => Ok(()),
     }
 }
 

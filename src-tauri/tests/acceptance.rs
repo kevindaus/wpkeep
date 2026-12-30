@@ -5,15 +5,16 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use serde_json::json;
-use wpkeep::backend::Backend;
+use wpkeep::{backend::Backend, views::BackupView};
 use wpkeep_core::{
     connections::SiteDetails,
     contracts::{
-        Adapter, AdapterKind, ConnectionStatus, CredentialKind, Environment, ErrorCode, Operation,
-        ProfileId, SecretBytes, SiteId, VaultStatus,
+        Adapter, AdapterKind, BackupPart, ConnectionStatus, CredentialKind, Environment, ErrorCode,
+        Operation, ProfileId, SecretBytes, SiteId, VaultStatus,
     },
-    operations::{PluginsDeactivate, PluginsList, SiteCheck, SystemInfo, ThemesList},
+    operations::{PluginsDeactivate, PluginsList, SiteBackup, SiteCheck, SystemInfo, ThemesList},
 };
+use wpkeep_infra::BackupState;
 use wpkeep_testkit::{FakeAdapter, FakeVault, SECRET_MARKER};
 
 struct Computer {
@@ -44,8 +45,21 @@ impl Computer {
                 (ThemesList::ID, themes),
                 (SiteCheck::ID, json!({ "problem": "It broke." })),
                 (PluginsDeactivate::ID, json!({ "before": ["a/a.php"] })),
+                (SiteBackup::ID, json!({ "changed_files": 2 })),
             ];
-            FakeAdapter::new(kind, answers).with_password(&format!("{SECRET_MARKER}-{password}"))
+            let files = BackupPart::Files {
+                folder: "wp-content".to_owned(),
+            };
+            FakeAdapter::new(kind, answers)
+                .with_password(&format!("{SECRET_MARKER}-{password}"))
+                .with_backup([
+                    (
+                        BackupPart::Database,
+                        format!("{SECRET_MARKER}-row").into_bytes(),
+                    ),
+                    // An archive with nothing in it.
+                    (files, vec![0; 1024]),
+                ])
         };
         Self {
             folder: tempfile::tempdir().unwrap(),
@@ -334,4 +348,170 @@ async fn a_key_file_is_saved_encrypted_and_only_for_ssh() {
     assert!(!contains(computer.folder.path(), b"OPENSSH PRIVATE KEY"));
     assert_eq!(app.offered_host_key(ssh).await.unwrap(), None);
     assert!(app.offered_host_key(agent).await.is_err());
+}
+
+/// Waits until the newest backup of the site has ended.
+async fn ended(app: &Backend, site: SiteId) -> BackupView {
+    for _ in 0..500 {
+        let newest = app.backups.list(site).await.unwrap().swap_remove(0);
+        // The history is written just before the backup stops counting as
+        // running.
+        if newest.state != BackupState::Running && newest.progress.is_none() {
+            return newest;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the backup did not end");
+}
+
+fn backup_files(computer: &Computer) -> usize {
+    let folder = computer.folder.path().join("backups");
+    std::fs::read_dir(folder).map_or(0, |sites| {
+        sites
+            .map(|site| std::fs::read_dir(site.unwrap().path()).unwrap().count())
+            .sum()
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_is_encrypted_checked_and_can_be_exported_and_deleted() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+
+    // Nobody can open a backup later without this code.
+    let error = app.start_backup(site).await.unwrap_err();
+    assert!(error.message.contains("recovery code"));
+    let code = app.backups.recovery_code().await.unwrap();
+    assert!(!code.is_saved);
+    app.backups.recovery_code_was_saved().await.unwrap();
+
+    let id = app.start_backup(site).await.unwrap();
+    let done = ended(&app, site).await;
+    assert_eq!((done.id, done.state), (id, BackupState::Complete));
+    assert_eq!((done.files, done.changed_files), (0, 2));
+    assert_eq!(done.wordpress_version.as_deref(), Some("7.0"));
+    assert_eq!(done.plugins, Some(1));
+    assert!(done.size > 0 && done.ended_at.is_some() && !done.is_missing);
+    assert!(!contains_secret(computer.folder.path()));
+    assert!(!contains(computer.folder.path(), code.code.as_bytes()));
+
+    // On another computer, the file and the code are enough.
+    let other = Computer::new();
+    let elsewhere = other.start().await;
+    let file = app.backups.file(id).await.unwrap();
+    let target = other.folder.path().join("copy.zip");
+    let save = async |code: Option<&str>| {
+        elsewhere
+            .save_backup_as_zip("zip".to_owned(), &file, code, &target)
+            .await
+    };
+    let error = save(None).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::CredentialNotFound);
+    assert!(save(Some("no code")).await.is_err());
+    assert!(!target.exists());
+    let name = elsewhere.backups.zip_name(&file, Some(&code.code)).await;
+    assert!(name.unwrap().starts_with("a 20"));
+    save(Some(&code.code)).await.unwrap();
+    assert!(target.exists());
+
+    // Removing the site leaves its backups alone.
+    app.connections.remove_site(site).await.unwrap();
+    assert_eq!(backup_files(&computer), 1);
+    app.backups.delete(id).await.unwrap();
+    assert_eq!(backup_files(&computer), 0);
+    assert!(app.backups.list(site).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_that_fails_stays_in_the_history_without_a_file() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    app.backups.recovery_code().await.unwrap();
+    app.backups.recovery_code_was_saved().await.unwrap();
+    assert!(php_version(&app, site).await.is_ok());
+
+    computer.ssh.set_answer(SiteBackup::ID, json!("nonsense"));
+    app.start_backup(site).await.unwrap();
+    let failed = ended(&app, site).await;
+    assert_eq!(failed.state, BackupState::Failed);
+    assert!(failed.problem.unwrap().contains("doesn't understand"));
+    assert_eq!(backup_files(&computer), 0);
+
+    // While one runs, nothing else changes the site, and it can be cancelled.
+    computer.ssh.set_delay(Duration::from_secs(20));
+    let id = app.start_backup(site).await.unwrap();
+    assert!(app.start_backup(site).await.is_err());
+    assert!(app.backups.is_running());
+    assert!(app.backups.delete(id).await.is_err());
+    app.backups.cancel(id);
+    let cancelled = ended(&app, site).await;
+    assert_eq!(cancelled.state, BackupState::Cancelled);
+    assert_eq!(backup_files(&computer), 0);
+    assert!(!app.backups.is_running());
+    assert_eq!(app.backups.list(site).await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_is_refused_while_its_site_is_copied() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    assert!(php_version(&app, site).await.is_ok());
+    app.backups.recovery_code().await.unwrap();
+    app.backups.recovery_code_was_saved().await.unwrap();
+    computer.ssh.set_delay(Duration::from_secs(1));
+    app.start_backup(site).await.unwrap();
+    // It reads the versions and the plugins first.
+    let has_read = || {
+        let runs = computer.ssh.runs();
+        runs.iter().any(|(id, _)| *id == PluginsList::ID)
+    };
+    for _ in 0..1000 {
+        if has_read() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(has_read());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let change = async || {
+        let input = json!({ "files": ["a/a.php"], "all": false });
+        let id = PluginsDeactivate::ID;
+        let token = app.confirm(site, &id, input.clone()).unwrap();
+        let outcome = app.run("c".to_owned(), site, id, input, Some(token)).await;
+        outcome.unwrap().result.map_err(|error| error.code)
+    };
+    assert_eq!(change().await, Err(ErrorCode::PolicyBlocked));
+    assert!(php_version(&app, site).await.is_ok(), "reading still works");
+    assert_eq!(ended(&app, site).await.state, BackupState::Complete);
+    assert!(change().await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_that_was_cut_off_is_tidied_up_at_the_next_start() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    app.backups.recovery_code().await.unwrap();
+    app.backups.recovery_code_was_saved().await.unwrap();
+    computer.ssh.set_delay(Duration::from_millis(300));
+    app.start_backup(site).await.unwrap();
+    for _ in 0..200 {
+        if backup_files(&computer) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(backup_files(&computer), 1);
+
+    // As if the computer lost its power.
+    app.make_way();
+    let app = computer.start().await;
+    let cut = app.backups.list(site).await.unwrap().swap_remove(0);
+    assert_eq!(cut.state, BackupState::Failed);
+    assert!(cut.problem.unwrap().contains("was closed"));
+    assert_eq!(backup_files(&computer), 0);
 }

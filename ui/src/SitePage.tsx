@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { Backups } from "./Backups";
 import {
   operationCancel,
   profileAdd,
@@ -184,6 +185,8 @@ export function SitePage(props: Props) {
           )
         )}
 
+        <Backups site={site.id} canBackUp={canRead} />
+
         <section className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
           <h2 ref={connection} tabIndex={-1} className="heading outline-none">
             Connection
@@ -208,7 +211,8 @@ export function SitePage(props: Props) {
             <div className="notice">
               <p>
                 Remove {site.name} from WPKeep? Its saved credentials are deleted. The website
-                itself doesn't change.
+                itself doesn't change. Backup files stay on this computer, but WPKeep no longer
+                lists them.
               </p>
               <div className="toolbar">
                 <button

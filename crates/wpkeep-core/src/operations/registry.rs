@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 
-use super::catalog::{
-    PluginsActivate, PluginsDeactivate, PluginsList, PluginsUpdate, SiteCheck, SystemInfo,
-    ThemesActivate, ThemesList, ThemesUpdate,
+use super::{
+    SiteBackup,
+    catalog::{
+        PluginsActivate, PluginsDeactivate, PluginsList, PluginsUpdate, SiteCheck, SystemInfo,
+        ThemesActivate, ThemesList, ThemesUpdate,
+    },
 };
 use crate::contracts::{Operation, OperationDefinition, OperationId, Risk};
 
@@ -35,6 +38,7 @@ impl Registry {
             .with::<PluginsList>()?
             .with::<ThemesList>()?
             .with::<SiteCheck>()?
+            .with::<SiteBackup>()?
             .with::<PluginsActivate>()?
             .with::<PluginsDeactivate>()?
             .with::<ThemesActivate>()?

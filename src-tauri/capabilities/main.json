@@ -34,6 +34,18 @@
     "allow-operation-run",
     "allow-operation-cancel",
     "allow-software-list",
+    "allow-backup-list",
+    "allow-backup-start",
+    "allow-backup-cancel",
+    "allow-backup-keep",
+    "allow-backup-delete",
+    "allow-backup-show",
+    "allow-backup-save-copy",
+    "allow-backup-open-file",
+    "allow-recovery-code",
+    "allow-recovery-code-saved",
+    "allow-recovery-code-enter",
+    "allow-recovery-code-replace",
     "allow-update-check",
     "allow-update-install"
   ]

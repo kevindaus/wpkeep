@@ -4,7 +4,9 @@ set -euo pipefail
 
 password=wpkeep-fake-secret-password
 mkdir /opt/wordpress
+# One theme is enough, because every site here is a copy.
 tar -xzf /opt/wordpress.tar.gz --strip-components=1 -C /opt/wordpress
+find /opt/wordpress/wp-content/themes -mindepth 1 -maxdepth 1 -type d ! -name twentytwentyfive -exec rm -r {} +
 for user in site other files; do
   useradd --create-home --shell /bin/bash "$user"
   echo "$user:$password" | chpasswd
@@ -179,6 +181,48 @@ PHP
       (object) ["response" => "autoupdate", "current" => "7.0.8", "version" => "7.0.8"]],
     "last_checked" => time(), "version_checked" => get_bloginfo("version"), "translations" => []]);'
   wp_as site theme list "--path=$folder"
+done
+
+# A site to back up, with what makes copying hard. Its uploads are a link to
+# another folder, as on servers that keep them apart from the code.
+copied=/home/site/copied
+new_site site "$copied" copied
+wp_as site core install "--path=$copied" --url=https://copied.test "${install[@]}"
+content=$copied/wp-content
+mkdir -p "$content/cache" "$content/plugins/linked" "$content/mu-plugins" /home/site/shared/2026
+mkdir "$content/an empty folder"
+echo 'can be made again' >"$content/cache/page.html"
+printf '<?php echo "Printed by the site. ";\n' >"$content/mu-plugins/noisy.php"
+printf 'a\n' >"$content/plugins/linked/one.txt"
+ln "$content/plugins/linked/one.txt" "$content/plugins/linked/two.txt"
+printf 'é' >"$content/it's \"é\" \$(id) 日本.txt"
+printf 'long' >"$content/plugins/linked/$(printf 'long%.0s' {1..50}).txt"
+head -c 9000000 /dev/urandom >/home/site/shared/2026/photo.jpg
+: >/home/site/shared/2026/empty.txt
+rm -r "$content/uploads"
+ln -s /home/site/shared "$content/uploads"
+chown -R -h site: "$copied" /home/site/shared
+# It prints as well, and before the dump begins.
+echo 'echo "Settings loaded. ";' >>"$copied/wp-config.php"
+mysql copied <<'SQL'
+CREATE TABLE plugin_data (id INT PRIMARY KEY, raw VARBINARY(300), words TEXT) CHARACTER SET utf8mb4;
+INSERT INTO plugin_data VALUES
+  (1, UNHEX('00FF0A0D275C1A80'), 'Ünï 日本 😀 \'quoted\' \\ -- Dump completed'),
+  (2, NULL, 'two\nlines\n-- Dump completed\n');
+INSERT INTO plugin_data SELECT seq + 10, UNHEX(SHA2(seq, 256)), REPEAT('row ', 500) FROM seq_1_to_3000;
+SQL
+
+# One of its files belongs to somebody else.
+hidden=/home/site/hidden
+new_site site "$hidden" hidden
+wp_as site core install "--path=$hidden" --url=https://hidden.test "${install[@]}"
+echo secret >"$hidden/wp-content/hidden.txt"
+chown root: "$hidden/wp-content/hidden.txt"
+chmod 600 "$hidden/wp-content/hidden.txt"
+
+# Empty sites to restore to.
+for name in site root everything; do
+  new_site site "/home/site/restored-$name" "restored_$name"
 done
 
 mysqladmin shutdown

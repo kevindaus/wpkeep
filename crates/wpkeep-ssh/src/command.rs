@@ -57,6 +57,14 @@ fi
 shift
 "#;
 
+/// Prints its first argument before anything else. See [`Command::marked_line`].
+const MARK: &str = r#"printf '%s' "$1"
+shift
+"#;
+
+/// Puts the website first when the server is busy.
+const GENTLY: [&str; 3] = ["nice", "-n", "19"];
+
 /// One program with its arguments.
 ///
 /// The program and the options come from WPKeep's source code, which
@@ -68,6 +76,7 @@ pub struct Command {
     folder: Option<String>,
     runs_site_code: bool,
     finishes: bool,
+    gently: bool,
     owner: Option<Owner>,
 }
 
@@ -79,6 +88,7 @@ impl Command {
             folder: None,
             runs_site_code: false,
             finishes: false,
+            gently: false,
             owner: None,
         }
     }
@@ -112,6 +122,12 @@ impl Command {
         self
     }
 
+    /// For long work, which the website must not notice.
+    pub fn gently(mut self) -> Self {
+        self.gently = true;
+        self
+    }
+
     /// Runs as the site's owner instead of the account that logged in.
     pub fn owned_by(mut self, owner: Option<Owner>) -> Self {
         self.owner = owner;
@@ -125,18 +141,32 @@ impl Command {
 
     /// The text for the shell. It starts in `/`. See `ENTER` for site code.
     pub fn line(&self) -> String {
+        self.line_with(None)
+    }
+
+    /// Like [`Self::line`], and prints `marker` just before the output begins.
+    pub fn marked_line(&self, marker: &str) -> String {
+        self.line_with(Some(marker))
+    }
+
+    fn line_with(&self, marker: Option<&str>) -> String {
         let mut words = Vec::new();
+        words.extend(marker);
         words.extend(self.folder.as_deref());
         if let Some(Owner(name)) = &self.owner {
             words.extend(["runuser", "-u", name, "--", "env", NO_HOME]);
         }
+        if self.gently {
+            words.extend(GENTLY);
+        }
         words.extend(self.words.iter().map(String::as_str));
         let quoted: Vec<_> = words.into_iter().map(quote).collect();
+        let mark = if marker.is_some() { MARK } else { "" };
         let enter = if self.folder.is_some() { ENTER } else { "" };
         let script = if self.finishes { FINISH } else { WATCH };
         format!(
             "cd / && exec sh -c {} wpkeep {}",
-            quote(&format!("{enter}{script}")),
+            quote(&format!("{mark}{enter}{script}")),
             quoted.join(" ")
         )
     }
@@ -266,6 +296,20 @@ mod tests {
         assert_eq!(
             finish(start("sh", &command.line())),
             ("hi\n".to_owned(), Some(7))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_marker_comes_right_before_the_output() {
+        let command = Command::site_code("printf", "/")
+            .unwrap()
+            .option("%s")
+            .option("out")
+            .gently();
+        assert_eq!(
+            finish(start("sh", &command.marked_line("it's:"))),
+            ("it's:out".to_owned(), Some(0))
         );
     }
 

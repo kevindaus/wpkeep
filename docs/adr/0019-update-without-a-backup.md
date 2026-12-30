@@ -8,7 +8,7 @@ Kevin wants to update plugins and themes on several sites now. Backups come late
 
 ## Decision
 
-- The confirmation says that WPKeep makes no backup, and shows the old and the new version for each site.
+- The confirmation says that WPKeep makes no backup first, and shows the old and the new version for each site.
 - An update names both versions. Just before it, a dry run of the same WP-CLI command shows what the site would really install. If either version is another one by now, nothing changes.
 - WordPress downloads and installs the package, as it does in the dashboard. WPKeep passes no address and no package.
 - Afterwards WPKeep reads the version again. A plugin or theme that is gone, or that kept its version although WordPress reported success, is shown as needing a check.
@@ -22,4 +22,5 @@ Kevin wants to update plugins and themes on several sites now. Backups come late
 ## Consequences
 
 - WPKeep shows the updates that the site itself last found. WordPress normally looks twice a day. An update that a paid plugin only reports while it is running may be missing.
+- Backups exist since ADR 21. WPKeep doesn't make one before an update yet.
 - There is no **Put back as before** after an update. If WordPress no longer starts, the plugin can still be deactivated.

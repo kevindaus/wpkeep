@@ -16,6 +16,26 @@ export const needsAttention = (status: ConnectionStatus) =>
 
 export const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`;
 
+const units = ["bytes", "KB", "MB", "GB", "TB"];
+export function size(bytes: number): string {
+  let unit = 0;
+  while (bytes >= 1000 && unit < units.length - 1) {
+    bytes /= 1000;
+    unit += 1;
+  }
+  const digits = unit > 1 && bytes < 100 ? 1 : 0;
+  return `${bytes.toLocaleString(undefined, { maximumFractionDigits: digits })} ${units[unit]}`;
+}
+
+export function duration(from: string, to: string): string {
+  const seconds = Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 1000));
+  if (seconds < 60) return count(seconds, "second");
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return count(minutes, "minute");
+  const rest = minutes % 60;
+  return count(Math.floor(minutes / 60), "hour") + (rest ? ` ${count(rest, "minute")}` : "");
+}
+
 export const statuses: Record<ConnectionStatus, string> = {
   registered: "Not connected yet",
   testing: "Connecting",

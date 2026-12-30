@@ -10,15 +10,15 @@ use uuid::Uuid;
 use wpkeep_core::{
     connections::{LogKind, LogLine, SiteDetails, SiteSnapshot},
     contracts::{
-        ConnectionStatus, Environment, ErrorCode, Operation, Outcome, ProfileId, ProfileState,
-        SiteId, UserAction, WpKeepError,
+        BackupId, ConnectionStatus, Environment, ErrorCode, Operation, Outcome, ProfileId,
+        ProfileState, SiteId, UserAction, WpKeepError,
     },
     operations::{
-        Plugin, PluginsList, PluginsListOutput, SiteCheck, SiteCheckOutput, SystemInfo,
-        SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
+        BackupScope, Plugin, PluginsList, PluginsListOutput, SiteCheck, SiteCheckOutput,
+        SystemInfo, SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
     },
 };
-use wpkeep_infra::SavedAnswer;
+use wpkeep_infra::{BackupRecord, BackupState, SavedAnswer, StartedBy};
 
 #[derive(Debug, Serialize, TS)]
 pub struct AppInfo {
@@ -192,6 +192,103 @@ impl SoftwareView {
             self.info = serde_json::from_value(saved.answer).ok();
         }
     }
+}
+
+/// One attempt to back up a site.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct BackupView {
+    #[ts(type = "string")]
+    pub id: BackupId,
+    #[ts(type = "\"hand\" | \"schedule\" | \"update\"")]
+    pub started_by: StartedBy,
+    pub scope: BackupScope,
+    #[ts(type = "\"running\" | \"complete\" | \"failed\" | \"cancelled\"")]
+    pub state: BackupState,
+    pub problem: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub started_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[ts(type = "string | null")]
+    pub ended_at: Option<OffsetDateTime>,
+    /// In bytes, on this computer.
+    #[ts(type = "number")]
+    pub size: u64,
+    #[ts(type = "number")]
+    pub files: u64,
+    #[ts(type = "number")]
+    pub links: u64,
+    pub changed_files: u32,
+    pub wordpress_version: Option<String>,
+    pub plugins: Option<u32>,
+    pub is_kept: bool,
+    /// The file of a complete backup was moved or deleted.
+    pub is_missing: bool,
+    /// While it runs.
+    pub progress: Option<BackupProgress>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct BackupProgress {
+    pub stage: BackupStage,
+    /// In bytes, before compression.
+    #[ts(type = "number")]
+    pub done: u64,
+    /// About how much there is, if the server could tell.
+    #[ts(type = "number | null")]
+    pub total: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupStage {
+    /// For another backup on the same server.
+    Waiting,
+    Copying,
+    Checking,
+}
+
+impl BackupProgress {
+    #[must_use]
+    pub fn at(stage: BackupStage) -> Self {
+        Self {
+            stage,
+            done: 0,
+            total: None,
+        }
+    }
+}
+
+impl BackupView {
+    #[must_use]
+    pub fn new(backup: BackupRecord, progress: Option<BackupProgress>) -> Self {
+        Self {
+            is_missing: backup.state == BackupState::Complete && !backup.file.is_file(),
+            id: backup.id,
+            started_by: backup.started_by,
+            scope: backup.scope,
+            state: backup.state,
+            problem: backup.problem,
+            started_at: backup.started_at,
+            ended_at: backup.ended_at,
+            size: backup.size,
+            files: backup.contents.files,
+            links: backup.contents.links,
+            changed_files: backup.changed_files,
+            wordpress_version: backup.wordpress_version,
+            plugins: backup.plugins,
+            is_kept: backup.is_kept,
+            progress,
+        }
+    }
+}
+
+/// The one secret that WPKeep shows, so that the user can keep it elsewhere.
+#[derive(Serialize, TS)]
+pub struct RecoveryCodeView {
+    pub code: String,
+    /// The user said that they saved it.
+    pub is_saved: bool,
 }
 
 /// A server key that the user must look at before WPKeep logs in.

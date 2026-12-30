@@ -1,24 +1,30 @@
 //! One function per command. Each only translates, and the work happens in
 //! the core. A credential can come in here, and none ever goes out.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
 use wpkeep_core::contracts::{
-    AdapterKind, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId, SecretBytes,
-    SiteId, WpKeepError,
+    AdapterKind, BackupId, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId,
+    SecretBytes, SiteId, WpKeepError,
 };
 
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FilePath};
+use tokio::sync::oneshot::error::RecvError;
 use uuid::Uuid;
 
 use crate::{
     backend::Backend,
+    show::show_in_folder,
     updates::{self, Updates},
     views::{
-        AppInfo, ErrorView, HostKeyView, LogLineView, OtherSiteView, RunView, SiteForm, SiteView,
-        SoftwareView, UpdateView, VaultView,
+        AppInfo, BackupView, ErrorView, HostKeyView, LogLineView, OtherSiteView, RecoveryCodeView,
+        RunView, SiteForm, SiteView, SoftwareView, UpdateView, VaultView,
     },
 };
 
@@ -216,12 +222,7 @@ pub async fn credential_import_key(
     dialog.pick_file(move |file| {
         let _ = send.send(file);
     });
-    let Some(file) = chosen
-        .await
-        .ok()
-        .flatten()
-        .and_then(|file| file.into_path().ok())
-    else {
+    let Some(file) = path(chosen.await) else {
         return Ok(false);
     };
     backend.import_key(profile, &file, passphrase).await?;
@@ -311,6 +312,130 @@ pub fn operation_cancel(app: State<'_, Started>, request: String) -> Answer {
 #[tauri::command]
 pub async fn software_list(app: State<'_, Started>) -> Answer<Vec<SoftwareView>> {
     Ok(app.backend()?.software().await?)
+}
+
+/// The newest first.
+#[tauri::command]
+pub async fn backup_list(app: State<'_, Started>, site: SiteId) -> Answer<Vec<BackupView>> {
+    Ok(app.backend()?.backups.list(site).await?)
+}
+
+#[tauri::command]
+pub async fn backup_start(app: State<'_, Started>, site: SiteId) -> Answer<BackupId> {
+    Ok(app.backend()?.start_backup(site).await?)
+}
+
+#[tauri::command]
+pub fn backup_cancel(app: State<'_, Started>, backup: BackupId) -> Answer {
+    app.backend()?.backups.cancel(backup);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn backup_keep(app: State<'_, Started>, backup: BackupId, keep: bool) -> Answer {
+    Ok(app.backend()?.backups.keep(backup, keep).await?)
+}
+
+#[tauri::command]
+pub async fn backup_delete(app: State<'_, Started>, backup: BackupId) -> Answer {
+    Ok(app.backend()?.backups.delete(backup).await?)
+}
+
+/// Opens the folder of a backup in the system's file manager.
+#[tauri::command]
+pub async fn backup_show(app: State<'_, Started>, backup: BackupId) -> Answer {
+    let file = app.backend()?.backups.file(backup).await?;
+    Ok(show_in_folder(&file)?)
+}
+
+/// Saves a backup as a normal ZIP file where the user wants it. Answers
+/// `false` if the user chose nothing.
+#[tauri::command]
+pub async fn backup_save_copy(
+    app: State<'_, Started>,
+    window: tauri::WebviewWindow,
+    request: String,
+    backup: BackupId,
+) -> Answer<bool> {
+    let file = app.backend()?.backups.file(backup).await?;
+    save_copy(app.backend()?, &window, request, &file, None).await
+}
+
+/// Lets the user choose a backup file, also one from another computer, and
+/// saves it as a normal ZIP file.
+#[tauri::command]
+pub async fn backup_open_file(
+    app: State<'_, Started>,
+    window: tauri::WebviewWindow,
+    request: String,
+    code: String,
+) -> Answer<bool> {
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Choose a WPKeep backup")
+        .pick_file(move |file| {
+            let _ = send.send(file);
+        });
+    let Some(file) = path(chosen.await) else {
+        return Ok(false);
+    };
+    save_copy(app.backend()?, &window, request, &file, Some(&code)).await
+}
+
+async fn save_copy(
+    backend: &Backend,
+    window: &tauri::WebviewWindow,
+    request: String,
+    file: &Path,
+    code: Option<&str>,
+) -> Answer<bool> {
+    // Fails before the user has to choose a place.
+    let name = backend.backups.zip_name(file, code).await?;
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title("Save a copy that isn't encrypted")
+        .set_file_name(name)
+        .save_file(move |file| {
+            let _ = send.send(file);
+        });
+    let Some(target) = path(chosen.await) else {
+        return Ok(false);
+    };
+    backend
+        .save_backup_as_zip(request, file, code, &target)
+        .await?;
+    Ok(true)
+}
+
+fn path(chosen: Result<Option<FilePath>, RecvError>) -> Option<PathBuf> {
+    chosen.ok().flatten()?.into_path().ok()
+}
+
+#[tauri::command]
+pub async fn recovery_code(app: State<'_, Started>) -> Answer<RecoveryCodeView> {
+    Ok(app.backend()?.backups.recovery_code().await?)
+}
+
+/// Call this once the user said that they saved the code.
+#[tauri::command]
+pub async fn recovery_code_saved(app: State<'_, Started>) -> Answer {
+    Ok(app.backend()?.backups.recovery_code_was_saved().await?)
+}
+
+#[tauri::command]
+pub async fn recovery_code_enter(app: State<'_, Started>, code: String) -> Answer {
+    Ok(app.backend()?.backups.enter_recovery_code(&code).await?)
+}
+
+#[tauri::command]
+pub async fn recovery_code_replace(app: State<'_, Started>) -> Answer {
+    Ok(app.backend()?.backups.replace_recovery_code().await?)
 }
 
 #[tauri::command]

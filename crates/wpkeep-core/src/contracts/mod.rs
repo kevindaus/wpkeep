@@ -3,6 +3,7 @@
 
 mod adapter;
 mod authentication;
+mod backup;
 mod capability;
 mod connection;
 mod error;
@@ -17,6 +18,7 @@ mod vault;
 
 pub use adapter::*;
 pub use authentication::*;
+pub use backup::*;
 pub use capability::*;
 pub use connection::*;
 pub use error::*;

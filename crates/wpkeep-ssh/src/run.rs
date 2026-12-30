@@ -1,7 +1,13 @@
 //! Runs one command on an open connection.
 
+use std::time::Duration;
+
+use bytes::Bytes;
 use russh::{Channel, ChannelMsg, ChannelOpenFailure, ChannelWriteHalf, Error, client::Msg};
-use wpkeep_core::contracts::{Effect, ErrorCode, Result, RunContext, UserAction, WpKeepError};
+use tokio::sync::SemaphorePermit;
+use wpkeep_core::contracts::{
+    Effect, ErrorCode, Result, RunContext, RunId, UserAction, WpKeepError,
+};
 
 use crate::{
     SshConnection,
@@ -12,6 +18,10 @@ use crate::{
 
 const MOST_OUTPUT: usize = 4 * 1024 * 1024;
 const MOST_ERROR_TEXT: usize = 64 * 1024;
+/// How much a login may print before a command starts.
+const MOST_GREETING: usize = 64 * 1024;
+/// How long a stream may pause before WPKeep gives up on it.
+const LONGEST_SILENCE: Duration = Duration::from_secs(300);
 
 /// Contains what a careless shell would change.
 pub(crate) const QUOTING_CHECK: &str = r#"wpkeep:'"\ $HOME `id` !! *:"#;
@@ -42,10 +52,7 @@ impl SshConnection {
             .limit(Effect::None, async {
                 let account = self.account().await?;
                 if account.is_root && command.is_unsafe_for_root() {
-                    return Err(WpKeepError::harmless(
-                        ErrorCode::PermissionDenied,
-                        "WPKeep doesn't run a site's code as root.",
-                    ));
+                    return Err(site_code_as_root());
                 }
                 self.execute(&command.line(), Input::Open).await
             })
@@ -123,10 +130,53 @@ impl SshConnection {
             .copied()
     }
 
+    /// Starts a command whose output is too long to keep in memory. Read it
+    /// with [`Stream::next`] and check how it ended with [`Stream::finish`].
+    /// The caller sets the limits.
+    pub async fn stream(&self, command: &Command) -> Result<Stream<'_>> {
+        let account = self.account().await?;
+        if account.is_root && command.is_unsafe_for_root() {
+            return Err(site_code_as_root());
+        }
+        // Login files can print first, and that must not end up in the output.
+        let marker = format!("wpkeep:{}:", RunId::random());
+        let (turn, channel) = self.open_channel().await?;
+        let mut stream = Stream {
+            running: Running::start(channel, &command.marked_line(&marker), Input::Open).await?,
+            first: Vec::new(),
+            _turn: turn,
+        };
+        let mut seen = Vec::new();
+        while let Some(data) = stream.running.next().await? {
+            seen.extend_from_slice(&data);
+            if let Some(at) = find(&seen, marker.as_bytes()) {
+                stream.first = seen.split_off(at + marker.len());
+                return Ok(stream);
+            }
+            if seen.len() > MOST_GREETING {
+                break;
+            }
+        }
+        Err(too_much())
+    }
+
     async fn execute(&self, line: &str, input: Input) -> Result<Output> {
+        let (_turn, channel) = self.open_channel().await?;
+        let mut running = Running::start(channel, line, input).await?;
+        let mut stdout = Vec::new();
+        while let Some(data) = running.next().await? {
+            if stdout.len() + data.len() > MOST_OUTPUT {
+                return Err(too_much());
+            }
+            stdout.extend_from_slice(&data);
+        }
+        running.finish(stdout)
+    }
+
+    async fn open_channel(&self) -> Result<(SemaphorePermit<'_>, Channel<Msg>)> {
         // Servers allow about ten at once, and other programs of the same
         // user may need some.
-        let _turn = self
+        let turn = self
             .turns
             .acquire()
             .await
@@ -141,8 +191,58 @@ impl SshConnection {
                 }
                 other => connection_error(&other),
             })?;
-        Running::start(channel, line, input).await?.finish().await
+        Ok((turn, channel))
     }
+}
+
+/// The output of a command while it runs. Dropping it early stops the command.
+pub struct Stream<'a> {
+    running: Running,
+    /// What came together with the marker.
+    first: Vec<u8>,
+    _turn: SemaphorePermit<'a>,
+}
+
+impl Stream<'_> {
+    /// Nothing at the end. Fails when nothing arrives for a long time.
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+        if !self.first.is_empty() {
+            return Ok(Some(std::mem::take(&mut self.first)));
+        }
+        tokio::time::timeout(LONGEST_SILENCE, self.running.next())
+            .await
+            .map(|next| Ok(next?.map(Vec::from)))
+            .unwrap_or_else(|_| {
+                Err(WpKeepError::harmless(
+                    ErrorCode::OperationTimedOut,
+                    "The site stopped sending data.",
+                ))
+            })
+    }
+
+    /// The normal output is empty here, because the caller has it.
+    pub fn finish(self) -> Result<Output> {
+        self.running.finish(Vec::new())
+    }
+}
+
+/// Where `part` begins in `text`.
+pub fn find(text: &[u8], part: &[u8]) -> Option<usize> {
+    text.windows(part.len()).position(|window| window == part)
+}
+
+fn too_much() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::InvalidResponse,
+        "The site sent far more than WPKeep expected.",
+    )
+}
+
+fn site_code_as_root() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::PermissionDenied,
+        "WPKeep doesn't run a site's code as root.",
+    )
 }
 
 fn no_commands() -> WpKeepError {
@@ -171,6 +271,10 @@ enum Input {
 struct Running {
     reading: russh::ChannelReadHalf,
     stop: StopOnDrop,
+    /// Whether the server said how the command ended.
+    ended: bool,
+    exit_code: Option<u32>,
+    stderr: Vec<u8>,
 }
 
 struct StopOnDrop(Option<ChannelWriteHalf<Msg>>);
@@ -201,45 +305,46 @@ impl Running {
                 let _ = channel.eof().await;
             }
         }
-        Ok(Self { reading, stop })
+        Ok(Self {
+            reading,
+            stop,
+            ended: false,
+            exit_code: None,
+            stderr: Vec::new(),
+        })
     }
 
-    async fn finish(mut self) -> Result<Output> {
-        let mut output = Output {
-            exit_code: None,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        };
-        let mut ended = false;
+    /// The next piece of normal output, or nothing once the command ended.
+    async fn next(&mut self) -> Result<Option<Bytes>> {
         while let Some(message) = self.reading.wait().await {
             match message {
-                ChannelMsg::Data { data } => {
-                    if output.stdout.len() + data.len() > MOST_OUTPUT {
-                        return Err(WpKeepError::harmless(
-                            ErrorCode::InvalidResponse,
-                            "The site sent far more than WPKeep expected.",
-                        ));
-                    }
-                    output.stdout.extend_from_slice(&data);
-                }
+                ChannelMsg::Data { data } => return Ok(Some(data)),
                 ChannelMsg::ExtendedData { data, .. } => {
-                    let room = MOST_ERROR_TEXT - output.stderr.len();
-                    output.stderr.extend(data.iter().take(room));
+                    let room = MOST_ERROR_TEXT - self.stderr.len();
+                    self.stderr.extend(data.iter().take(room));
                 }
                 ChannelMsg::Failure => return Err(no_commands()),
                 ChannelMsg::ExitStatus { exit_status } => {
-                    ended = true;
-                    output.exit_code = Some(exit_status);
+                    self.ended = true;
+                    self.exit_code = Some(exit_status);
                 }
-                ChannelMsg::ExitSignal { .. } => ended = true,
+                ChannelMsg::ExitSignal { .. } => self.ended = true,
                 _ => {}
             }
         }
-        if !ended {
+        Ok(None)
+    }
+
+    fn finish(mut self, stdout: Vec<u8>) -> Result<Output> {
+        if !self.ended {
             // The connection broke, or the server never said how it went.
             return Err(connection_error(&Error::Disconnect));
         }
         self.stop.0 = None;
-        Ok(output)
+        Ok(Output {
+            exit_code: self.exit_code,
+            stdout,
+            stderr: self.stderr,
+        })
     }
 }

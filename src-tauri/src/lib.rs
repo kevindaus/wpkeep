@@ -1,8 +1,10 @@
 //! Starts the desktop app and exposes a short list of commands to the interface.
 
 pub mod backend;
+pub mod backups;
 pub mod command_names;
 pub mod commands;
+mod show;
 #[cfg(feature = "smoke-test")]
 mod smoke_test;
 pub mod updates;
@@ -11,7 +13,7 @@ pub mod views;
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use backend::Backend;
 use commands::Started;
@@ -22,6 +24,8 @@ compile_error!("fake adapters must never be part of a release build");
 
 /// Tells the interface to read the list of sites again.
 const SITES_CHANGED: &str = "sites-changed";
+/// Tells the interface to read the backups again.
+const BACKUPS_CHANGED: &str = "backups-changed";
 
 /// Opens the main window and runs until the user quits.
 ///
@@ -48,7 +52,9 @@ pub fn run() -> tauri::Result<()> {
             })
             .map(Arc::new);
             if let Ok(backend) = &started {
-                announce_changes(app.handle().clone(), backend);
+                let window = app.handle();
+                announce(window, backend.connections.changes(), SITES_CHANGED);
+                announce(window, backend.backups.changes(), BACKUPS_CHANGED);
             }
             app.manage(Updates::default());
             app.manage(Started {
@@ -84,18 +90,34 @@ pub fn run() -> tauri::Result<()> {
             commands::operation_run,
             commands::operation_cancel,
             commands::software_list,
+            commands::backup_list,
+            commands::backup_start,
+            commands::backup_cancel,
+            commands::backup_keep,
+            commands::backup_delete,
+            commands::backup_show,
+            commands::backup_save_copy,
+            commands::backup_open_file,
+            commands::recovery_code,
+            commands::recovery_code_saved,
+            commands::recovery_code_enter,
+            commands::recovery_code_replace,
             commands::update_check,
             commands::update_install,
         ])
         .run(tauri::generate_context!())
 }
 
-fn announce_changes(app: tauri::AppHandle, backend: &Arc<Backend>) {
-    let mut changes = backend.connections.changes();
+fn announce<T: Clone + Send + 'static>(
+    app: &tauri::AppHandle,
+    mut changes: Receiver<T>,
+    event: &'static str,
+) {
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         // Missing some changes is fine, because the interface reads them all.
         while !matches!(changes.recv().await, Err(RecvError::Closed)) {
-            let _ = app.emit(SITES_CHANGED, ());
+            let _ = app.emit(event, ());
         }
     });
 }

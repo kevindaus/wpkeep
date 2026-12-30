@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use tokio::{sync::RwLock, time::Instant};
 
 use super::{
+    backup::SiteBackup,
     capabilities::{probe, readiness},
     confirmations::Confirmations,
     registry::Registry,
@@ -19,9 +20,9 @@ use crate::{
     contracts::{
         AdapterKind, CapabilityId, CapabilityReport, CapabilityService, CapabilitySet,
         CapabilityState, ConfirmationToken, Connection, ConnectionProfile, ConnectionStatus,
-        Effect, ErrorCategory, ErrorCode, ExecuteOptions, OperationDefinition, OperationId,
-        OperationRun, Outcome, Result, Risk, RunContext, RunId, RunMeta, RunState, RunStore, Site,
-        SiteId, UserAction, WpKeepError, interrupted_effect,
+        Effect, ErrorCategory, ErrorCode, ExecuteOptions, Operation, OperationDefinition,
+        OperationId, OperationRun, Outcome, Result, Risk, RunContext, RunId, RunMeta, RunState,
+        RunStore, Site, SiteId, UserAction, WpKeepError, interrupted_effect,
     },
 };
 
@@ -37,6 +38,40 @@ pub struct Dispatcher {
     confirmations: Confirmations,
     /// Reads on a site run together. A change runs alone.
     turns: Mutex<HashMap<SiteId, Arc<RwLock<()>>>>,
+    /// Sites with a backup that waits or runs. It can take hours, so a change
+    /// is refused instead of waiting for its turn.
+    backing_up: Mutex<HashSet<SiteId>>,
+}
+
+/// Marks a site for as long as its backup takes.
+struct BackingUp<'a> {
+    sites: &'a Mutex<HashSet<SiteId>>,
+    site: SiteId,
+}
+
+impl<'a> BackingUp<'a> {
+    fn begin(sites: &'a Mutex<HashSet<SiteId>>, site: SiteId) -> Result<Self> {
+        let mut busy = sites.lock().unwrap_or_else(PoisonError::into_inner);
+        if busy.insert(site) {
+            Ok(Self { sites, site })
+        } else {
+            Err(is_backing_up())
+        }
+    }
+}
+
+impl Drop for BackingUp<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.sites.lock().unwrap_or_else(PoisonError::into_inner);
+        busy.remove(&self.site);
+    }
+}
+
+fn is_backing_up() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::PolicyBlocked,
+        "WPKeep is backing up this site. Try again when the backup is done, or cancel it.",
+    )
 }
 
 /// How far a run got.
@@ -66,6 +101,7 @@ impl Dispatcher {
             runs,
             confirmations: Confirmations::default(),
             turns: Mutex::default(),
+            backing_up: Mutex::default(),
         }
     }
 
@@ -148,7 +184,23 @@ impl Dispatcher {
             deadline: Instant::now() + limit,
             cancel: options.cancel,
             on_progress: options.on_progress,
+            backup: options.backup,
         };
+
+        let _backup = if definition.id == SiteBackup::ID {
+            Some(BackingUp::begin(&self.backing_up, site)?)
+        } else {
+            None
+        };
+        if definition.risk.changes_site() {
+            let busy = self
+                .backing_up
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if busy.contains(&site) {
+                return Err(is_backing_up());
+            }
+        }
 
         let turn = self.turn(site);
         let (_reading, _changing);

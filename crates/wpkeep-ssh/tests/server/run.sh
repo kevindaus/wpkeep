@@ -30,7 +30,7 @@ check() { # ubuntu wp-cli
   strict=$(docker port "$container" 23)
   timeout 60 bash -c "until [[ \$(head -c 3 </dev/tcp/${usual/://}) == SSH ]]; do sleep 1; done" 2>/dev/null
   echo "Ubuntu $1 with WP-CLI $2"
-  WPKEEP_TEST_SERVER=$usual WPKEEP_TEST_STRICT_SERVER=$strict "${test[@]}"
+  WPKEEP_TEST_SERVER=$usual WPKEEP_TEST_STRICT_SERVER=$strict WPKEEP_TEST_CONTAINER=$container "${test[@]}"
 }
 
 (check 24.04 3.0.1) & first=$!
