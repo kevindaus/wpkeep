@@ -354,8 +354,9 @@ async fn a_key_file_is_saved_encrypted_and_only_for_ssh() {
 async fn ended(app: &Backend, site: SiteId) -> BackupView {
     for _ in 0..500 {
         let newest = app.backups.list(site).await.unwrap().swap_remove(0);
-        if newest.state != BackupState::Running {
-            assert!(newest.progress.is_none());
+        // The history is written just before the backup stops counting as
+        // running.
+        if newest.state != BackupState::Running && newest.progress.is_none() {
             return newest;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
