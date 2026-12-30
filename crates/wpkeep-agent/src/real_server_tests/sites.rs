@@ -95,6 +95,19 @@ impl App {
             .unwrap();
     }
 
+    /// As if the website had stopped answering.
+    async fn lose_reach(&self, target: &Target) {
+        let mut settings = self.agent().unwrap().settings;
+        let there = settings["url"].clone();
+        let nowhere = there.replace(target.site.trim_end_matches('/'), "https://localhost:9");
+        assert_ne!(there, nowhere);
+        settings.insert("url".to_owned(), nowhere);
+        self.connections
+            .note_settings(self.id(), settings)
+            .await
+            .unwrap();
+    }
+
     async fn stage(&self, secret: SecretBytes) -> CredentialRef {
         use wpkeep_core::contracts::CredentialStore as _;
         self.credentials
@@ -283,13 +296,9 @@ async fn real_server_works_with_the_app_over_ssh() {
     let refused = app.agents.accept_site(app.id(), &other).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::IdentityMismatch);
 
-    // The agent has lost its settings and can't delete itself. SSH can.
+    // The agent can't be reached over HTTPS and so can't delete itself. SSH can.
     let folder = Path::new(&target.files).join(app.agents.about(app.id()).await.unwrap().folder);
-    let broken = Command::new("chmod")
-        .arg("000")
-        .arg(folder.join("config.php"))
-        .status();
-    assert!(broken.unwrap().success());
+    app.lose_reach(target).await;
     let removed = app.agents.remove(app.id(), false).await.unwrap();
     assert!(removed.is_gone && !folder.exists());
 }
@@ -306,12 +315,7 @@ async fn real_server_that_is_out_of_reach_keeps_its_agent_until_the_user_insists
     app.agents.check(id).await.unwrap();
     app.agents.confirm(id).await.unwrap();
 
-    let mut settings = app.agent().unwrap().settings;
-    let there = settings["url"].clone();
-    let nowhere = there.replace(target.site.trim_end_matches('/'), "https://localhost:9");
-    assert_ne!(there, nowhere);
-    settings.insert("url".to_owned(), nowhere);
-    app.connections.note_settings(id, settings).await.unwrap();
+    app.lose_reach(target).await;
     assert!(app.agents.remove(id, false).await.is_err());
     assert!(app.agent().is_some());
     let removed = app.agents.remove(id, true).await.unwrap();
