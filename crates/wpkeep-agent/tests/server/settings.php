@@ -8,7 +8,9 @@ foreach (array_slice($argv, 1) as $folder) {
     save("$folder/config.php", [
         'agent' => $all['agent'],
         'appKey' => $all['appPublicKey'],
-        'grants' => ['system.status', 'made.up'],
+        'grants' => basename($folder) === 'agent'
+            ? ['system.status', 'made.up']
+            : ['system.status', 'system.identify', 'system.info', 'plugins.list', 'themes.list', 'site.check'],
     ]);
     save("$folder/state/keys.php", ['secretKey' => $all['agentSecretKey']]);
 }
