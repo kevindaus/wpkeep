@@ -10,12 +10,15 @@ export type SoftwareChip = Extract<Chip, { kind: "plugin" | "theme" }>;
 export type Change =
   | { verb: "update" | "activate" | "deactivate"; target: SoftwareChip }
   /** Every plugin that is active. */
-  | { verb: "deactivate"; target: "all" };
+  | { verb: "deactivate"; target: "all" }
+  | { verb: "backup"; target: "site" };
 
 /** What should be true of a site in the end. */
 export type Goal =
   | { on: string[]; off: string[]; all: boolean }
   | { theme: string; insteadOf: string }
+  /** A new backup, and nothing else. */
+  | { backup: true }
   | { update: SoftwareChip["kind"]; input: UpdateInput };
 
 /** One operation of the core, with its input. */
@@ -50,6 +53,12 @@ const versionOf = ({ plugins, themes }: Software, kind: SoftwareChip["kind"], na
 export function plan(site: ListedSite, { verb, target }: Change): Plan {
   const reason = whyNotNow(site) ?? (site.status === "offline" ? "Offline" : undefined);
   if (reason) return { skip: reason };
+  // A backup reads the site by itself.
+  if (target === "site") {
+    const last = site.backup?.last_at;
+    const note = last ? `Last backup ${new Date(last).toLocaleString()}` : "No backup yet";
+    return { goal: { backup: true }, note };
+  }
   const { software } = site;
   if (!software) return { skip: "Not read yet" };
 
@@ -91,7 +100,12 @@ export function plan(site: ListedSite, { verb, target }: Change): Plan {
   };
 }
 
+/** Whether WPKeep makes a backup of the site before the steps. */
+export const backsUp = ({ backup }: ListedSite, { verb }: Change) =>
+  verb === "backup" || (verb === "update" && backup?.before_update !== false);
+
 export function steps(goal: Goal): Step[] {
+  if ("backup" in goal) return [];
   if ("theme" in goal) {
     return [["themes.activate", { folder: goal.theme, instead_of: goal.insteadOf }]];
   }
@@ -104,6 +118,7 @@ export function steps(goal: Goal): Step[] {
 }
 
 export function isReached(goal: Goal, software: Software): boolean {
+  if ("backup" in goal) return true;
   if ("theme" in goal) return activeTheme(software) === goal.theme;
   if ("update" in goal) {
     const item = versionOf(software, goal.update, goal.input.name);
@@ -123,7 +138,7 @@ export function isReached(goal: Goal, software: Software): boolean {
  */
 export function wayBack(goal: Goal, software: Software, before?: string[]): Goal | undefined {
   // That needs a backup.
-  if ("update" in goal) return undefined;
+  if ("update" in goal || "backup" in goal) return undefined;
   if ("theme" in goal) {
     if (activeTheme(software) !== goal.theme) return undefined;
     return { theme: goal.insteadOf, insteadOf: goal.theme };

@@ -8,8 +8,8 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 use wpkeep::views::{
     AppInfo, BackupProgress, BackupSettingsView, BackupStage, BackupView, ErrorView, HostKeyView,
-    LogLineView, OtherSiteView, ProfileView, RecoveryCodeView, RunView, SiteForm, SiteView,
-    SoftwareView, UpdateView, VaultView,
+    LogLineView, OtherSiteView, ProfileView, RecoveryCodeView, RunView, SiteBackupView, SiteForm,
+    SiteView, SoftwareView, UpdateView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
@@ -62,6 +62,7 @@ fn generated_types_are_current() {
     check::<OtherSiteView>();
     check::<ProfileView>();
     check::<RunView>();
+    check::<SiteBackupView>();
     check::<SiteForm>();
     check::<SiteView>();
     check::<SoftwareView>();

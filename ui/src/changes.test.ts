@@ -59,7 +59,10 @@ const on = (name: string): Change => ({
   verb: "activate",
   target: chip("plugin", `${name}/${name}.php`),
 });
-const off = (name: string): Change => ({ ...on(name), verb: "deactivate" });
+const off = (name: string): Change => ({
+  verb: "deactivate",
+  target: chip("plugin", `${name}/${name}.php`),
+});
 const everythingOff: Change = { verb: "deactivate", target: "all" };
 
 test("says why a site is left alone", () => {

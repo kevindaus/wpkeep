@@ -358,15 +358,15 @@ impl Backend {
     }
 
     /// Starts a backup and returns at once. See [`Backups::start`].
-    pub async fn start_backup(&self, site: SiteId) -> Result<BackupId> {
+    pub async fn start_backup(&self, site: SiteId, by: StartedBy) -> Result<BackupId> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
-        self.backups.start(site, StartedBy::Hand).await
+        self.backups.start(site, by).await
     }
 
     /// Starts scheduled backups for as long as the app runs. One that was
     /// missed, because it didn't run, starts now.
     pub async fn keep_to_the_schedule(self: Arc<Self>) {
-        let mut ended = self.backups.ended();
+        let mut ended = self.backups.outcomes();
         loop {
             // An app update waits for nothing new to start.
             if let Ok(_active) = self.activity.try_read()

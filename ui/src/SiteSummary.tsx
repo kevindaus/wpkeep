@@ -37,6 +37,19 @@ export function SiteSummary({ site }: { site: ListedSite }) {
           </div>
         </section>
       )}
+      {site.backup && (
+        <section className="section" aria-label="Backup">
+          <div className="flex items-center gap-2.5">
+            <Icon name="archive" className="text-ink-muted" />
+            <p className="min-w-0 flex-1">
+              {site.backup.last_at ? "Last backup" : "No backup yet"}
+              {site.backup.last_at && (
+                <span className="meta block">{new Date(site.backup.last_at).toLocaleString()}</span>
+              )}
+            </p>
+          </div>
+        </section>
+      )}
       {profiles.map((profile) => (
         <section key={profile.id} className="section" aria-label="Connection">
           <div className="flex items-start gap-2.5">

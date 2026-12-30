@@ -19,6 +19,7 @@ import type { ProfileView } from "./generated/ProfileView";
 import type { RecoveryCodeView } from "./generated/RecoveryCodeView";
 import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
+import type { SiteBackupView } from "./generated/SiteBackupView";
 import type { SiteView } from "./generated/SiteView";
 import type { SiteCheckOutput } from "./generated/SiteCheckOutput";
 import type { SoftwareView } from "./generated/SoftwareView";
@@ -106,7 +107,11 @@ export const operationCancel = (request: string) => invoke<void>("operation_canc
 /** The newest first. */
 export const backupList = (site: string) => invoke<BackupView[]>("backup_list", { site });
 /** Starts a backup. The list shows how it goes. */
-export const backupStart = (site: string) => invoke<string>("backup_start", { site });
+export const backupStart = (site: string, beforeUpdate = false) =>
+  invoke<string>("backup_start", { site, beforeUpdate });
+/** Answers once the backup is complete, and fails if it isn't. */
+export const backupWait = (backup: string) => invoke<void>("backup_wait", { backup });
+export const backupOverview = () => invoke<SiteBackupView[]>("backup_overview");
 export const backupCancel = (backup: string) => invoke<void>("backup_cancel", { backup });
 export const backupKeep = (backup: string, keep: boolean) =>
   invoke<void>("backup_keep", { backup, keep });
@@ -136,6 +141,9 @@ export const recoveryCodeSaved = () => invoke<void>("recovery_code_saved");
 export const recoveryCodeEnter = (code: string) => invoke<void>("recovery_code_enter", { code });
 export const recoveryCodeReplace = () => invoke<void>("recovery_code_replace");
 export const onBackupsChanged = (listener: () => void) => listen("backups-changed", listener);
+
+/** Also when one was deleted or settings changed, but not for progress. */
+export const onBackupEnded = (listener: () => void) => listen("backup-ended", listener);
 
 export const updateCheck = () => invoke<UpdateView | null>("update_check");
 /** Restarts WPKeep when it works, so it only ever comes back with an error. */

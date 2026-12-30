@@ -1,7 +1,14 @@
 import { useRef, useState } from "react";
 
 import { type Goal, isReached, steps, wayBack } from "./changes";
-import { errorCode, errorMessage, siteChange } from "./core";
+import {
+  backupCancel,
+  backupStart,
+  backupWait,
+  errorCode,
+  errorMessage,
+  siteChange,
+} from "./core";
 import type { SoftwareReader } from "./useSoftware";
 
 const AT_ONCE = 3;
@@ -12,10 +19,12 @@ export interface Task {
   live: boolean;
   goal: Goal;
   note: string;
+  /** Makes a backup first. Without one, the site stays as it is. */
+  backsUp?: boolean;
 }
 
 export interface Row extends Task {
-  state: "waiting" | "working" | "done" | "failed" | "unsure" | "not_started";
+  state: "waiting" | "backing_up" | "working" | "done" | "failed" | "unsure" | "not_started";
   message?: string;
   /** Why WordPress doesn't start any more. */
   problem?: string;
@@ -61,11 +70,31 @@ async function change({ site, goal }: Task, read: SoftwareReader["read"]): Promi
   }
 }
 
+/** Answers nothing if the backup is complete. */
+async function backUp({ site, goal }: Task, onStart: (id: string) => void): Promise<Result | undefined> {
+  const only = "backup" in goal;
+  try {
+    const id = await backupStart(site, !only);
+    onStart(id);
+    await backupWait(id);
+    return undefined;
+  } catch (problem) {
+    if (errorCode(problem) === "CANCELLED") {
+      return { state: "not_started", message: "The backup was cancelled." };
+    }
+    const message = errorMessage(problem);
+    return { state: "failed", message: only ? message : `It couldn't be backed up. ${message}` };
+  }
+}
+
 /** One change on several sites, a few at a time. */
 export function useChanges(read: SoftwareReader["read"]) {
   const [rows, setRows] = useState<Row[]>([]);
   const waiting = useRef<Task[]>([]);
-  const running = rows.some(({ state }) => state === "waiting" || state === "working");
+  /** The backups that run now. */
+  const backups = useRef(new Set<string>());
+  const stopped = useRef(false);
+  const running = rows.some(({ state }) => ["waiting", "backing_up", "working"].includes(state));
 
   const set = (site: string, result: Partial<Row>) =>
     setRows((rows) => rows.map((row) => (row.site === site ? { ...row, ...result } : row)));
@@ -73,9 +102,29 @@ export function useChanges(read: SoftwareReader["read"]) {
   async function start(tasks: Task[]) {
     if (running) return;
     waiting.current = [...tasks];
+    stopped.current = false;
     setRows(tasks.map((task) => ({ ...task, state: "waiting" })));
     async function work() {
       for (let task = waiting.current.shift(); task; task = waiting.current.shift()) {
+        if (task.backsUp) {
+          set(task.site, { state: "backing_up" });
+          let current = "";
+          const problem = await backUp(task, (id) => {
+            current = id;
+            backups.current.add(id);
+            // The user stopped it while it was starting.
+            if (stopped.current) void backupCancel(id);
+          });
+          backups.current.delete(current);
+          if (!problem && stopped.current && !("backup" in task.goal)) {
+            set(task.site, { state: "not_started" });
+            continue;
+          }
+          if (problem || "backup" in task.goal) {
+            set(task.site, problem ?? { state: "done" });
+            continue;
+          }
+        }
         set(task.site, { state: "working" });
         set(task.site, await change(task, read));
       }
@@ -83,9 +132,11 @@ export function useChanges(read: SoftwareReader["read"]) {
     await Promise.all(Array.from({ length: AT_ONCE }, work));
   }
 
-  /** A site that was started is never left halfway. */
+  /** A change that was started is never left halfway. A backup can be. */
   function stop() {
+    stopped.current = true;
     waiting.current = [];
+    for (const id of backups.current) void backupCancel(id);
     setRows((rows) =>
       rows.map((row) => (row.state === "waiting" ? { ...row, state: "not_started" } : row)),
     );

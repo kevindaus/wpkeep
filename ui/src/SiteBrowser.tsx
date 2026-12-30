@@ -49,7 +49,7 @@ const verbs = {
   plugin: ["update", "activate", "deactivate"],
   theme: ["update", "activate"],
 } as const;
-const verbNames = { update: "Update", activate: "Activate", deactivate: "Deactivate" };
+const verbNames = { update: "Update", activate: "Activate", deactivate: "Deactivate", backup: "Back up" };
 
 const orders = {
   name: { name: "Name", by: (_: ListedSite) => 0 },
@@ -370,10 +370,11 @@ export function SiteBrowser({
         <div className="absolute inset-0 z-20 bg-scrim md:hidden" onClick={() => setDrawer(false)} />
       )}
       <aside className={drawer ? "sidebar sidebar-open" : "sidebar"}>
-        <nav aria-label="Filters" className="grid min-h-0 flex-1 content-start gap-0.5 overflow-y-auto p-2.5">
+        <nav aria-label="Filters" className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-0.5 overflow-y-auto p-2.5">
           {filter("site", "All sites")}
           {filter("alert", "Attention", { kind: "attention", value: "" })}
           {filter("download", "Updates", { kind: "updates", value: "" })}
+          {filter("archive", "Backup due", { kind: "no_backup", value: "" })}
           {filter("nofolder", "No group", { kind: "category", value: "" })}
           {tags.length > 0 && <h2 className="meta px-2.5 pt-4 pb-1 font-medium">Tags</h2>}
           {tags.map(([tag]) => filter("tag", tag, { kind: "tag", value: tag }))}
@@ -435,6 +436,7 @@ export function SiteBrowser({
                   ),
                 )}
                 {action({ verb: "deactivate", target: "all" }, "all plugins")}
+                {action({ verb: "backup", target: "site" }, "")}
                 <button
                   className="btn"
                   disabled={changing}

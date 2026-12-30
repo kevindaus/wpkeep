@@ -27,6 +27,8 @@ compile_error!("fake adapters must never be part of a release build");
 const SITES_CHANGED: &str = "sites-changed";
 /// Tells the interface to read the backups again.
 const BACKUPS_CHANGED: &str = "backups-changed";
+/// The same, but not for the progress of one that runs.
+const BACKUP_ENDED: &str = "backup-ended";
 
 /// Opens the main window and runs until the user quits.
 ///
@@ -56,6 +58,7 @@ pub fn run() -> tauri::Result<()> {
                 let window = app.handle();
                 announce(window, backend.connections.changes(), SITES_CHANGED);
                 announce(window, backend.backups.changes(), BACKUPS_CHANGED);
+                announce(window, backend.backups.outcomes(), BACKUP_ENDED);
                 tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
             }
             app.manage(Updates::default());
@@ -94,6 +97,8 @@ pub fn run() -> tauri::Result<()> {
             commands::software_list,
             commands::backup_list,
             commands::backup_start,
+            commands::backup_wait,
+            commands::backup_overview,
             commands::backup_cancel,
             commands::backup_keep,
             commands::backup_delete,

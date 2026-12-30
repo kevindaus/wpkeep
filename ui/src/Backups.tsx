@@ -211,7 +211,7 @@ export function Backups({ site, canBackUp }: { site: string; canBackUp: boolean 
 
       {(open === "first" || open === "code") && (
         <RecoveryCode
-          isFirst={open === "first"}
+          next={open === "first" ? "back up now" : undefined}
           onSaved={() => {
             setOpen(undefined);
             if (open === "first") void run(() => backupStart(site));

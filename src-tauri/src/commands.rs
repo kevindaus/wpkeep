@@ -19,14 +19,16 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot::error::RecvError;
 use uuid::Uuid;
 
+use wpkeep_infra::StartedBy;
+
 use crate::{
     backend::Backend,
     show::show_in_folder,
     updates::{self, Updates},
     views::{
         AppInfo, BackupSettingsView, BackupView, ErrorView, HostKeyView, LogLineView,
-        OtherSiteView, RecoveryCodeView, RunView, SiteForm, SiteView, SoftwareView, UpdateView,
-        VaultView,
+        OtherSiteView, RecoveryCodeView, RunView, SiteBackupView, SiteForm, SiteView, SoftwareView,
+        UpdateView, VaultView,
     },
 };
 
@@ -323,8 +325,28 @@ pub async fn backup_list(app: State<'_, Started>, site: SiteId) -> Answer<Vec<Ba
 }
 
 #[tauri::command]
-pub async fn backup_start(app: State<'_, Started>, site: SiteId) -> Answer<BackupId> {
-    Ok(app.backend()?.start_backup(site).await?)
+pub async fn backup_start(
+    app: State<'_, Started>,
+    site: SiteId,
+    before_update: bool,
+) -> Answer<BackupId> {
+    let by = if before_update {
+        StartedBy::Update
+    } else {
+        StartedBy::Hand
+    };
+    Ok(app.backend()?.start_backup(site, by).await?)
+}
+
+/// Answers once the backup is complete, and fails if it isn't.
+#[tauri::command]
+pub async fn backup_wait(app: State<'_, Started>, backup: BackupId) -> Answer {
+    Ok(app.backend()?.backups.wait(backup).await?)
+}
+
+#[tauri::command]
+pub async fn backup_overview(app: State<'_, Started>) -> Answer<Vec<SiteBackupView>> {
+    Ok(app.backend()?.backups.overview().await?)
 }
 
 #[tauri::command]

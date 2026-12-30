@@ -14,14 +14,14 @@ import { ErrorNote } from "./Note";
 import { useAction } from "./useAction";
 
 interface Props {
-  /** A backup starts once the code is saved. */
-  isFirst: boolean;
+  /** What starts once the code is saved, such as "back up now". */
+  next?: string;
   onSaved: () => void;
   onClose: () => void;
 }
 
 /** Shows the code that opens the backups when this computer can't. */
-export function RecoveryCode({ isFirst, onSaved, onClose }: Props) {
+export function RecoveryCode({ next, onSaved, onClose }: Props) {
   const [saved, setSaved] = useState<RecoveryCodeView>();
   const [isLost, setIsLost] = useState(false);
   const [asks, setAsks] = useState(false);
@@ -46,7 +46,7 @@ export function RecoveryCode({ isFirst, onSaved, onClose }: Props) {
     if (!(await run(() => recoveryCodeEnter(typed)))) return;
     setLoadError(undefined);
     setTyped("");
-    if (isFirst) onSaved();
+    if (next) onSaved();
     else await read();
   }
 
@@ -62,7 +62,7 @@ export function RecoveryCode({ isFirst, onSaved, onClose }: Props) {
       {saved && (
         <>
           <p>
-            {isFirst && !saved.is_saved && "Save this code before the first backup. "}
+            {next && !saved.is_saved && "Save this code before the first backup. "}
             Backups are encrypted, and WPKeep keeps the key in this computer's password store. If
             this computer breaks, this code is the only way to open them. Keep it in a password
             manager or on paper, not only on this computer.
@@ -77,7 +77,7 @@ export function RecoveryCode({ isFirst, onSaved, onClose }: Props) {
                   if (await run(recoveryCodeSaved)) onSaved();
                 }}
               >
-                {isFirst ? "I saved it, back up now" : "I saved it"}
+                {next ? `I saved it, ${next}` : "I saved it"}
               </button>
             )}
             <button

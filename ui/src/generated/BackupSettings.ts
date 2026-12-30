@@ -15,6 +15,10 @@ leave_out: Array<string>,
  */
 leave_out_tables: Array<string>, schedule: BackupSchedule, 
 /**
+ * Whether WPKeep makes one before it updates a plugin or theme.
+ */
+before_update: boolean, 
+/**
  * How many complete backups stay for each site. Those that the user keeps
  * forever don't count.
  */

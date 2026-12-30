@@ -18,9 +18,16 @@ pub struct BackupSettings {
     /// Tables of the database. A `*` stands for any text.
     pub leave_out_tables: Vec<String>,
     pub schedule: BackupSchedule,
+    /// Whether WPKeep makes one before it updates a plugin or theme.
+    #[serde(default = "yes")]
+    pub before_update: bool,
     /// How many complete backups stay for each site. Those that the user keeps
     /// forever don't count.
     pub keep: u32,
+}
+
+const fn yes() -> bool {
+    true
 }
 
 /// In this computer's own time.
@@ -53,6 +60,7 @@ impl Default for BackupSettings {
             leave_out,
             leave_out_tables,
             schedule: BackupSchedule::Never,
+            before_update: true,
             keep: USUALLY_KEPT,
         }
     }

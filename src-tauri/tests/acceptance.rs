@@ -384,13 +384,13 @@ async fn a_backup_is_encrypted_checked_and_can_be_exported_and_deleted() {
     let (site, _) = add(&app, "a", &computer.ssh).await;
 
     // Nobody can open a backup later without this code.
-    let error = app.start_backup(site).await.unwrap_err();
+    let error = app.start_backup(site, StartedBy::Hand).await.unwrap_err();
     assert!(error.message.contains("recovery code"));
     let code = app.backups.recovery_code().await.unwrap();
     assert!(!code.is_saved);
     app.backups.recovery_code_was_saved().await.unwrap();
 
-    let id = app.start_backup(site).await.unwrap();
+    let id = app.start_backup(site, StartedBy::Hand).await.unwrap();
     let done = ended(&app, site).await;
     assert_eq!((done.id, done.state), (id, BackupState::Complete));
     assert_eq!((done.files, done.changed_files), (0, 2));
@@ -437,7 +437,7 @@ async fn a_backup_that_fails_stays_in_the_history_without_a_file() {
     assert!(php_version(&app, site).await.is_ok());
 
     computer.ssh.set_answer(SiteBackup::ID, json!("nonsense"));
-    app.start_backup(site).await.unwrap();
+    app.start_backup(site, StartedBy::Hand).await.unwrap();
     let failed = ended(&app, site).await;
     assert_eq!(failed.state, BackupState::Failed);
     assert!(failed.problem.unwrap().contains("doesn't understand"));
@@ -445,8 +445,8 @@ async fn a_backup_that_fails_stays_in_the_history_without_a_file() {
 
     // While one runs, nothing else changes the site, and it can be cancelled.
     computer.ssh.set_delay(Duration::from_secs(20));
-    let id = app.start_backup(site).await.unwrap();
-    assert!(app.start_backup(site).await.is_err());
+    let id = app.start_backup(site, StartedBy::Hand).await.unwrap();
+    assert!(app.start_backup(site, StartedBy::Hand).await.is_err());
     assert!(app.backups.is_running());
     assert!(app.backups.delete(id).await.is_err());
     app.backups.cancel(id);
@@ -466,7 +466,7 @@ async fn a_change_is_refused_while_its_site_is_copied() {
     app.backups.recovery_code().await.unwrap();
     app.backups.recovery_code_was_saved().await.unwrap();
     computer.ssh.set_delay(Duration::from_millis(300));
-    app.start_backup(site).await.unwrap();
+    app.start_backup(site, StartedBy::Hand).await.unwrap();
     // It reads the versions and the plugins first.
     tokio::time::sleep(Duration::from_millis(750)).await;
 
@@ -491,7 +491,7 @@ async fn a_backup_that_was_cut_off_is_tidied_up_at_the_next_start() {
     app.backups.recovery_code().await.unwrap();
     app.backups.recovery_code_was_saved().await.unwrap();
     computer.ssh.set_delay(Duration::from_millis(300));
-    app.start_backup(site).await.unwrap();
+    app.start_backup(site, StartedBy::Hand).await.unwrap();
     for _ in 0..200 {
         if backup_files(&computer) == 1 {
             break;
@@ -541,7 +541,7 @@ async fn a_site_follows_the_settings_for_all_or_its_own() {
     // Only the newest stays, and the one that the user keeps.
     let mut last = Vec::new();
     for round in 0..3 {
-        let id = app.start_backup(site).await.unwrap();
+        let id = app.start_backup(site, StartedBy::Hand).await.unwrap();
         let done = ended(&app, site).await;
         assert_eq!(
             (done.state, done.scope),
@@ -567,7 +567,7 @@ async fn a_site_follows_the_settings_for_all_or_its_own() {
         .set_settings(Some(site), everything)
         .await
         .unwrap();
-    app.start_backup(site).await.unwrap();
+    app.start_backup(site, StartedBy::Hand).await.unwrap();
     ended(&app, site).await;
     assert_eq!(app.backups.list(site).await.unwrap().len(), 3);
 
@@ -589,14 +589,14 @@ async fn a_backup_on_a_missing_disk_fails_and_creates_nothing() {
     choose().await.unwrap();
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 
-    app.start_backup(site).await.unwrap();
+    app.start_backup(site, StartedBy::Hand).await.unwrap();
     assert_eq!(ended(&app, site).await.state, BackupState::Complete);
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     assert_eq!(backup_files(&computer), 0);
 
     std::fs::rename(&folder, disk.path().join("away")).unwrap();
     assert_eq!(app.backups.settings(None).await.unwrap().free, None);
-    app.start_backup(site).await.unwrap();
+    app.start_backup(site, StartedBy::Hand).await.unwrap();
     let failed = ended(&app, site).await;
     assert!(failed.problem.unwrap().contains("disk connected"));
     assert!(!folder.exists());
@@ -645,4 +645,49 @@ async fn scheduled_backups_start_when_their_time_has_come() {
     for site in [sites[3], sites[4]] {
         assert_eq!(count(site).await, 0);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_can_wait_for_its_backup() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    ready_for_backups(&app).await;
+    let overview = async || app.backups.overview().await.unwrap().swap_remove(0);
+    let seen = overview().await;
+    assert_eq!((seen.site, seen.last_at), (site, None));
+    assert!(seen.before_update);
+
+    let mut outcomes = app.backups.outcomes();
+    let id = app.start_backup(site, StartedBy::Update).await.unwrap();
+    app.backups.wait(id).await.unwrap();
+    assert!(outcomes.try_recv().is_ok());
+    let done = app.backups.list(site).await.unwrap().swap_remove(0);
+    assert_eq!(done.started_by, StartedBy::Update);
+    assert_eq!(overview().await.last_at, Some(done.started_at));
+    // The site is free for its update at once.
+    let input = json!({ "files": ["a/a.php"], "all": false });
+    let change = PluginsDeactivate::ID;
+    let token = app.confirm(site, &change, input.clone()).unwrap();
+    let outcome = app.run("c".to_owned(), site, change, input, Some(token));
+    assert!(outcome.await.unwrap().result.is_ok());
+
+    computer.ssh.set_answer(SiteBackup::ID, json!("nonsense"));
+    let id = app.start_backup(site, StartedBy::Update).await.unwrap();
+    let error = app.backups.wait(id).await.unwrap_err();
+    assert!(error.message.contains("doesn't understand"));
+    assert_eq!(overview().await.last_at, Some(done.started_at));
+
+    computer.ssh.set_delay(Duration::from_secs(20));
+    let id = app.start_backup(site, StartedBy::Update).await.unwrap();
+    app.backups.cancel(id);
+    let error = app.backups.wait(id).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+
+    let settings = BackupSettings {
+        before_update: false,
+        ..BackupSettings::default()
+    };
+    app.backups.set_settings(None, settings).await.unwrap();
+    assert!(!overview().await.before_update);
 }

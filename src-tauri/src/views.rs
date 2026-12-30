@@ -283,6 +283,18 @@ impl BackupView {
     }
 }
 
+/// What the list of sites shows about backups.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct SiteBackupView {
+    #[ts(type = "string")]
+    pub site: SiteId,
+    /// The newest complete one whose file is still there.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[ts(type = "string | null")]
+    pub last_at: Option<OffsetDateTime>,
+    pub before_update: bool,
+}
+
 /// How one site, or every site without its own settings, is backed up.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct BackupSettingsView {
