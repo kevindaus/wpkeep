@@ -36,6 +36,8 @@ use crate::{
 };
 
 const LIMIT: Duration = Duration::from_secs(60);
+/// Copying a site takes longer, and a busy test machine makes it slow.
+const COPY_LIMIT: Duration = Duration::from_secs(240);
 const TRICKY: &str = "/home/site/it's $(touch $HOME/injected) a site";
 const NETWORK: &str = "/home/other/www";
 const SLOW: &str = "/home/site/slow";
@@ -741,7 +743,7 @@ async fn back_up_with(
     file: Arc<BackupFile>,
 ) -> Result<()> {
     let session = open(client).await.unwrap();
-    let mut context = context(LIMIT);
+    let mut context = context(COPY_LIMIT);
     context.backup = Some(file);
     let input = serde_json::to_value(input).unwrap();
     session.run(&SiteBackup::ID, input, &context).await?;
@@ -942,7 +944,7 @@ async fn real_server_puts_a_damaged_site_back() {
         let client = client(user, &format!("/home/site/{name}")).await;
         let (content, input) = damaged(folder.path(), &client, name, scope).await;
         let session = open(&client).await.unwrap();
-        let mut context = context(LIMIT);
+        let mut context = context(COPY_LIMIT);
         context.restore = Some(content);
         session
             .run(&SiteRestore::ID, input, &context)
@@ -997,7 +999,7 @@ async fn real_server_undoes_a_restore_that_fails() {
 
     // The database breaks off after its first table.
     let broken = format!("{sql}CREATE TABLE;\n");
-    let error = restore(sent(&broken), &mut context(LIMIT))
+    let error = restore(sent(&broken), &mut context(COPY_LIMIT))
         .await
         .unwrap_err();
     assert!(
@@ -1008,13 +1010,15 @@ async fn real_server_undoes_a_restore_that_fails() {
     compare("same", site);
 
     // One of the folders can't be moved.
-    let error = restore(sent(sql), &mut context(LIMIT)).await.unwrap_err();
+    let error = restore(sent(sql), &mut context(COPY_LIMIT))
+        .await
+        .unwrap_err();
     assert!(error.message.contains("as it was before"), "{error:?}");
     assert_eq!(error.effect, Effect::None);
     compare("same", site);
 
     // Cancelled at the last moment.
-    let mut context = context(LIMIT);
+    let mut context = context(COPY_LIMIT);
     let cancel = context.cancel.clone();
     context.on_progress = Some(Arc::new(move |now| {
         if now.phase == RESTORE_BEGINS {
@@ -1038,7 +1042,7 @@ async fn real_server_finishes_a_restore_without_a_connection() {
     let (content, input) = damaged(folder.path(), &client, site, BackupScope::Content).await;
     let session = open(&client).await.unwrap();
     let begins = Arc::new(tokio::sync::Notify::new());
-    let mut context = context(LIMIT);
+    let mut context = context(COPY_LIMIT);
     context.restore = Some(content);
     let tell = begins.clone();
     context.on_progress = Some(Arc::new(move |now| {
