@@ -59,7 +59,7 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 | `crates/wpkeep-core` | Contracts and rules. Knows no protocol, storage or interface |
 | `crates/wpkeep-infra` | Storage, the operating system vault and logging |
 | `crates/wpkeep-ssh` | Connections over SSH. The only crate that knows the SSH library |
-| `crates/wpkeep-agent` | Signed requests to the agent over HTTPS |
+| `crates/wpkeep-agent` | Reads sites through the agent, with signed requests over HTTPS |
 | `crates/wpkeep-testkit` | Fakes and shared test suites |
 | `src-tauri` | App startup and the commands the interface may call |
 | `ui` | The interface. Colours and sizes are in `ui/src/tokens.css` |

@@ -144,6 +144,10 @@ impl AgentAddress {
         self.agent
     }
 
+    pub(crate) fn host(&self) -> &str {
+        self.url.host_str().unwrap_or_default()
+    }
+
     pub(crate) fn key(&self) -> &VerifyingKey {
         &self.key
     }

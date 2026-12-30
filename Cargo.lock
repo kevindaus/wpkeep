@@ -6159,6 +6159,7 @@ dependencies = [
  "url",
  "uuid",
  "wpkeep-core",
+ "wpkeep-testkit",
 ]
 
 [[package]]

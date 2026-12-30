@@ -6,14 +6,18 @@
  */
 
 const ALLOWED = [
-    'abs', 'array_filter', 'base64_decode', 'base64_encode', 'class_exists', 'clearstatcache', 'define',
-    'dirname', 'extension_loaded', 'fclose', 'file_exists', 'file_get_contents', 'file_put_contents',
-    'filesize', 'flock', 'fopen', 'ftruncate', 'fwrite', 'gmdate', 'hash', 'hash_equals', 'header',
-    'header_remove', 'http_response_code', 'implode', 'in_array', 'ini_set', 'intdiv', 'is_array', 'is_dir',
-    'is_file', 'is_int', 'is_string', 'json_decode', 'json_encode', 'mkdir', 'ob_end_clean', 'ob_get_level',
-    'ob_start', 'preg_match', 'rename', 'rewind', 'rtrim', 'scandir', 'sodium_crypto_sign_detached',
-    'sodium_crypto_sign_verify_detached', 'stream_get_contents', 'strlen', 'strncmp', 'strpos', 'strtolower',
-    'strtr', 'substr', 'time', 'trim', 'unlink',
+    'abs', 'array_filter', 'array_values', 'base64_decode', 'base64_encode', 'class_exists', 'clearstatcache',
+    'define', 'defined', 'dirname', 'error_get_last', 'extension_loaded', 'fclose', 'file_exists',
+    'file_get_contents', 'file_put_contents', 'filesize', 'flock', 'fopen', 'ftruncate', 'function_exists', 'fwrite',
+    'gmdate', 'hash', 'hash_equals', 'header', 'header_remove', 'headers_list', 'http_response_code', 'implode',
+    'in_array', 'ini_set', 'intdiv', 'is_array', 'is_dir', 'is_file', 'is_int', 'is_object', 'is_string',
+    'json_decode', 'json_encode', 'mkdir', 'ob_end_clean', 'ob_get_level', 'ob_start', 'preg_match',
+    'register_shutdown_function', 'rename', 'rewind', 'rtrim', 'scandir', 'sodium_crypto_sign_detached',
+    'sodium_crypto_sign_verify_detached', 'str_repeat', 'stream_get_contents', 'stripos', 'strlen', 'strncmp',
+    'strpos', 'strtolower', 'strtr', 'substr', 'time', 'trim', 'unlink', 'version_compare',
+    // WordPress
+    'get_option', 'get_plugins', 'get_site_transient', 'is_blog_installed', 'is_multisite', 'is_plugin_active',
+    'remove_action', 'wp_get_themes',
 ];
 
 /** @return string[] What is wrong with this code. */
@@ -51,7 +55,9 @@ function problems(string $code): array
             $say('uses a name that is not fixed');
         }
         // As in array_map('exec', ...).
-        if ($token->is(T_CONSTANT_ENCAPSED_STRING) && !$next?->is(T_DOUBLE_ARROW)) {
+        $isKey = $next?->is(T_DOUBLE_ARROW)
+            || $before?->is('[') && $next?->is(']') && ($tokens[$i - 2] ?? null)?->is([T_VARIABLE, ']']);
+        if ($token->is(T_CONSTANT_ENCAPSED_STRING) && !$isKey) {
             $text = ltrim(strtolower(trim($token->text, '\'"')), '\\');
             if (function_exists($text) && !in_array($text, ALLOWED, true)) {
                 $say("names the function $text");
@@ -75,6 +81,7 @@ $bad = [
     '(fn() => 1)();', '"exec"($a);', 'new $a();', '$a::run();', 'X::$a();', '$b->$a();', 'array_filter($a, "exec");',
     'call_user_func($a);', 'require $a;', 'require __DIR__ . $a;', 'include_once "a" . $b . ".php";', 'curl_init();',
     'assert($a);', '$$a = 1;', 'require X . strtolower("a");', 'fsockopen($a);',
+    '$a = ["exec"];',
 ];
 foreach ($bad as $code) {
     if (!problems("<?php $code")) {
