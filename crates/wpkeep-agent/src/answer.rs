@@ -54,7 +54,7 @@ struct Answer {
     ok: bool,
     output: Option<Value>,
     error: Option<ErrorCode>,
-    detail: Option<Problem>,
+    detail: Option<Value>,
 }
 
 /// Nothing in an answer counts until its signature is checked.
@@ -86,13 +86,13 @@ pub(crate) fn read(received: Received, from: &AgentAddress, nonce: &str) -> Resu
             error: Some(code),
             detail,
             ..
-        }) => Err(refusal(code, detail.as_ref())),
+        }) => Err(refusal(code, detail)),
         _ => Err(unreadable()),
     }
 }
 
 /// The agent understood the request and said no.
-fn refusal(code: ErrorCode, detail: Option<&Problem>) -> WpKeepError {
+fn refusal(code: ErrorCode, detail: Option<Value>) -> WpKeepError {
     let message = match code {
         ErrorCode::RateLimited => {
             "The agent had too many requests in the last minute. Try again in a minute."
@@ -106,10 +106,12 @@ fn refusal(code: ErrorCode, detail: Option<&Problem>) -> WpKeepError {
             )
             .with_action(UserAction::UpdateAgent);
         }
-        ErrorCode::WordpressError => match detail {
-            Some(problem) => return WpKeepError::harmless(code, problem.explain()),
-            None => return unreadable(),
-        },
+        ErrorCode::WordpressError => {
+            match detail.and_then(|text| Problem::deserialize(text).ok()) {
+                Some(problem) => return WpKeepError::harmless(code, problem.explain()),
+                None => return unreadable(),
+            }
+        }
         ErrorCode::IdentityMismatch => {
             return WpKeepError::harmless(
                 code,
@@ -118,9 +120,27 @@ fn refusal(code: ErrorCode, detail: Option<&Problem>) -> WpKeepError {
             .with_action(UserAction::ConfirmIdentity);
         }
         ErrorCode::FilesystemError => CANNOT_SAVE,
+        ErrorCode::UpdateFailed => {
+            let reason = detail.as_ref().and_then(|detail| detail["reason"].as_str());
+            not_updated(reason.unwrap_or_default())
+        }
         _ => return unreadable(),
     };
     WpKeepError::harmless(code, message)
+}
+
+fn not_updated(reason: &str) -> &'static str {
+    match reason {
+        "signature" => "The agent doesn't accept the signature of this update.",
+        "older" => "The agent already has this version, or a newer one.",
+        "expired" => "The agent's new version is too old to be installed. Update WPKeep first.",
+        "php" => "The agent's new version needs a newer PHP than this site has.",
+        "entry" => {
+            "This update can't replace the agent's main file. Remove the agent from the site and add it again."
+        }
+        "changed" => "The agent's new version didn't arrive in one piece. Try again.",
+        _ => "The agent didn't accept this update.",
+    }
 }
 
 const CANNOT_SAVE: &str =

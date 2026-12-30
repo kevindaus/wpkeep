@@ -43,6 +43,8 @@ use crate::{
     support::{TestKeys, TestSigner, app_key, own_key, vectors},
 };
 
+mod updates;
+
 struct Target {
     name: String,
     site: String,

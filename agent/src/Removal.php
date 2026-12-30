@@ -2,16 +2,9 @@
 
 namespace WPKeep\Agent;
 
-/** Takes the agent off the site. It deletes only files that it knows by name. */
+/** Takes the agent off the site. It deletes only its own files and folders. */
 final class Removal
 {
-    /** The code, with the entry file last. */
-    const FILES = [
-        '.htaccess', 'src/Agent.php', 'src/Operations.php', 'src/Pairing.php', 'src/PrivateFile.php', 'src/Refused.php',
-        'src/Removal.php', 'src/Request.php', 'src/Settings.php', 'src/Signing.php', 'src/State.php',
-        'src/WordPress.php', 'agent.php',
-    ];
-
     /**
      * From the first step on, this agent refuses every request, whether the
      * rest works or not. Answers whether nothing is left.
@@ -31,10 +24,14 @@ final class Removal
             return false;
         }
         $gone = $state->deleteAllBut(null);
-        foreach (self::FILES as $file) {
+        $update = new Update($folder, $state);
+        foreach (['incoming', 'previous', 'src'] as $version) {
+            $gone = $update->delete($version) && $gone;
+        }
+        // The entry file is last, so that nobody finds half an agent.
+        foreach (['.htaccess', 'agent.php'] as $file) {
             $gone = self::delete($folder . '/' . $file) && $gone;
         }
-        @rmdir($folder . '/src');
         return @rmdir($folder) && $gone;
     }
 

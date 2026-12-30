@@ -147,7 +147,19 @@ impl AgentClient {
 
     /// Asks once. The caller limits how long it may take.
     pub async fn send(&self, to: &AgentAddress, signer: &dyn Signer, call: &Call) -> Result<Value> {
-        let (received, nonce) = self.ask(to.place(), signer, call).await?;
+        self.send_to(to, None, signer, call).await
+    }
+
+    /// `version` is for an agent that is being updated, and says which of its
+    /// versions should answer.
+    pub(crate) async fn send_to(
+        &self,
+        to: &AgentAddress,
+        version: Option<&'static str>,
+        signer: &dyn Signer,
+        call: &Call,
+    ) -> Result<Value> {
+        let (received, nonce) = self.ask(to.place(), version, signer, call).await?;
         read(received, to, &nonce)
     }
 
@@ -155,16 +167,20 @@ impl AgentClient {
     pub(crate) async fn ask(
         &self,
         to: &AgentPlace,
+        version: Option<&'static str>,
         signer: &dyn Signer,
         call: &Call,
     ) -> Result<(Received, String)> {
         let now = OffsetDateTime::now_utc().unix_timestamp();
-        let sent = Sent::new(to, signer, body(call), now).await?;
+        let sent = Sent {
+            version,
+            ..Sent::new(to, signer, body(call), now).await?
+        };
         Ok((self.deliver(to, &sent).await?, sent.nonce))
     }
 
     pub(crate) async fn deliver(&self, to: &AgentPlace, sent: &Sent) -> Result<Received> {
-        let answer = self
+        let mut request = self
             .0
             .post(to.url.clone())
             .header("Content-Type", "application/json")
@@ -173,7 +189,11 @@ impl AgentClient {
             .header("X-WPKeep-Timestamp", sent.timestamp)
             .header("X-WPKeep-Nonce", &sent.nonce)
             .header("X-WPKeep-Signature", &sent.signature)
-            .body(sent.body.clone())
+            .body(sent.body.clone());
+        if let Some(version) = sent.version {
+            request = request.header("X-WPKeep-Version", version);
+        }
+        let answer = request
             .send()
             .await
             .map_err(|error| errors::no_answer(&error))?;
@@ -194,6 +214,7 @@ pub(crate) struct Sent {
     pub nonce: String,
     pub signature: String,
     pub body: Vec<u8>,
+    pub version: Option<&'static str>,
 }
 
 impl Sent {
@@ -231,6 +252,7 @@ impl Sent {
             nonce,
             signature,
             body,
+            version: None,
         })
     }
 }

@@ -8,7 +8,14 @@ final class Operations
     /** Until the user confirms the site, the agent does nothing else. */
     const BEFORE_PAIRING = ['pair.begin', 'pair.confirm', 'agent.revoke'];
     /** These need no permission. The rest is in the agent's settings. */
-    const ALWAYS = ['system.status', 'system.identify', 'pair.confirm', 'pair.rebind', 'agent.revoke'];
+    const ALWAYS = ['system.status', 'system.identify', 'pair.confirm', 'pair.rebind', 'agent.revoke', 'key.replace',
+        'update.begin', 'update.files', 'update.switch', 'update.undo', 'update.finish'];
+    /** What each one takes, all of it text except "files". The rest takes nothing. */
+    const INPUT = [
+        'key.replace' => ['newKey', 'proof'],
+        'update.begin' => ['list', 'signature'],
+        'update.files' => ['files'],
+    ];
     /** Allowed where the site isn't the one that the user confirmed. */
     const ON_ANOTHER_SITE = ['system.identify', 'pair.begin', 'pair.rebind'];
 
@@ -31,6 +38,12 @@ final class Operations
             case 'system.status 1':
             case 'pair.confirm 1':
             case 'agent.revoke 1':
+            case 'key.replace 1':
+            case 'update.begin 1':
+            case 'update.files 1':
+            case 'update.switch 1':
+            case 'update.undo 1':
+            case 'update.finish 1':
                 return '';
             case 'pair.begin 1':
             case 'pair.rebind 1':
@@ -46,8 +59,20 @@ final class Operations
         }
     }
 
-    /** @throws Refused if the agent can't save what it has to. */
-    public static function run(string $operation, Settings $settings, Pairing $pairing): array
+    public static function takes(string $operation, array $input): bool
+    {
+        $names = self::INPUT[$operation] ?? [];
+        foreach ($names as $name) {
+            $value = $input[$name] ?? null;
+            if ($name === 'files' ? !is_array($value) : !is_string($value)) {
+                return false;
+            }
+        }
+        return count($input) === count($names);
+    }
+
+    /** @throws Refused if the agent can't save what it has to, or an update isn't right. */
+    public static function run(string $operation, array $input, Settings $settings, Pairing $pairing, Update $update): array
     {
         switch ($operation) {
             case 'system.status':
@@ -67,6 +92,18 @@ final class Operations
                 return $site + self::introduce();
             case 'pair.confirm':
                 return ['paired' => $pairing->complete()];
+            case 'key.replace':
+                return ['offered' => self::offerKey($input, $settings, $pairing)];
+            case 'update.begin':
+                return $update->begin($input['list'], $input['signature']);
+            case 'update.files':
+                return $update->save($input['files']);
+            case 'update.switch':
+                return $update->switch();
+            case 'update.undo':
+                return $update->undo();
+            case 'update.finish':
+                return $update->finish();
             case 'system.info':
                 return self::info();
             case 'plugins.list':
@@ -79,6 +116,18 @@ final class Operations
             default:
                 throw new \LogicException();
         }
+    }
+
+    /** WPKeep has to prove that it holds the new key. */
+    private static function offerKey(array $input, Settings $settings, Pairing $pairing): bool
+    {
+        $key = Signing::decode($input['newKey']);
+        $text = Signing::keyText($settings->agent, $input['newKey']);
+        if (trim($key, "\0") === '' || !Signing::verify(Signing::decode($input['proof']), $text, $key)) {
+            return false;
+        }
+        $pairing->offerKey($key);
+        return true;
     }
 
     /** The values are the same as over SSH, or WPKeep would see two sites. */

@@ -26,7 +26,7 @@ macro_rules! code {
 }
 
 /// The same on every site.
-const CODE: [(&str, &str); 13] = code![
+pub(crate) const CODE: [(&str, &str); 17] = code![
     ".htaccess",
     "agent.php",
     "src/Agent.php",
@@ -34,12 +34,16 @@ const CODE: [(&str, &str); 13] = code![
     "src/Pairing.php",
     "src/PrivateFile.php",
     "src/Refused.php",
+    "src/Release.php",
+    "src/ReleaseKeys.php",
     "src/Removal.php",
     "src/Request.php",
     "src/Settings.php",
     "src/Signing.php",
     "src/State.php",
+    "src/Update.php",
     "src/WordPress.php",
+    "src/start.php",
 ];
 
 /// An agent that isn't on its site yet.
@@ -52,17 +56,29 @@ pub struct NewAgent {
     pub key: SecretBytes,
 }
 
+/// A key that requests are signed with.
+#[derive(Debug)]
+pub struct NewKey {
+    pub secret: SecretBytes,
+    pub public: [u8; 32],
+}
+
+pub fn new_key() -> Result<NewKey> {
+    let secret = SecretBytes::new(random::<32>()?.to_vec());
+    let seed = secret.expose().try_into().map_err(|_| no_random())?;
+    let public = SigningKey::from_bytes(seed).verifying_key().to_bytes();
+    Ok(NewKey { secret, public })
+}
+
 /// The agent refuses everything if it isn't paired within a day from `now`.
 pub fn new_agent(now: OffsetDateTime) -> Result<NewAgent> {
-    let key = SecretBytes::new(random::<32>()?.to_vec());
-    let seed = key.expose().try_into().map_err(|_| no_random())?;
-    let public = SigningKey::from_bytes(seed).verifying_key();
+    let key = new_key()?;
     let agent_id = AgentId::random();
     let name: String = random::<8>()?.iter().map(|b| format!("{b:02x}")).collect();
 
     let config = json!({
         "agent": agent_id,
-        "appKey": encode(public.as_bytes()),
+        "appKey": encode(&key.public),
         "grants": [SystemInfo::ID, PluginsList::ID, ThemesList::ID, SiteCheck::ID],
         "made": now.unix_timestamp(),
     });
@@ -80,7 +96,7 @@ pub fn new_agent(now: OffsetDateTime) -> Result<NewAgent> {
             folder: format!("wpkeep-agent-{name}"),
             files,
         },
-        key,
+        key: key.secret,
     })
 }
 
@@ -129,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn every_file_of_the_code_is_loaded_shipped_and_removed() {
+    fn every_file_of_the_code_is_loaded_and_shipped() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agent");
         let mut there = BTreeSet::from([".htaccess".to_owned(), "agent.php".to_owned()]);
         for file in fs::read_dir(folder.join("src")).unwrap() {
@@ -140,13 +156,15 @@ mod tests {
         assert_eq!(shipped, there);
 
         let read = |file| fs::read_to_string(folder.join(file)).unwrap();
-        let (entry, removal) = (read("agent.php"), read("src/Removal.php"));
+        let start = read("src/start.php");
         for file in shipped {
-            assert!(removal.contains(&format!("'{file}'")), "{file}");
-            assert!(
-                !file.starts_with("src/") || entry.contains(&format!("'/{file}'")),
-                "{file}"
-            );
+            let Some(name) = file
+                .strip_prefix("src/")
+                .filter(|name| *name != "start.php")
+            else {
+                continue;
+            };
+            assert!(start.contains(&format!("'/{name}'")), "{file}");
         }
         assert!(read("src/PrivateFile.php").contains(GUARD.trim_end()));
     }

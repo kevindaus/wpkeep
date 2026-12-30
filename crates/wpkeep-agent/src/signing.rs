@@ -33,6 +33,11 @@ impl Request<'_> {
     }
 }
 
+/// What a new key of WPKeep's signs, to prove that WPKeep has it.
+pub fn key_text(agent: AgentId, key: &str) -> String {
+    format!("WPKEEP-KEY-V1\n{agent}\n{key}")
+}
+
 /// Whether this agent gave this answer to this request.
 pub fn is_answer(
     key: &VerifyingKey,

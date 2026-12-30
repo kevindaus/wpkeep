@@ -76,7 +76,7 @@ final class WordPress
         $_SERVER['QUERY_STRING'] = '';
         $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = $folder . 'index.php';
         $_SERVER['SCRIPT_FILENAME'] = WPKEEP_SITE . '/index.php';
-        foreach (['PROTOCOL', 'AGENT', 'TIMESTAMP', 'NONCE', 'SIGNATURE'] as $name) {
+        foreach (['PROTOCOL', 'AGENT', 'TIMESTAMP', 'NONCE', 'SIGNATURE', 'VERSION'] as $name) {
             unset($_SERVER['HTTP_X_WPKEEP_' . $name]);
         }
         unset($_SERVER['CONTENT_TYPE'], $_SERVER['CONTENT_LENGTH'], $_SERVER['HTTP_CONTENT_TYPE']);

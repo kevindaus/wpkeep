@@ -16,6 +16,8 @@ final class Request
     public $nonce;
     /** @var string */
     public $body;
+    /** @var string The key it was signed with. */
+    public $key;
 
     /** @param array $server What the web server says about the request. */
     public static function check(array $server, Settings $settings, State $state): self
@@ -56,7 +58,13 @@ final class Request
         }
         $request->body = $body;
         $text = Signing::requestText('POST', $path, $settings->agent, $timestamp, $request->nonce, $body);
-        if (!Signing::verify($signature, $text, $settings->appKey)) {
+        foreach ($settings->appKeys as $key) {
+            if (Signing::verify($signature, $text, $key)) {
+                $request->key = $key;
+                break;
+            }
+        }
+        if ($request->key === null) {
             throw new Refused('signature');
         }
 

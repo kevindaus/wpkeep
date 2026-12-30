@@ -8,8 +8,15 @@ namespace WPKeep\Agent;
  */
 final class Pairing
 {
+    /** How long a new key waits for its first use. */
+    const KEY_SECONDS = 600;
+
     /** @var State */
     private $state;
+    /** @var string|null WPKeep's key, if it isn't the one in the settings any more. */
+    private $appKey;
+    /** @var array|null A new key of WPKeep's, and until when it may take over. */
+    private $nextKey;
     /** @var string|null The key this agent signs its answers with. */
     private $secretKey;
     /** @var array|null The site's address and database, once they are known. */
@@ -24,8 +31,38 @@ final class Pairing
         if ($saved !== null) {
             $this->secretKey = Settings::key($saved, 'secretKey', Signing::SECRET_KEY_BYTES);
             $this->site = is_array($saved['site'] ?? null) ? $saved['site'] : null;
+            $this->appKey = isset($saved['appKey']) ? Settings::key($saved, 'appKey', Signing::PUBLIC_KEY_BYTES) : null;
+            $next = $saved['nextKey'] ?? null;
+            if (is_array($next) && is_int($next['until'] ?? null) && time() <= $next['until']) {
+                $this->nextKey = $next;
+            }
             $this->complete = ($saved['paired'] ?? null) === true && $this->site !== null;
         }
+    }
+
+    /** @return string[] */
+    public function appKeys(string $first): array
+    {
+        $keys = [$this->appKey ?? $first];
+        if ($this->nextKey !== null) {
+            $keys[] = Settings::key($this->nextKey, 'newKey', Signing::PUBLIC_KEY_BYTES);
+        }
+        return $keys;
+    }
+
+    /** The old key works until WPKeep uses the new one. */
+    public function offerKey(string $key): void
+    {
+        $this->nextKey = ['newKey' => Signing::encode($key), 'until' => time() + self::KEY_SECONDS];
+        $this->save();
+    }
+
+    /** WPKeep has the new key, so the old one ends. */
+    public function useKey(string $key): void
+    {
+        $this->appKey = $key;
+        $this->nextKey = null;
+        $this->save();
     }
 
     /** Whether the user confirmed that this is the right site. */
@@ -96,6 +133,8 @@ final class Pairing
             'secretKey' => Signing::encode((string) $this->secretKey),
             'site' => $this->site,
             'paired' => $this->complete,
+            'appKey' => $this->appKey === null ? null : Signing::encode($this->appKey),
+            'nextKey' => $this->nextKey,
         ]);
     }
 }

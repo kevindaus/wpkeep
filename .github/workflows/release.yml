@@ -41,6 +41,8 @@ jobs:
             exit 1
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
+      # The app puts the agent on sites. See docs/agent-releases.md.
+      - run: cargo run --package wpkeep-agent --locked --bin agent-release -- check
 
   # This runs the build scripts of every dependency, so it gets no secret.
   build:

@@ -19,6 +19,10 @@ final class Agent
     private $operation = '';
     /** @var string */
     private $run = '';
+    /** @var array */
+    private $input = [];
+    /** @var Update */
+    private $update;
     /** @var bool */
     private $answered = false;
     /** @var string|null Memory for the last words after PHP ran out of it. */
@@ -28,6 +32,7 @@ final class Agent
     {
         $this->folder = $folder;
         $this->state = new State($folder);
+        $this->update = new Update($folder, $this->state);
     }
 
     /** Returns only if WordPress has to start now. */
@@ -41,6 +46,10 @@ final class Agent
             $withinLimit = $this->state->withinLimit();
             // Makes one for the first request, so that its answer is signed.
             $this->pairing->secretKey();
+            if ($this->request->key !== $this->settings->appKeys[0]) {
+                $this->pairing->useKey($this->request->key);
+            }
+            $this->update->tidy();
         } catch (\Throwable $error) {
             // A mistake in the agent must never let a request through either.
             $this->state->log('refused: ' . ($error instanceof Refused ? $error->getMessage() : 'error'));
@@ -70,10 +79,10 @@ final class Agent
             // WPKeep and the agent have different versions.
             $this->fail('AGENT_INCOMPATIBLE');
         }
-        // No operation takes any input yet.
-        if ($asked['input'] !== []) {
+        if (!Operations::takes($operation, $asked['input'])) {
             $this->fail('INVALID_INPUT');
         }
+        $this->input = $asked['input'];
         if ($operation === 'agent.revoke') {
             $this->remove();
         }
@@ -120,9 +129,12 @@ final class Agent
     private function run(): void
     {
         try {
-            $output = Operations::run($this->operation, $this->settings, $this->pairing);
+            $output = Operations::run($this->operation, $this->input, $this->settings, $this->pairing, $this->update);
         } catch (Refused $error) {
-            $this->fail('FILESYSTEM_ERROR');
+            if ($error->cannotSave) {
+                $this->fail('FILESYSTEM_ERROR');
+            }
+            $this->fail('UPDATE_FAILED', ['reason' => $error->getMessage()]);
         }
         $this->succeed($output);
     }

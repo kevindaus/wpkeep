@@ -3,13 +3,17 @@
  * The WPKeep Agent. It lets the WPKeep app on its owner's computer read this
  * WordPress site, over signed requests. See
  * https://github.com/kevindaus/wpkeep/tree/main/agent
+ *
+ * This file only picks the version to run. No update ever changes it, so it
+ * can always bring the old version back.
  */
 
 namespace WPKeep\Agent;
 
-define('WPKEEP_AGENT_VERSION', '0.1.0');
 // The folder that holds WordPress, which this one was put in.
 define('WPKEEP_SITE', dirname(__DIR__));
+// How long a new version may be tried, and an old one brought back.
+define('WPKEEP_TRIAL_SECONDS', 3600);
 
 ini_set('display_errors', '0');
 // Nothing that plugins or PHP print may reach the answer.
@@ -17,22 +21,23 @@ ob_start(static function () {
     return '';
 });
 
-require __DIR__ . '/src/Refused.php';
-require __DIR__ . '/src/PrivateFile.php';
-require __DIR__ . '/src/Settings.php';
-require __DIR__ . '/src/State.php';
-require __DIR__ . '/src/Pairing.php';
-require __DIR__ . '/src/Removal.php';
-require __DIR__ . '/src/Signing.php';
-require __DIR__ . '/src/Request.php';
-require __DIR__ . '/src/WordPress.php';
-require __DIR__ . '/src/Operations.php';
-require __DIR__ . '/src/Agent.php';
+/** After this time, only the current version can be reached. */
+function isRecent(string $version): bool
+{
+    return is_dir(__DIR__ . '/' . $version)
+        && abs(time() - (int) filemtime(__DIR__ . '/' . $version)) < WPKEEP_TRIAL_SECONDS;
+}
 
-$wpkeepAgent = new Agent(__DIR__);
-// Ends here unless the request is genuine and needs WordPress.
-$wpkeepAgent->receive();
-// Here and not in a function, because plugins expect their variables to be
-// global.
-require WPKEEP_SITE . '/wp-load.php';
-$wpkeepAgent->finish();
+// Each version checks the request itself. The header is only a choice between
+// versions that were signed by the maker of WPKeep.
+$wpkeepVersion = (string) ($_SERVER['HTTP_X_WPKEEP_VERSION'] ?? '');
+if ($wpkeepVersion === 'incoming' && isRecent('incoming')) {
+    require __DIR__ . '/incoming/start.php';
+} elseif ($wpkeepVersion === 'previous' && isRecent('previous')) {
+    require __DIR__ . '/previous/start.php';
+} elseif (is_file(__DIR__ . '/src/start.php')) {
+    require __DIR__ . '/src/start.php';
+} else {
+    // The server stopped in the middle of an update.
+    require __DIR__ . '/previous/start.php';
+}

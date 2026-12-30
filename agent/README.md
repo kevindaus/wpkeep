@@ -12,21 +12,25 @@ It needs PHP 7.4, WordPress 6.0 or newer, and HTTPS. It checks signatures with P
 - It works for the site that the user agreed to. After a change of address or database it only says who it is.
 - Private files start with a line that stops PHP. The agent reads them as text and never runs them.
 - An error's text stays on the server, because it can hold passwords. The app gets a reason from a fixed list.
+- The only code that the agent writes is its own newer version, and only if its maker signed it. [Agent releases](../docs/agent-releases.md) says how.
 - The agent calls only the functions listed in `tests/forbidden.php`. Adding one there is a security decision.
 
-[ADR 23](../docs/adr/0023-agent-requests.md) has the reasons. [ADR 24](../docs/adr/0024-reading-through-the-agent.md) says how it starts WordPress, and [ADR 25](../docs/adr/0025-installing-the-agent.md) how it is installed, paired and removed.
+[ADR 23](../docs/adr/0023-agent-requests.md) has the reasons. [ADR 24](../docs/adr/0024-reading-through-the-agent.md) says how it starts WordPress, and [ADR 25](../docs/adr/0025-installing-the-agent.md) how it is installed, paired and removed. [ADR 26](../docs/adr/0026-agent-updates.md) covers updates and new keys.
 
 ## Files on a site
 
 | File | Holds |
 |---|---|
-| `agent.php`, `src/` | The code, the same on every site |
+| `agent.php` | Picks the version to run. No update changes it |
+| `src/` | The code, the same on every site |
+| `incoming/`, `previous/` | Only during an update: the new version while it is tried, and the old one |
 | `config.php` | The agent's ID, the app's public key, which operations are allowed, and when it was made |
 | `keys.php` | The key that the agent signs its answers with, and the site it was paired with |
 | `rate.php`, `agent-log.php`, `nonces/` | The request limit, a log, and requests seen in the last five minutes |
+| `update.php` | Only during an update: the signed list of its files |
 | `revoked.php` | Only there if the agent was removed and couldn't delete itself. It refuses everything |
 
-All but the first two are in `<agent folder>-private` beside the website's folder, or in `state/` where the host doesn't allow that.
+From `keys.php` on, they are in `<agent folder>-private` beside the website's folder, or in `state/` where the host doesn't allow that.
 
 ## Tests
 

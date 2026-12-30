@@ -4,3 +4,4 @@ crates/wpkeep-ssh/tests/keys/* -text
 crates/wpkeep-ssh/src/*.rs text eol=lf
 # The agent's files are compared by hash.
 agent/** text eol=lf
+crates/wpkeep-agent/tests/release/* text eol=lf
