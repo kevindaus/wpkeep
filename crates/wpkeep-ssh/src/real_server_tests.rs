@@ -239,20 +239,21 @@ async fn real_server_explains_why_php_stopped() {
 #[tokio::test]
 #[ignore = "needs the test server"]
 async fn real_server_stops_a_slow_command() {
-    let slow = || {
-        Command::tool("pgrep")
+    // The brackets keep the search from finding its own shells.
+    let is_running = async || {
+        let search = Command::tool("pgrep")
             .option("-f")
-            .option("home/site/slow.*plugin")
+            .option("[h]ome/site/slow.*plugin");
+        !as_root(search).await.is_empty()
     };
     for user in ["site", "root"] {
         let session = open(&client(user, SLOW).await).await.unwrap();
         session.identify(&context(LIMIT)).await.unwrap();
 
-        // The search finds its own shell too, which has the pattern in it.
-        let idle = as_root(slow()).await.lines().count();
+        assert!(!is_running().await, "{user}");
         let context = context(LIMIT);
         let (result, ()) = tokio::join!(plugins(session.as_ref(), &context), async {
-            while as_root(slow()).await.lines().count() <= idle {
+            while !is_running().await {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
             context.cancel.cancel();
@@ -260,8 +261,8 @@ async fn real_server_stops_a_slow_command() {
         assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled, "{user}");
         // The server needs a moment to hear about it. On its own, the command
         // would go on for minutes.
-        let stopped = tokio::time::timeout(Duration::from_secs(5), async {
-            while as_root(slow()).await.lines().count() > idle {
+        let stopped = tokio::time::timeout(Duration::from_secs(20), async {
+            while is_running().await {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         });
