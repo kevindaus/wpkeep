@@ -4,6 +4,7 @@ import type { SiteBackupView } from "./generated/SiteBackupView";
 import type { SiteView } from "./generated/SiteView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { Theme } from "./generated/Theme";
+import type { UptimeView } from "./generated/UptimeView";
 import { needsAttention } from "./words";
 
 /** What a site had when WPKeep last read it. */
@@ -18,7 +19,16 @@ export interface Software {
 }
 
 /** Without `software`, nobody knows what the site has. */
-export type ListedSite = SiteView & { software?: Software; backup?: SiteBackupView };
+export type ListedSite = SiteView & {
+  software?: Software;
+  backup?: SiteBackupView;
+  /** Nothing for a site that is paused or wasn't checked yet. */
+  uptime?: UptimeView;
+};
+
+/** The connection, WordPress or the website itself has a problem. */
+export const hasProblem = ({ status, software, uptime }: ListedSite) =>
+  needsAttention(status) || Boolean(software?.problem) || uptime?.state === "down";
 
 const PREFIXES = ["plugin", "theme", "tag", "category"] as const;
 type Prefix = (typeof PREFIXES)[number];
@@ -122,7 +132,7 @@ export const lacksBackup = ({ backup }: ListedSite) =>
   (backup.last_at === null || Date.now() - Date.parse(backup.last_at) > RECENT);
 
 function hasChip(site: ListedSite, chip: Chip): boolean {
-  if (chip.kind === "attention") return needsAttention(site.status) || Boolean(site.software?.problem);
+  if (chip.kind === "attention") return hasProblem(site);
   if (chip.kind === "updates") return updatesOf(site) > 0;
   if (chip.kind === "no_backup") return lacksBackup(site);
   if (chip.kind === "tag") return site.tags.includes(chip.value);

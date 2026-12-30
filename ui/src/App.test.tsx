@@ -7,6 +7,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import type { SiteBackupView } from "./generated/SiteBackupView";
 import type { SiteView } from "./generated/SiteView";
+import type { UptimeView } from "./generated/UptimeView";
 
 afterEach(async () => {
   cleanup();
@@ -61,6 +62,7 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
     software_list: () => [],
     backup_list: () => [],
     backup_overview: () => [],
+    uptime_list: () => [],
     backup_start: (args) => `backup of ${(args as { site: string }).site}`,
     backup_wait: () => null,
     recovery_code: () => ({ code: "AAAA-BBBB", is_saved: true }),
@@ -1113,4 +1115,58 @@ test("adds a site on a server that is typed in the search", async () => {
   expect(((await screen.findByLabelText("Server")) as HTMLInputElement).value).toBe("ssh.example.com");
   expect((screen.getByLabelText("Port") as HTMLInputElement).value).toBe("2222");
   expect((screen.getByLabelText("User name") as HTMLInputElement).value).toBe("bakery");
+});
+
+const uptime = (site: string, state: UptimeView["state"], problem: string | null): UptimeView => ({
+  site,
+  state,
+  problem,
+  since: "2026-12-29T04:00:00Z",
+  checked_at: "2026-12-30T04:00:00Z",
+});
+
+test("points out a website that is down, and not one that nobody is sure about", async () => {
+  let list = [uptime("site-1", "up", null), uptime("site-2", "unclear", "It refused the check.")];
+  core({
+    site_list: () => [site, { ...site, id: "site-2", name: "Cycles" }],
+    uptime_list: () => list,
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Cycles/ }));
+  await screen.findByText(/can't tell if the website is up\. It refused the check\./);
+  expect(screen.getByRole("button", { name: "Attention 0" })).toBeTruthy();
+
+  list = [uptime("site-1", "down", "Visitors see an error."), uptime("site-2", "up", null)];
+  await emit("uptime-changed");
+  fireEvent.click(await screen.findByRole("button", { name: "Attention 1" }));
+  const card = screen.getByRole("listitem", { name: "Bakery" });
+  expect(within(card).getByText("Website is down").title).toBe("Visitors see an error.");
+  expect(screen.queryByRole("listitem", { name: "Cycles" })).toBeNull();
+});
+
+test("checks one website when asked", async () => {
+  let list: UptimeView[] = [];
+  let finish = () => {};
+  const calls = core({
+    uptime_list: () => list,
+    uptime_check: () => new Promise<void>((resolve) => (finish = resolve)),
+  });
+  await openBakery();
+  const website = within(screen.getByRole("region", { name: "Website" }));
+  expect(website.getByText(/hasn't checked yet/)).toBeTruthy();
+  fireEvent.click(website.getByRole("button", { name: "Check website" }));
+  expect((await website.findByRole<HTMLButtonElement>("button", { name: "Checking…" })).disabled).toBe(true);
+  expect(calls).toContainEqual(["uptime_check", { site: "site-1" }]);
+
+  list = [uptime("site-1", "down", "Its server can't be reached.")];
+  await emit("uptime-changed");
+  finish();
+  expect((await website.findByRole("alert")).textContent).toContain("Its server can't be reached.");
+  await website.findByRole("button", { name: "Check website" });
+});
+
+test("doesn't offer to check a paused website", async () => {
+  core({ site_list: () => [{ ...site, paused: true, status: "paused" }] });
+  await openBakery();
+  expect(screen.queryByRole("region", { name: "Website" })).toBeNull();
 });
