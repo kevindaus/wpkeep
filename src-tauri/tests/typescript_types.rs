@@ -17,7 +17,7 @@ use wpkeep_core::{
     operations::{
         PhpSource, Plugin, PluginsActivateInput, PluginsDeactivateInput, PluginsListOutput,
         PluginsSwitchOutput, SiteCheckOutput, SystemInfoOutput, Theme, ThemeState,
-        ThemesActivateInput, ThemesListOutput,
+        ThemesActivateInput, ThemesListOutput, UpdateInput,
     },
 };
 
@@ -76,4 +76,5 @@ fn generated_types_are_current() {
     check::<PluginsSwitchOutput>();
     check::<SiteCheckOutput>();
     check::<ThemesActivateInput>();
+    check::<UpdateInput>();
 }

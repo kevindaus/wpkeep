@@ -39,7 +39,7 @@ impl Validate for UpdateInput {
 impl Operation for Update {
     type Input = UpdateInput;
     type Output = NoInput;
-    const ID: OperationId = OperationId::from_static("plugins.update");
+    const ID: OperationId = OperationId::from_static("example.update");
     const VERSION: u32 = 1;
     const RISK: Risk = Risk::Change;
     const TIMEOUT: Duration = Duration::from_secs(300);
@@ -50,7 +50,7 @@ impl Operation for Update {
     const RECONCILE: Option<OperationId> = Some(PluginsList::ID);
 
     fn requires() -> Vec<CapabilityId> {
-        vec![CapabilityId::from_static("plugins.update")]
+        vec![CapabilityId::from_static("example.update")]
     }
 }
 

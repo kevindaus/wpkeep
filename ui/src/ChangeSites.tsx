@@ -30,6 +30,7 @@ const rank = ({ state, problem }: Row) =>
   problem ? 0 : state === "failed" || state === "unsure" ? 1 : 2;
 
 const names = {
+  update: { ask: "Update", done: "Updated" },
   activate: { ask: "Activate", done: "Activated" },
   deactivate: { ask: "Deactivate", done: "Deactivated" },
 };
@@ -76,7 +77,12 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
             Shops, forms and security plugins stop working until they are activated again.
           </p>
         )}
-        {change.target !== "all" && change.target.kind === "theme" && tasks.length > 0 && (
+        {change.verb === "update" && tasks.length > 0 && (
+          <p className="warning">
+            WPKeep makes no backup yet, and an update can't be undone. Make sure you have a backup.
+          </p>
+        )}
+        {change.verb === "activate" && change.target.kind === "theme" && tasks.length > 0 && (
           <p className="warning">
             The sites will look different. Menus and widgets may need to be placed again, even
             after going back.

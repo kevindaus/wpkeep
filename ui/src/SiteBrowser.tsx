@@ -38,6 +38,13 @@ interface Props {
   children: ReactNode;
 }
 
+/** WordPress can't switch a theme off, only use another one. */
+const verbs = {
+  plugin: ["update", "activate", "deactivate"],
+  theme: ["update", "activate"],
+} as const;
+const verbNames = { update: "Update", activate: "Activate", deactivate: "Deactivate" };
+
 type Panel = "add" | { change: string } | { label: Search } | { act: Change; sites: ListedSite[] };
 
 /** The list of sites, with everything that helps to find one. */
@@ -102,7 +109,7 @@ export function SiteBrowser({
   /** The number is how many of the selected sites it would change. */
   function action(act: Change, name: string) {
     const uses = selected.filter((site) => "goal" in plan(site, act)).length;
-    const label = [act.verb === "activate" ? "Activate" : "Deactivate", name].filter(Boolean);
+    const label = [verbNames[act.verb], name].filter(Boolean);
     return (
       <button
         key={label.join(" ") + JSON.stringify(act.target)}
@@ -209,7 +216,7 @@ export function SiteBrowser({
           <div className="selection" role="region" aria-label="Selected sites">
             <strong>{selected.length} selected</strong>
             {software.map((chip) =>
-              (chip.kind === "plugin" ? (["activate", "deactivate"] as const) : (["activate"] as const)).map(
+              verbs[chip.kind].map(
                 (verb) => action({ verb, target: chip }, software.length > 1 ? chip.label : ""),
               ),
             )}

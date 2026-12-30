@@ -346,6 +346,67 @@ impl Operation for ThemesActivate {
     }
 }
 
+/// Updates one plugin, active or not.
+pub struct PluginsUpdate;
+
+/// Updates one theme, active or not.
+pub struct ThemesUpdate;
+
+/// Refuses, and changes nothing, unless the site has the one version and
+/// offers the other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct UpdateInput {
+    /// The plugin's file or the theme's folder.
+    pub name: String,
+    /// Empty if it doesn't give its version.
+    pub from: String,
+    pub to: String,
+}
+
+impl Validate for UpdateInput {
+    fn validate(&self) -> Result<(), String> {
+        argument("name", &self.name)?;
+        if !self.from.is_empty() {
+            short_text("version", &self.from, 64)?;
+        }
+        short_text("version", &self.to, 64)
+    }
+}
+
+impl Operation for PluginsUpdate {
+    type Input = UpdateInput;
+    type Output = NoInput;
+
+    const ID: OperationId = OperationId::from_static("plugins.update");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Change;
+    const TIMEOUT: Duration = CHANGE_LIMIT;
+    const RETRY: RetryPolicy = ONCE;
+    const RECONCILE: Option<OperationId> = Some(PluginsList::ID);
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("plugins.update")]
+    }
+}
+
+impl Operation for ThemesUpdate {
+    type Input = UpdateInput;
+    type Output = NoInput;
+
+    const ID: OperationId = OperationId::from_static("themes.update");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Change;
+    const TIMEOUT: Duration = CHANGE_LIMIT;
+    const RETRY: RetryPolicy = ONCE;
+    const RECONCILE: Option<OperationId> = Some(ThemesList::ID);
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("themes.update")]
+    }
+}
+
 fn plugin_files(files: &[String]) -> Result<(), String> {
     if files.is_empty() || files.len() > MOST_PLUGINS {
         return Err("name at least one plugin, and not too many".to_owned());
@@ -403,5 +464,13 @@ mod tests {
         };
         assert!(theme("hello-elementor").validate().is_ok());
         assert!(theme("--all").validate().is_err());
+
+        let update = |name: &str, from: &str, to: &str| {
+            let [name, from, to] = [name, from, to].map(str::to_owned);
+            UpdateInput { name, from, to }.validate()
+        };
+        assert!(update("a/a.php", "", "2.0").is_ok());
+        assert!(update("a/a.php", "1.0", "").is_err());
+        assert!(update("--all", "1.0", "2.0").is_err());
     }
 }
