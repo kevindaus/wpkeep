@@ -129,7 +129,7 @@ impl Drop for ConnectionManager {
 }
 
 impl ConnectionManager {
-    /// Reads the stored sites. Call [`Self::connect_all`] to connect them.
+    /// Reads the stored sites. Nothing connects until the user asks for it.
     pub async fn load(services: Services) -> Result<Self> {
         let mut adapters = BTreeMap::new();
         for adapter in services.adapters {
@@ -166,11 +166,17 @@ impl ConnectionManager {
         })
     }
 
-    /// Connects every site that is not paused, except profiles that wait for
-    /// the user. Repeating a rejected login could lock the account.
-    pub fn connect_all(&self) {
-        self.inner.start_where(|_, profile| {
-            profile.state != ProfileState::ActionNeeded || waits_for_vault(profile)
+    /// Connects a site that the user opened, unless it is paused. Leaves out
+    /// profiles that work already, and those that wait for the user, because
+    /// repeating a rejected login could lock the account.
+    pub fn connect(&self, site: SiteId) {
+        self.inner.start_where(|of, profile| {
+            of == site
+                && match profile.state {
+                    ProfileState::Ok => false,
+                    ProfileState::ActionNeeded => waits_for_vault(profile),
+                    _ => true,
+                }
         });
     }
 

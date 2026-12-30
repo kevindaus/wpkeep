@@ -1,19 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { appInfo, errorMessage, onSitesChanged, siteAdd, siteList, vaultStatus } from "./core";
+import { appInfo, errorMessage, onSitesChanged, siteConnect, siteList, vaultStatus } from "./core";
 import type { AppInfo } from "./generated/AppInfo";
 import type { SiteView } from "./generated/SiteView";
 import type { VaultView } from "./generated/VaultView";
-import { SiteCard } from "./SiteCard";
-import { SiteEditor } from "./SiteEditor";
+import { everything, onlyChip } from "./search";
+import { SiteBrowser } from "./SiteBrowser";
+import { SitePage } from "./SitePage";
+import { TabBar } from "./TabBar";
 import { Updates } from "./Updates";
+import { useAction } from "./useAction";
+import { useTabs } from "./useTabs";
 import { VaultGate } from "./VaultGate";
 
 export function App() {
   const [info, setInfo] = useState<AppInfo>();
   const [vault, setVault] = useState<VaultView>();
   const [sites, setSites] = useState<SiteView[]>();
-  const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState(everything);
+  const tabs = useTabs();
+  const { error, run } = useAction();
   const [failure, setFailure] = useState<string>();
 
   const fail = useCallback((error: unknown) => setFailure(errorMessage(error)), []);
@@ -37,7 +43,7 @@ export function App() {
 
   if (failure) {
     return (
-      <main>
+      <main className="failure">
         <h1>WPKeep</h1>
         <p role="alert">{failure}</p>
         {info?.updates && <Updates />}
@@ -45,31 +51,48 @@ export function App() {
     );
   }
 
+  // A tab can wait for a site that was just added, or outlive a removed one.
+  const opened = tabs.open.flatMap((id) => sites?.find((site) => site.id === id) ?? []);
+  const active = opened.find((site) => site.id === tabs.active)?.id;
+
+  function open(id: string) {
+    tabs.show(id);
+    const status = sites?.find((site) => site.id === id)?.status;
+    if (status === "registered" || status === "offline") void run(() => siteConnect(id));
+  }
+
   return (
-    <main>
-      <header className="row">
-        <h1>Sites</h1>
-        {!adding && <button onClick={() => setAdding(true)}>Add site</button>}
-      </header>
-
+    <div className="app">
+      <TabBar sites={opened} active={active} onOpen={tabs.show} onClose={tabs.close} />
       {vault && <VaultGate vault={vault} onChange={readVault} />}
-      {adding && (
-        <SiteEditor others={sites ?? []} save={siteAdd} onClose={() => setAdding(false)} />
-      )}
+      {error && <p role="alert">{error}</p>}
 
-      {sites?.length === 0 && !adding && <p>No sites yet. Add your first one.</p>}
-      <ul>
-        {sites?.map((site) => (
-          <SiteCard
-            key={site.id}
-            site={site}
-            others={sites.filter((other) => other.id !== site.id)}
-            kinds={info?.connection_kinds ?? []}
-          />
-        ))}
-      </ul>
-      {info && <footer>WPKeep {info.version}</footer>}
-      {info?.updates && <Updates />}
-    </main>
+      {sites && (
+        <SiteBrowser
+          sites={sites}
+          search={search}
+          onSearch={setSearch}
+          onOpen={open}
+          onAdded={tabs.show}
+          hidden={active !== undefined}
+        >
+          {info && <p>WPKeep {info.version}</p>}
+          {info?.updates && <Updates />}
+        </SiteBrowser>
+      )}
+      {opened.map((site) => (
+        <SitePage
+          key={site.id}
+          site={site}
+          others={sites?.filter((other) => other.id !== site.id) ?? []}
+          kinds={info?.connection_kinds ?? []}
+          hidden={site.id !== active}
+          onFind={(chip) => {
+            setSearch(onlyChip(chip));
+            tabs.show();
+          }}
+        />
+      ))}
+    </div>
   );
 }

@@ -7,6 +7,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "site_list",
     "site_add",
     "site_update",
+    "site_connect",
     "site_pause",
     "site_remove",
     "profile_add",

@@ -1,160 +1,58 @@
-import { type ComponentProps, useEffect, useState } from "react";
-
-import {
-  operationCancel,
-  pluginsList,
-  profileAdd,
-  sitePause,
-  siteRemove,
-  siteUpdate,
-  systemInfo,
-} from "./core";
+import { Badge } from "./Badge";
 import type { SiteView } from "./generated/SiteView";
-import { ProfileRow } from "./ProfileRow";
-import { SiteDetails } from "./SiteDetails";
-import { SiteEditor } from "./SiteEditor";
-import { SshForm } from "./SshForm";
-import { useAction } from "./useAction";
-import { environments, kindName, sameAddress, statuses } from "./words";
+import { asksForTag, type Search } from "./search";
+import { environments, needsAttention, statuses } from "./words";
 
 interface Props {
   site: SiteView;
-  others: SiteView[];
-  kinds: string[];
+  search: Search;
+  /** Nothing when sites can't be selected. */
+  selected: boolean | undefined;
+  onSelect: () => void;
+  onOpen: () => void;
+  onChange: () => void;
 }
 
-export function SiteCard({ site, others, kinds }: Props) {
-  const [open, setOpen] = useState<"edit" | "remove" | "ssh">();
-  const [details, setDetails] = useState<ComponentProps<typeof SiteDetails>>();
-  const [request, setRequest] = useState<string>();
-  const { busy, error, run } = useAction();
-  const unused = kinds.filter((kind) => !site.profiles.some((profile) => profile.kind === kind));
-  const linked = others.find((other) => other.id === site.linked_site);
-
-  // After a problem, another site could answer. Old details must not stay.
-  const connected = site.status === "ready" || site.status === "degraded";
-  useEffect(() => {
-    if (!connected) setDetails(undefined);
-  }, [connected]);
-
-  async function readDetails() {
-    const id = crypto.randomUUID();
-    setRequest(id);
-    setDetails(undefined);
-    await run(async () => {
-      const info = await systemInfo(site.id, id);
-      const { plugins } = await pluginsList(site.id, id);
-      setDetails({ info, plugins });
-    });
-    setRequest(undefined);
-  }
-
-  if (open === "edit") {
-    return (
-      <li>
-        <SiteEditor
-          site={site}
-          others={others}
-          save={(details) => siteUpdate(site.id, details)}
-          onClose={() => setOpen(undefined)}
-        />
-      </li>
-    );
-  }
+/** One site in the list. */
+export function SiteCard({ site, search, selected, onSelect, onOpen, onChange }: Props) {
+  // The tags that were searched for come first, so that they are never cut off.
+  const tags = site.tags
+    .map((tag) => ({ tag, found: asksForTag(search, tag) }))
+    .sort((a, b) => Number(b.found) - Number(a.found));
+  const alarming = needsAttention(site.status);
 
   return (
-    <li className="site" aria-label={site.name}>
-      <div className="row">
-        <div>
-          <h2>{site.name}</h2>
-          <p>
-            {site.url} · {environments[site.environment]}
-            {linked && ` · Related to ${linked.name}`}
-          </p>
-          {(site.category || site.tags.length > 0) && (
-            <p>{[site.category, ...site.tags].filter(Boolean).join(", ")}</p>
-          )}
-          {site.found_address && !sameAddress(site.found_address, site.url) && (
-            <p>WordPress says its address is {site.found_address}. Is this the right site?</p>
-          )}
-        </div>
-        <p className={`status ${site.status}`}>{statuses[site.status]}</p>
-      </div>
-
-      {site.profiles.length > 0 && (
-        <ul>
-          {site.profiles.map((profile) => (
-            <ProfileRow key={profile.id} profile={profile} paused={site.paused} />
-          ))}
-        </ul>
+    <li className={selected ? "card selected" : "card"} aria-label={site.name}>
+      {selected !== undefined && (
+        <label className="check">
+          <input
+            type="checkbox"
+            aria-label={`Select ${site.name}`}
+            checked={selected}
+            onChange={onSelect}
+          />
+        </label>
       )}
-      {details && <SiteDetails {...details} />}
-      {error && <p role="alert">{error}</p>}
-
-      {open === "ssh" && (
-        <SshForm
-          save={(settings) => profileAdd(site.id, "ssh", settings)}
-          onClose={() => setOpen(undefined)}
-        />
-      )}
-      {open === "remove" ? (
-        <div className="notice">
-          <p>
-            Remove {site.name} from WPKeep? Its saved credentials are deleted. The website itself
-            doesn't change.
-          </p>
-          <div className="actions">
-            <button
-              className="danger"
-              disabled={busy}
-              onClick={() => run(() => siteRemove(site.id))}
-            >
-              Remove {site.name}
-            </button>
-            <button className="plain" onClick={() => setOpen(undefined)}>
-              Keep it
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="actions">
-          {request ? (
-            <button onClick={() => operationCancel(request)}>Cancel</button>
-          ) : (
-            <button
-              disabled={busy || site.paused || !site.profiles.some((p) => p.has_credential)}
-              onClick={readDetails}
-            >
-              Show versions and plugins
-            </button>
-          )}
-          {unused.map((kind) => (
-            <button
-              key={kind}
-              className="plain"
-              disabled={busy}
-              onClick={() =>
-                kind === "ssh" ? setOpen("ssh") : run(() => profileAdd(site.id, kind, {}))
-              }
-            >
-              Add {kindName(kind)}
-            </button>
-          ))}
-          <button className="plain" disabled={busy} onClick={() => setOpen("edit")}>
-            Change
-          </button>
-          <button
-            className="plain"
-            disabled={busy}
-            onClick={() => run(() => sitePause(site.id, !site.paused))}
-          >
-            {site.paused ? "Resume" : "Pause"}
-          </button>
-          <button className="plain" disabled={busy} onClick={() => setOpen("remove")}>
-            Remove site
-          </button>
-        </div>
-      )}
+      <button className="open" title={site.url} onClick={onOpen}>
+        <Badge name={site.name} category={site.category} />
+        <span>
+          <strong>{site.name}</strong>
+          <small>
+            {(alarming || site.paused) && (
+              <span className={`status ${site.status}`}>{statuses[site.status]}</span>
+            )}
+            {site.environment !== "production" && !site.tags.includes(site.environment) && (
+              <span>{environments[site.environment]}</span>
+            )}
+            {tags.map(({ tag, found }) =>
+              found ? <mark key={tag}>{tag}</mark> : <span key={tag}>{tag}</span>,
+            )}
+          </small>
+        </span>
+      </button>
+      <button className="icon" aria-label={`Change ${site.name}`} onClick={onChange}>
+        ✎
+      </button>
     </li>
   );
 }

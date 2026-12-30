@@ -148,7 +148,6 @@ impl Backend {
             tracing::error!(%error, "an operation is defined wrongly");
             WpKeepError::harmless(ErrorCode::Unsupported, "This copy of WPKeep is faulty.")
         })?;
-        connections.connect_all();
         Ok(Self {
             dispatcher: Arc::new(Dispatcher::new(
                 connections.clone(),

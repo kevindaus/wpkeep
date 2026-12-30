@@ -96,6 +96,12 @@ pub async fn site_update(app: State<'_, Started>, site: SiteId, details: SiteFor
 }
 
 #[tauri::command]
+pub async fn site_connect(app: State<'_, Started>, site: SiteId) -> Answer {
+    app.backend()?.connections.connect(site);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn site_pause(app: State<'_, Started>, site: SiteId, paused: bool) -> Answer {
     Ok(app.backend()?.connections.set_paused(site, paused).await?)
 }

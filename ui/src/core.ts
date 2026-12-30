@@ -26,6 +26,8 @@ export const siteList = () => invoke<SiteView[]>("site_list");
 export const siteAdd = (details: SiteForm) => invoke<string>("site_add", { details });
 export const siteUpdate = (site: string, details: SiteForm) =>
   invoke<void>("site_update", { site, details });
+/** Starts connecting. The site's status says how it goes. */
+export const siteConnect = (site: string) => invoke<void>("site_connect", { site });
 export const sitePause = (site: string, paused: boolean) =>
   invoke<void>("site_pause", { site, paused });
 export const siteRemove = (site: string) => invoke<void>("site_remove", { site });
