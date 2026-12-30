@@ -1,4 +1,5 @@
 import { whyNotNow } from "./changes";
+import { Icon } from "./Icon";
 import type { ListedSite } from "./search";
 import type { SoftwareReader } from "./useSoftware";
 import { count } from "./words";
@@ -16,11 +17,12 @@ const canRead = (site: ListedSite) => !whyNotNow(site);
 export function ReadSoftware({ sites, all, software: { reading, error, readMany, stop } }: Props) {
   if (reading?.running) {
     return (
-      <div className="note" role="status">
-        <p>
+      <div className="note mb-3 items-center" role="status">
+        <Icon name="spinner" className="spin" />
+        <p className="flex-1">
           Reading plugins and themes: {reading.finished} of {count(reading.total, "site")}.
         </p>
-        <button className="plain" onClick={stop}>
+        <button className="btn" onClick={stop}>
           Stop
         </button>
       </div>
@@ -34,8 +36,9 @@ export function ReadSoftware({ sites, all, software: { reading, error, readMany,
   const name = (id: string) => all.find((site) => site.id === id)?.name ?? "A removed site";
 
   return (
-    <div className="note">
-      <div>
+    <div className="note mb-3 items-center">
+      <Icon name="plug" />
+      <div className="min-w-0 flex-1">
         {unread.length > 0 ? (
           <p>
             {count(unread.length, "site")} can't be searched yet, because WPKeep hasn't read{" "}
@@ -48,14 +51,14 @@ export function ReadSoftware({ sites, all, software: { reading, error, readMany,
             <p>WPKeep read these plugins and themes on {new Date(oldest).toLocaleString()} or later.</p>
           )
         )}
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert" className="text-danger">{error}</p>}
         {reading && reading.failed.length > 0 && (
           <details>
             <summary>{count(reading.failed.length, "site")} couldn't be read</summary>
-            <ul>
+            <ul className="mt-1.5 grid gap-1 wrap-anywhere">
               {reading.failed.map(({ site, message }) => (
                 <li key={site}>
-                  <strong>{name(site)}:</strong> {message}
+                  <strong className="font-semibold">{name(site)}:</strong> {message}
                 </li>
               ))}
             </ul>
@@ -63,7 +66,7 @@ export function ReadSoftware({ sites, all, software: { reading, error, readMany,
         )}
       </div>
       {ready.length > 0 && (
-        <button className="plain" onClick={() => void readMany(ready.map((site) => site.id))}>
+        <button className="btn" onClick={() => void readMany(ready.map((site) => site.id))}>
           {unread.length > 0 ? `Read ${count(ready.length, "site")}` : "Read again"}
         </button>
       )}

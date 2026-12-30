@@ -4,7 +4,8 @@ import { appInfo, errorMessage, onSitesChanged, siteConnect, siteList, vaultStat
 import type { AppInfo } from "./generated/AppInfo";
 import type { SiteView } from "./generated/SiteView";
 import type { VaultView } from "./generated/VaultView";
-import { everything, onlyChip } from "./search";
+import { ErrorNote } from "./Note";
+import { everything, type Login, onlyChip } from "./search";
 import { SiteBrowser } from "./SiteBrowser";
 import { SitePage } from "./SitePage";
 import { TabBar } from "./TabBar";
@@ -19,6 +20,8 @@ export function App() {
   const [vault, setVault] = useState<VaultView>();
   const [sites, setSites] = useState<SiteView[]>();
   const [search, setSearch] = useState(everything);
+  /** The site that was just added, with the server that was typed for it. */
+  const [newest, setNewest] = useState<{ id: string; login: Login }>();
   const tabs = useTabs();
   const software = useSoftware();
   const { error, run } = useAction();
@@ -50,9 +53,9 @@ export function App() {
 
   if (failure) {
     return (
-      <main className="failure">
-        <h1>WPKeep</h1>
-        <p role="alert">{failure}</p>
+      <main className="mx-auto grid max-w-xl gap-4 p-8">
+        <h1 className="text-title font-semibold">WPKeep</h1>
+        <ErrorNote>{failure}</ErrorNote>
         {info?.updates && <Updates />}
       </main>
     );
@@ -69,10 +72,15 @@ export function App() {
   }
 
   return (
-    <div className="app">
+    <div className="flex h-dvh flex-col">
       <TabBar sites={opened} active={active} onOpen={tabs.show} onClose={tabs.close} />
       {vault && <VaultGate vault={vault} onChange={readVault} />}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <div className="px-4 pt-4">
+          <ErrorNote>{error}</ErrorNote>
+        </div>
+      )}
+      {!listed && <p className="m-auto text-ink-muted">Loading your sites…</p>}
 
       {listed && (
         <SiteBrowser
@@ -81,10 +89,13 @@ export function App() {
           search={search}
           onSearch={setSearch}
           onOpen={open}
-          onAdded={tabs.show}
+          onAdded={(id, login) => {
+            if (login) setNewest({ id, login });
+            tabs.show(id);
+          }}
           hidden={active !== undefined}
         >
-          {info && <p>WPKeep {info.version}</p>}
+          {info && <p className="meta px-2.5">WPKeep {info.version}</p>}
           {info?.updates && <Updates />}
         </SiteBrowser>
       )}
@@ -95,6 +106,7 @@ export function App() {
           others={sites?.filter((other) => other.id !== site.id) ?? []}
           kinds={info?.connection_kinds ?? []}
           hidden={site.id !== active}
+          login={site.id === newest?.id ? newest.login : undefined}
           software={software.sites.get(site.id)}
           readSoftware={software.read}
           onFind={(chip) => {

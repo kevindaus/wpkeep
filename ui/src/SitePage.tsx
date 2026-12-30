@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { Badge } from "./Badge";
 import {
   operationCancel,
   profileAdd,
@@ -10,13 +9,17 @@ import {
   siteUpdate,
 } from "./core";
 import type { SiteView } from "./generated/SiteView";
+import { Icon } from "./Icon";
+import { ErrorNote, Warning } from "./Note";
 import { ProfileRow } from "./ProfileRow";
-import { type Chip, chipName, type Software } from "./search";
+import { type Chip, chipName, type Login, type Software } from "./search";
 import { SiteDetails } from "./SiteDetails";
 import { SiteEditor } from "./SiteEditor";
+import { StatusLine } from "./SiteSummary";
 import { SshForm } from "./SshForm";
+import { Tile } from "./Tile";
 import { useAction } from "./useAction";
-import { environments, kindName, needsAttention, sameAddress, statuses } from "./words";
+import { environments, kindName, needsAttention, sameAddress } from "./words";
 
 interface Props {
   site: SiteView;
@@ -25,6 +28,8 @@ interface Props {
   /** Another tab is in front. Everything here keeps running. */
   hidden: boolean;
   onFind: (chip: Chip) => void;
+  /** Where the server of this new site is. */
+  login: Login | undefined;
   /** What WPKeep last read from the site, perhaps before it was last closed. */
   software: Software | undefined;
   /** Reads the versions, plugins and themes, and keeps them. */
@@ -32,8 +37,9 @@ interface Props {
 }
 
 /** Everything about one site. */
-export function SitePage({ site, others, kinds, hidden, onFind, software, readSoftware }: Props) {
-  const [open, setOpen] = useState<"edit" | "remove" | "ssh">();
+export function SitePage(props: Props) {
+  const { site, others, kinds, hidden, onFind, login, software, readSoftware } = props;
+  const [open, setOpen] = useState<"edit" | "remove" | "ssh" | undefined>(login && "ssh");
   const [request, setRequest] = useState<string>();
   const { busy, error, run } = useAction();
   const reading = useAction();
@@ -74,152 +80,181 @@ export function SitePage({ site, others, kinds, hidden, onFind, software, readSo
   ];
 
   return (
-    <main className="site" aria-label={site.name} hidden={hidden}>
-      <div className="row">
-        <div className="title">
-          <Badge name={site.name} category={site.category} />
-          <div>
-            <h1>{site.name}</h1>
-            <p>
-              {site.url} · {environments[site.environment]}
-              {linked && ` · Related to ${linked.name}`}
-            </p>
-          </div>
+    <main className="min-h-0 flex-1 overflow-y-auto" aria-label={site.name} hidden={hidden}>
+      <header className="flex flex-wrap items-center gap-3 bg-surface px-4 py-3 md:px-7.5">
+        <Tile environment={site.environment} />
+        <div className="min-w-0 flex-1 basis-56">
+          <h1 className="truncate text-title font-semibold">{site.name}</h1>
+          <p className="meta wrap-anywhere">
+            {site.url}, {environments[site.environment]}
+            {linked && `, related to ${linked.name}`}
+          </p>
         </div>
-        <div className="actions">
-          <p className={`status ${site.status}`}>{statuses[site.status]}</p>
-          {/* The reason is below the lists, which can be long. */}
-          {needsAttention(site.status) && software && (
-            <button
-              className="plain"
-              onClick={() => {
-                connection.current?.scrollIntoView();
-                connection.current?.focus();
-              }}
-            >
-              Show why
-            </button>
-          )}
-          {waits && (
-            <button disabled={busy} onClick={() => run(() => siteConnect(site.id))}>
-              Connect
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="chips">
-        {chips.map((chip) => (
+        <StatusLine site={site} />
+        {/* The reason is below the lists, which can be long. */}
+        {needsAttention(site.status) && software && (
           <button
-            key={`${chip.kind}:${chip.value}`}
-            className="chip"
-            aria-label={`Find ${chipName(chip)}`}
-            onClick={() => onFind(chip)}
+            className="btn"
+            onClick={() => {
+              connection.current?.scrollIntoView();
+              connection.current?.focus();
+            }}
           >
-            {chip.value || "No category"}
+            Show why
           </button>
-        ))}
-      </div>
-      {site.found_address && !sameAddress(site.found_address, site.url) && (
-        <p>WordPress says its address is {site.found_address}. Is this the right site?</p>
-      )}
-      {problem && (
-        <p role="alert">{problem} Once it is fixed, read the site again to check.</p>
-      )}
-      {open === "edit" && (
-        <SiteEditor
-          site={site}
-          others={others}
-          save={(details) => siteUpdate(site.id, details)}
-          onClose={() => setOpen(undefined)}
-        />
-      )}
-
-      <div className="reading">
-        <p role="status">
-          {software
-            ? `WPKeep read this on ${new Date(software.read_at).toLocaleString()}.`
-            : !request && "WPKeep hasn't read this site yet. It does so once the site is connected."}
-          {request && (software ? " Reading again…" : "Reading versions, plugins and themes…")}
-        </p>
+        )}
+        {waits && (
+          <button
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => run(() => siteConnect(site.id))}
+          >
+            Connect
+          </button>
+        )}
         {request ? (
-          <button className="plain" onClick={() => operationCancel(request)}>
+          <button className="btn" onClick={() => operationCancel(request)}>
             Cancel
           </button>
         ) : (
-          <button className="plain" disabled={!canRead} onClick={() => void readDetails()}>
+          <button className="btn" disabled={!canRead} onClick={() => void readDetails()}>
+            <Icon name="refresh" />
             Read again
           </button>
         )}
-      </div>
-      {reading.error && <p role="alert">{reading.error}</p>}
-      {software && <SiteDetails software={software} />}
+      </header>
 
-      <h2 ref={connection} tabIndex={-1}>
-        Connection
-      </h2>
-      {site.profiles.length > 0 && (
-        <ul>
-          {site.profiles.map((profile) => (
-            <ProfileRow key={profile.id} profile={profile} paused={site.paused} />
-          ))}
-        </ul>
-      )}
-      {error && <p role="alert">{error}</p>}
-
-      {open === "ssh" && (
-        <SshForm
-          save={(settings) => profileAdd(site.id, "ssh", settings)}
-          onClose={() => setOpen(undefined)}
-        />
-      )}
-      {open === "remove" ? (
-        <div className="notice">
-          <p>
-            Remove {site.name} from WPKeep? Its saved credentials are deleted. The website itself
-            doesn't change.
-          </p>
-          <div className="actions">
-            <button
-              className="danger"
-              disabled={busy}
-              onClick={() => run(() => siteRemove(site.id))}
-            >
-              Remove {site.name}
-            </button>
-            <button className="plain" onClick={() => setOpen(undefined)}>
-              Keep it
-            </button>
+      <div className="mx-auto grid max-w-7xl grid-cols-[minmax(0,1fr)] gap-5 px-4 py-5 md:px-7.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="chips">
+            {chips.map((chip) => (
+              <button
+                key={`${chip.kind}:${chip.value}`}
+                className="chip"
+                aria-label={`Find ${chipName(chip)}`}
+                onClick={() => onFind(chip)}
+              >
+                <Icon name={chip.kind === "tag" ? "tag" : "folder"} className="size-3" />
+                {chip.value || "No group"}
+              </button>
+            ))}
           </div>
+          <p role="status" className="status">
+            {request && <Icon name="spinner" className="icon-sm spin" />}
+            {software
+              ? `WPKeep read this on ${new Date(software.read_at).toLocaleString()}.`
+              : !request &&
+                "WPKeep hasn't read this site yet. It does so once the site is connected."}
+            {request && (software ? " Reading again…" : "Reading versions, plugins and themes…")}
+          </p>
         </div>
-      ) : (
-        <div className="actions">
-          {unused.map((kind) => (
-            <button
-              key={kind}
-              className="plain"
-              disabled={busy}
-              onClick={() =>
-                kind === "ssh" ? setOpen("ssh") : run(() => profileAdd(site.id, kind, {}))
-              }
-            >
-              Add {kindName(kind)}
-            </button>
-          ))}
-          <button className="plain" disabled={busy} onClick={() => setOpen("edit")}>
-            Change
-          </button>
-          <button
-            className="plain"
-            disabled={busy}
-            onClick={() => run(() => sitePause(site.id, !site.paused))}
-          >
-            {site.paused ? "Resume" : "Pause"}
-          </button>
-          <button className="plain" disabled={busy} onClick={() => setOpen("remove")}>
-            Remove site
-          </button>
-        </div>
-      )}
+        {site.found_address && !sameAddress(site.found_address, site.url) && (
+          <Warning>
+            WordPress says its address is {site.found_address}. Is this the right site?
+          </Warning>
+        )}
+        {problem && (
+          <ErrorNote>{problem} Once it is fixed, read the site again to check.</ErrorNote>
+        )}
+        {open === "edit" && (
+          <div className="inline-sheet">
+            <SiteEditor
+              site={site}
+              others={others}
+              save={(details) => siteUpdate(site.id, details)}
+              onClose={() => setOpen(undefined)}
+            />
+          </div>
+        )}
+        {reading.error && <ErrorNote>{reading.error}</ErrorNote>}
+        {software ? (
+          <SiteDetails software={software} />
+        ) : (
+          request && (
+            // The shape of what will come.
+            <div className="grid gap-3 md:grid-cols-3" aria-hidden="true">
+              {["WordPress", "Plugins", "Themes"].map((part) => (
+                <div key={part} className="stat">
+                  <div className="skeleton h-5 w-24" />
+                  <div className="skeleton h-7 w-20" />
+                  <div className="skeleton h-5 w-32" />
+                </div>
+              ))}
+            </div>
+          )
+        )}
+
+        <section className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
+          <h2 ref={connection} tabIndex={-1} className="heading outline-none">
+            Connection
+          </h2>
+          {site.profiles.length > 0 && (
+            <ul className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
+              {site.profiles.map((profile) => (
+                <ProfileRow key={profile.id} profile={profile} paused={site.paused} />
+              ))}
+            </ul>
+          )}
+          {error && <ErrorNote>{error}</ErrorNote>}
+
+          {open === "ssh" && (
+            <SshForm
+              login={login}
+              save={(settings) => profileAdd(site.id, "ssh", settings)}
+              onClose={() => setOpen(undefined)}
+            />
+          )}
+          {open === "remove" ? (
+            <div className="notice">
+              <p>
+                Remove {site.name} from WPKeep? Its saved credentials are deleted. The website
+                itself doesn't change.
+              </p>
+              <div className="toolbar">
+                <button
+                  className="btn btn-danger"
+                  disabled={busy}
+                  onClick={() => run(() => siteRemove(site.id))}
+                >
+                  Remove {site.name}
+                </button>
+                <button className="btn" onClick={() => setOpen(undefined)}>
+                  Keep it
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="toolbar">
+              {unused.map((kind) => (
+                <button
+                  key={kind}
+                  className="btn"
+                  disabled={busy}
+                  onClick={() =>
+                    kind === "ssh" ? setOpen("ssh") : run(() => profileAdd(site.id, kind, {}))
+                  }
+                >
+                  <Icon name="plus" />
+                  Add {kindName(kind)}
+                </button>
+              ))}
+              <button className="btn" disabled={busy} onClick={() => setOpen("edit")}>
+                Change
+              </button>
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => run(() => sitePause(site.id, !site.paused))}
+              >
+                {site.paused ? "Resume" : "Pause"}
+              </button>
+              <button className="btn" disabled={busy} onClick={() => setOpen("remove")}>
+                Remove site
+              </button>
+            </div>
+          )}
+        </section>
+      </div>
     </main>
   );
 }

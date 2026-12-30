@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { connectionLog, errorMessage, onSitesChanged } from "./core";
 import type { LogLineView } from "./generated/LogLineView";
+import { ErrorNote } from "./Note";
 
 const time = (at: string) => new Date(at).toLocaleTimeString();
 
@@ -36,9 +37,9 @@ export function ConnectionLog({ profile, name }: { profile: string; name: string
     if (list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [lines]);
 
-  if (error) return <p role="alert">{error}</p>;
+  if (error) return <ErrorNote>{error}</ErrorNote>;
   if (!lines) return null;
-  if (lines.length === 0) return <p>Nothing has happened yet since WPKeep started.</p>;
+  if (lines.length === 0) return <p className="text-ink-muted">Nothing has happened yet since WPKeep started.</p>;
   return (
     <ol className="log" role="log" aria-label={`Connection log for ${name}`} ref={list}>
       {lines.map((line, index) => (

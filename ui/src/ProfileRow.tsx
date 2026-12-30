@@ -3,7 +3,9 @@ import { useState } from "react";
 import { ConnectionLog } from "./ConnectionLog";
 import { credentialDelete, profileRemove, profileTest, profileUpdate } from "./core";
 import type { ProfileView } from "./generated/ProfileView";
+import { Icon } from "./Icon";
 import { LoginForm } from "./LoginForm";
+import { ErrorNote } from "./Note";
 import { SshForm } from "./SshForm";
 import { HostKeyCheck, OtherSiteCheck } from "./TrustChecks";
 import { useAction } from "./useAction";
@@ -24,14 +26,16 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
   const toggle = (part: typeof open) => setOpen(open === part ? undefined : part);
 
   return (
-    <li>
-      <div className="row">
-        <div>
-          <strong>{name}</strong>
-          <p>{profileState(profile)}</p>
+    <li className="stat gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <Icon name="server" className="text-ink-muted" />
+        <div className="min-w-0 flex-1 basis-40 wrap-anywhere">
+          <p className="font-semibold">{name}</p>
+          <p className="text-ink-muted">{profileState(profile)}</p>
         </div>
-        <div className="actions">
+        <div className="toolbar">
           <button
+            className="btn"
             aria-label={`Test ${name}`}
             disabled={busy || paused || !profile.enabled || !profile.has_credential}
             onClick={() => {
@@ -42,23 +46,23 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
             {busy ? "Working…" : "Test"}
           </button>
           <button
-            className="plain"
+            className="btn"
             aria-expanded={showLog}
             onClick={() => setShowLog(!showLog)}
           >
             {showLog ? "Hide log" : "Show log"}
           </button>
-          <button className="plain" onClick={() => toggle("login")}>
+          <button className="btn" onClick={() => toggle("login")}>
             {profile.has_credential ? "Change login" : "Add login"}
           </button>
           {profile.kind === "ssh" && (
-            <button className="plain" onClick={() => toggle("settings")}>
+            <button className="btn" onClick={() => toggle("settings")}>
               Change connection
             </button>
           )}
           {profile.has_credential && (
             <button
-              className="plain"
+              className="btn"
               disabled={busy}
               onClick={() => run(() => credentialDelete(profile.id))}
             >
@@ -66,7 +70,7 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
             </button>
           )}
           <button
-            className="plain"
+            className="btn"
             disabled={busy}
             onClick={() =>
               run(() => profileUpdate(profile.id, profile.settings, !profile.enabled))
@@ -75,7 +79,7 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
             {profile.enabled ? "Turn off" : "Turn on"}
           </button>
           <button
-            className="plain"
+            className="btn"
             aria-label={`Remove ${name}`}
             disabled={busy}
             onClick={() => run(() => profileRemove(profile.id))}
@@ -102,7 +106,7 @@ export function ProfileRow({ profile, paused }: { profile: ProfileView; paused: 
       {asksAboutSite && <OtherSiteCheck profile={profile} />}
       {showLog && <ConnectionLog profile={profile.id} name={name} />}
       {/* The state above already explains what these two ask about. */}
-      {error && error !== profile.problem && <p role="alert">{error}</p>}
+      {error && error !== profile.problem && <ErrorNote>{error}</ErrorNote>}
     </li>
   );
 }

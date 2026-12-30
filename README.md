@@ -54,7 +54,7 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 | `crates/wpkeep-ssh` | Connections over SSH. The only crate that knows the SSH library |
 | `crates/wpkeep-testkit` | Fakes and shared test suites |
 | `src-tauri` | App startup and the commands the interface may call |
-| `ui` | The interface |
+| `ui` | The interface. Colours and sizes are in `ui/src/tokens.css` |
 | `docs/adr` | Architecture decisions and the reasons for them |
 
 [Releasing WPKeep](docs/releasing.md) explains how a new version reaches installed copies.

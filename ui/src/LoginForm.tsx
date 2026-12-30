@@ -1,7 +1,9 @@
 import { type FormEvent, useState } from "react";
 
 import { credentialImportKey, credentialSet, credentialSetUpKey } from "./core";
+import { Field } from "./Field";
 import type { ProfileView } from "./generated/ProfileView";
+import { ErrorNote } from "./Note";
 import { useAction } from "./useAction";
 import { kindName } from "./words";
 
@@ -58,14 +60,15 @@ export function LoginForm({
   }
 
   return (
-    <form className="login" onSubmit={submit}>
+    <form className="notice" onSubmit={submit}>
       {profile.kind === "ssh" && (
-        <fieldset>
-          <legend>Log in with</legend>
+        <fieldset className="grid gap-2">
+          <legend className="field-label mb-2">Log in with</legend>
           {(Object.keys(WAYS) as Way[]).map((choice) => (
             <label className="choice" key={choice}>
               <input
                 type="radio"
+                className="check"
                 name="login"
                 checked={way === choice}
                 onChange={() => {
@@ -78,10 +81,14 @@ export function LoginForm({
           ))}
         </fieldset>
       )}
-      <label>
-        {way === "keyFile"
-          ? "Passphrase of the key, if it has one"
-          : `Password for ${kindName(profile.kind)}`}
+      <Field
+        icon="lock"
+        label={
+          way === "keyFile"
+            ? "Passphrase of the key, if it has one"
+            : `Password for ${kindName(profile.kind)}`
+        }
+      >
         <input
           type="password"
           required={way !== "keyFile"}
@@ -89,10 +96,10 @@ export function LoginForm({
           value={secret}
           onChange={(event) => setSecret(event.target.value)}
         />
-      </label>
-      {about && <p>{about}</p>}
-      {error && <p role="alert">{error}</p>}
-      <button disabled={busy}>{button}</button>
+      </Field>
+      {about && <p className="text-ink-muted">{about}</p>}
+      {error && <ErrorNote>{error}</ErrorNote>}
+      <button className="btn btn-primary" disabled={busy}>{button}</button>
     </form>
   );
 }

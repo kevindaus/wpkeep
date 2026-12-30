@@ -1,7 +1,9 @@
 import { type FormEvent, useState } from "react";
 
 import { vaultUnlock } from "./core";
+import { Field } from "./Field";
 import type { VaultView } from "./generated/VaultView";
+import { ErrorNote } from "./Note";
 import { useAction } from "./useAction";
 import { vaultProblems } from "./words";
 
@@ -27,8 +29,8 @@ export function VaultGate({ vault, onChange }: { vault: VaultView; onChange: () 
   }
 
   return (
-    <form className="notice" onSubmit={submit}>
-      <h2>{choosing ? "Choose a passphrase" : "Unlock your credentials"}</h2>
+    <form className="notice m-4" onSubmit={submit}>
+      <h2 className="heading">{choosing ? "Choose a passphrase" : "Unlock your credentials"}</h2>
       {choosing && (
         <p>
           This computer has no password store, so a passphrase protects your credentials. WPKeep
@@ -37,8 +39,7 @@ export function VaultGate({ vault, onChange }: { vault: VaultView; onChange: () 
       )}
       {!asks && <p>{vaultProblems[vault]}</p>}
       {asks && (
-        <label>
-          Passphrase
+        <Field label="Passphrase" icon="lock">
           <input
             type="password"
             required
@@ -47,11 +48,10 @@ export function VaultGate({ vault, onChange }: { vault: VaultView; onChange: () 
             value={passphrase}
             onChange={(event) => setPassphrase(event.target.value)}
           />
-        </label>
+        </Field>
       )}
       {choosing && (
-        <label>
-          Repeat the passphrase
+        <Field label="Repeat the passphrase" icon="lock">
           <input
             type="password"
             required
@@ -59,11 +59,11 @@ export function VaultGate({ vault, onChange }: { vault: VaultView; onChange: () 
             value={repeated}
             onChange={(event) => setRepeated(event.target.value)}
           />
-        </label>
+        </Field>
       )}
-      {differs && <p role="alert">The two passphrases differ.</p>}
-      {error && <p role="alert">{error}</p>}
-      <button disabled={busy || (choosing && repeated !== passphrase)}>
+      {differs && <ErrorNote>The two passphrases differ.</ErrorNote>}
+      {error && <ErrorNote>{error}</ErrorNote>}
+      <button className="btn btn-primary" disabled={busy || (choosing && repeated !== passphrase)}>
         {asks ? (choosing ? "Save passphrase" : "Unlock") : "Try again"}
       </button>
     </form>

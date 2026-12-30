@@ -1,0 +1,54 @@
+import { Icon } from "./Icon";
+import { ErrorNote } from "./Note";
+import { type ListedSite, updatesOf } from "./search";
+import { count, kindName, needsAttention, profileState, statuses } from "./words";
+
+/** The state of the connection, in words and with an icon. */
+export function StatusLine({ site: { status } }: { site: Pick<ListedSite, "status"> }) {
+  const bad = needsAttention(status);
+  return (
+    <p className={`status ${bad ? "status-bad" : status === "ready" ? "status-ok" : ""}`}>
+      {status === "testing" && <Icon name="spinner" className="icon-sm spin" />}
+      {bad && <Icon name="alert" className="icon-sm" />}
+      {status === "ready" && <Icon name="check" className="icon-sm" />}
+      {statuses[status]}
+    </p>
+  );
+}
+
+/** What WPKeep knows about a site, before it is opened. */
+export function SiteSummary({ site }: { site: ListedSite }) {
+  const { software, profiles } = site;
+  const updates = updatesOf(site);
+  return (
+    <>
+      {software?.problem && <ErrorNote>{software.problem}</ErrorNote>}
+      {software && (
+        <section className="section" aria-label="WordPress">
+          <div className="flex items-center gap-2.5">
+            <Icon name="core" className="text-ink-muted" />
+            <p className="min-w-0 flex-1">
+              WordPress {software.info?.wordpress_version}
+              <span className="meta block">
+                {count(software.plugins.length, "plugin")}, {count(software.themes.length, "theme")}
+              </span>
+            </p>
+            {updates > 0 && <span className="badge">{count(updates, "update")}</span>}
+          </div>
+        </section>
+      )}
+      {profiles.map((profile) => (
+        <section key={profile.id} className="section" aria-label="Connection">
+          <div className="flex items-start gap-2.5">
+            <Icon name="server" className="text-ink-muted" />
+            <p className="min-w-0 flex-1 wrap-anywhere">
+              {kindName(profile.kind)}
+              {profile.settings.host && ` on ${profile.settings.host}`}
+              <span className="meta block">{profileState(profile)}</span>
+            </p>
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
