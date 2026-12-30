@@ -1,0 +1,31 @@
+[package]
+name = "wpkeep-agent"
+description = "Reaches WordPress sites through the WPKeep Agent, over HTTPS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+# The updater already brings both, with the same features.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+wpkeep-core.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+[lints]
+workspace = true

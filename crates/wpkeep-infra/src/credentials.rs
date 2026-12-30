@@ -1,12 +1,14 @@
 use std::{str::FromStr, sync::Arc};
 
 use async_trait::async_trait;
+use ed25519_dalek::{Signer as _, SigningKey};
 use rusqlite::{OptionalExtension, params};
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use wpkeep_core::contracts::{
     Authentication, CredentialKind, CredentialRef, CredentialStore, CredentialVault, ErrorCode,
-    Lease, Purpose, Result, SecretBytes, Signer, SiteId, UserAction, WpKeepError,
+    Lease, Purpose, Result, SecretBytes, SignatureAlgorithm, Signer, SiteId, UserAction,
+    WpKeepError,
 };
 
 use crate::{
@@ -241,15 +243,36 @@ impl CredentialStore for EncryptedCredentials {
 
 #[async_trait]
 impl Authentication for EncryptedCredentials {
-    async fn signer(&self, _: CredentialRef, _: &Purpose) -> Result<Box<dyn Signer>> {
-        // Only the agent adapter signs, and it arrives in Phase 4.
-        Err(WpKeepError::harmless(
-            ErrorCode::Unsupported,
-            "WPKeep can't sign with this credential yet.",
-        ))
+    async fn signer(
+        &self,
+        credential: CredentialRef,
+        purpose: &Purpose,
+    ) -> Result<Box<dyn Signer>> {
+        let Lease { kind, secret } = self.open(credential, purpose).await?;
+        if kind != CredentialKind::AgentSigningKey {
+            return Err(WpKeepError::harmless(
+                ErrorCode::Unsupported,
+                "WPKeep can't sign with this credential.",
+            ));
+        }
+        let key = SigningKey::try_from(secret.expose()).map_err(|_| unreadable())?;
+        Ok(Box::new(AgentKey(key)))
     }
 
     async fn lease(&self, credential: CredentialRef, purpose: &Purpose) -> Result<Lease> {
+        let lease = self.open(credential, purpose).await?;
+        if lease.kind == CredentialKind::AgentSigningKey {
+            return Err(WpKeepError::harmless(
+                ErrorCode::Unsupported,
+                "This key can only sign, and is never handed out.",
+            ));
+        }
+        Ok(lease)
+    }
+}
+
+impl EncryptedCredentials {
+    async fn open(&self, credential: CredentialRef, purpose: &Purpose) -> Result<Lease> {
         let row = self.row(purpose.site_id, credential).await?;
         let key = self.vault_key(row.site).await?;
         let kind = from_word(row.kind.clone()).map_err(|_| unreadable())?;
@@ -260,6 +283,20 @@ impl Authentication for EncryptedCredentials {
         )
         .map_err(|_| unreadable())?;
         Ok(Lease { kind, secret })
+    }
+}
+
+/// Signs requests to one agent. The key is wiped when this is dropped.
+struct AgentKey(SigningKey);
+
+#[async_trait]
+impl Signer for AgentKey {
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::Ed25519
+    }
+
+    async fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
+        Ok(self.0.sign(message).to_bytes().to_vec())
     }
 }
 

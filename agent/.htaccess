@@ -1,0 +1,9 @@
+# Nobody has to open these. The agent reads them from the disk.
+<FilesMatch "^(?!agent\.php$)">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Deny from all
+  </IfModule>
+</FilesMatch>
