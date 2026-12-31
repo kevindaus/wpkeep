@@ -28,6 +28,8 @@ chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 # The SSH library already brings it.
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
 flate2 = "1.2"
+# The SSH library already brings it. Waits for several answers at once.
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 getrandom = "0.4"
 jiff = "1.1"
 keyring-core = "1.1"
@@ -44,6 +46,9 @@ russh = { version = "=0.67.1", default-features = false, features = [
     "key-rsa",
     "ring",
 ] }
+# Exact, for the same reason. Speaks SFTP over a connection of the SSH library.
+# `raw-string` keeps file names that aren't UTF-8 as they are.
+russh-sftp = { version = "=4.0.0", default-features = false, features = ["raw-string"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9"
 serde = { version = "1.0", features = ["derive"] }
@@ -63,6 +68,7 @@ uuid = { version = "1.30", features = ["serde", "v4"] }
 wpkeep-agent = { path = "crates/wpkeep-agent" }
 wpkeep-core = { path = "crates/wpkeep-core" }
 wpkeep-infra = { path = "crates/wpkeep-infra" }
+wpkeep-sftp = { path = "crates/wpkeep-sftp" }
 wpkeep-ssh = { path = "crates/wpkeep-ssh" }
 wpkeep-testkit = { path = "crates/wpkeep-testkit" }
 zeroize = "1.9"

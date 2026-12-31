@@ -7,19 +7,25 @@ const LONGEST_USER: usize = 128;
 const LONGEST_PATH: usize = 1024;
 const USUAL_WP_CLI: &str = "wp";
 
+/// Where to log in, and as whom. Every profile that uses SSH has this.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub server: ServerAddress,
+    pub user: String,
+}
+
 /// The settings of an SSH profile, after checking.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshSettings {
-    pub server: ServerAddress,
-    pub user: String,
+    pub to: Destination,
     pub site_folder: String,
     /// A program name or its full location.
     pub wp_cli: String,
 }
 
-impl SshSettings {
+impl Destination {
     pub fn read(settings: &BTreeMap<String, String>) -> Result<Self> {
-        let text = |name: &str| settings.get(name).map_or("", |value| value.trim());
+        let text = |name| text(settings, name);
         let port = match text("port") {
             "" => USUAL_PORT,
             port => port
@@ -37,6 +43,15 @@ impl SshSettings {
         Ok(Self {
             server: ServerAddress::new(text("host"), port)?,
             user: user.to_owned(),
+        })
+    }
+}
+
+impl SshSettings {
+    pub fn read(settings: &BTreeMap<String, String>) -> Result<Self> {
+        let text = |name| text(settings, name);
+        Ok(Self {
+            to: Destination::read(settings)?,
             site_folder: location(
                 text("path"),
                 "Enter the site's folder on the server, starting with /.",
@@ -47,6 +62,10 @@ impl SshSettings {
             },
         })
     }
+}
+
+fn text<'a>(settings: &'a BTreeMap<String, String>, name: &str) -> &'a str {
+    settings.get(name).map_or("", |value| value.trim())
 }
 
 fn location(path: &str, message: &str) -> Result<String> {
@@ -82,9 +101,9 @@ mod tests {
     #[test]
     fn a_port_is_optional() {
         let settings = read(&[("host", "example.com"), ("user", "site")]).unwrap();
-        assert_eq!(settings.server.port(), 22);
+        assert_eq!(settings.to.server.port(), 22);
         let settings = read(&[("host", "a"), ("user", "site"), ("port", "2222")]).unwrap();
-        assert_eq!(settings.server.port(), 2222);
+        assert_eq!(settings.to.server.port(), 2222);
     }
 
     #[test]

@@ -36,19 +36,21 @@ These are the goals that we build towards, and not all of them are finished. The
 
 ## What it can do today
 
-| | Over SSH | Through the WPKeep Agent |
-|---|---|---|
-| Show versions, plugins, themes and known updates | Yes | Yes |
-| Update plugins and themes, on several sites at once | Yes | Not yet |
-| Switch plugins on and off, and change the theme | Yes | Not yet |
-| Back up and restore a site | Yes | Not yet |
+| | SSH | SFTP | WPKeep Agent |
+|---|---|---|---|
+| Show versions, plugins, themes and known updates | Yes | No | Yes |
+| Update plugins and themes, on several sites at once | Yes | No | Not yet |
+| Switch plugins on and off, and change the theme | Yes | No | Not yet |
+| Back up and restore a site | Yes | Not yet | Not yet |
+| Browse, upload, download, edit, rename and delete files | No | Yes | No |
 
-It also checks whether each website is up while WPKeep is open, without logging in.
+A site can use several of these together. WPKeep also checks whether each website is up while WPKeep is open, without logging in.
 
-SFTP, a file manager, WordPress core updates and database tools aren't available yet.
+WordPress core updates and database tools aren't available yet.
 
 - **SSH** needs WP-CLI 2.10 or newer on the server, and an account that can run commands.
-- **The WPKeep Agent** is a small PHP program for sites without SSH. It needs HTTPS, PHP 7.4 and WordPress 6.0 or newer.
+- **SFTP** needs no commands on the server. WPKeep keeps what it replaces or deletes for 30 days, so you can put it back. It asks first if a change is too large for that. With a `root` login, it only shows and downloads files.
+- **The WPKeep Agent** is a small PHP program for sites without SSH. WPKeep can put it on a site over SSH or SFTP, or you upload it yourself. It needs HTTPS, PHP 7.4 and WordPress 6.0 or newer.
 
 ## Run it
 
@@ -81,6 +83,12 @@ With Docker, this checks SSH and WP-CLI against real servers in containers:
 crates/wpkeep-ssh/tests/server/run.sh
 ```
 
+This checks SFTP against OpenSSH and ProFTPD:
+
+```sh
+crates/wpkeep-sftp/tests/server/run.sh
+```
+
 And this checks the WPKeep Agent on Apache and Nginx, with PHP 7.4 to 8.5:
 
 ```sh
@@ -102,6 +110,7 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 | `agent` | The WPKeep Agent, the PHP program for sites without SSH |
 | `crates/wpkeep-core` | Contracts and rules. Knows no protocol, storage or interface |
 | `crates/wpkeep-infra` | Storage, the operating system vault and logging |
+| `crates/wpkeep-sftp` | Works with a site's files over SFTP. The only crate that knows the SFTP library |
 | `crates/wpkeep-ssh` | Connections over SSH. The only crate that knows the SSH library |
 | `crates/wpkeep-agent` | Reads sites through the agent, with signed requests over HTTPS |
 | `crates/wpkeep-testkit` | Fakes and shared test suites |

@@ -333,7 +333,7 @@ async fn real_server_works_through_the_whole_app() {
 
     let error = manager.test_profile(profile).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::HostKeyUnknown);
-    let server = SshSettings::read(&settings).unwrap().server;
+    let server = SshSettings::read(&settings).unwrap().to.server;
     let shown = host_keys.waiting(&server).unwrap();
     host_keys.accept(&server, &shown.fingerprint).await.unwrap();
     manager.test_profile(profile).await.unwrap();

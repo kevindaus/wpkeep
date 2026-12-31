@@ -141,6 +141,10 @@ impl AgentClient {
             // A redirect could take a signed request somewhere else.
             .redirect(Policy::none())
             .connect_timeout(CONNECT_LIMIT)
+            // A busy server closes a kept connection whenever it likes. A
+            // request sent just then is lost, and WPKeep can't tell if it was
+            // carried out, so each request gets a connection of its own.
+            .pool_max_idle_per_host(0)
             .tls_certs_merge(authorities)
             .build()
             .map(Self)
@@ -319,7 +323,8 @@ mod tests {
                 if let Ok(mut stream) = accept.accept(stream).await {
                     let _ = stream.read(&mut [0; 8192]).await;
                     let _ = stream.write_all(answer.as_bytes()).await;
-                    let _ = stream.shutdown().await;
+                    // A second request gets no answer.
+                    let _ = stream.read(&mut [0; 8192]).await;
                 }
             }
         });
@@ -367,6 +372,16 @@ mod tests {
         let error = ask(&client, &url).await;
         assert_eq!(error.code, ErrorCode::InvalidResponse);
         assert!(error.message.contains("another address"), "{error}");
+    }
+
+    /// A busy server can close a connection just when a request arrives.
+    #[tokio::test]
+    async fn a_connection_is_not_used_twice() {
+        let (url, trusted) = site("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false).await;
+        let client = AgentClient::trusting(vec![trusted]).unwrap();
+        for _ in 0..3 {
+            assert_eq!(ask(&client, &url).await.code, ErrorCode::InvalidResponse);
+        }
     }
 
     #[tokio::test]

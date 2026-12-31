@@ -49,6 +49,24 @@ async fn website(answers: impl IntoIterator<Item = &'static str>) -> Website {
     Website { address, asked }
 }
 
+/// Like a site whose page cache still has the page from before.
+async fn cached_website() -> Website {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let size = stream.read(&mut request).await.unwrap();
+            let is_new = String::from_utf8_lossy(&request[..size]).contains("?wpkeep-check=");
+            let text = if is_new { ERROR } else { PAGE };
+            stream.write_all(text.as_bytes()).await.unwrap();
+        }
+    });
+    let asked = Arc::default();
+    Website { address, asked }
+}
+
 async fn answer(mut stream: impl AsyncRead + AsyncWrite + Unpin, text: &str) {
     let mut request = Vec::new();
     while !request.ends_with(b"\r\n\r\n") {
@@ -95,6 +113,7 @@ impl Checks {
         let pace = Pace {
             every: Duration::from_secs(2),
             again_after: Duration::from_millis(100),
+            after_change: Duration::ZERO,
             longest_answer: Duration::from_secs(2),
             always_up,
         };
@@ -149,6 +168,17 @@ async fn judged(answer: &'static str) -> (UptimeState, String) {
     checks.uptime.check_now(site).await.unwrap();
     let view = checks.view(site).unwrap();
     (view.state, view.problem.unwrap_or_default())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_is_seen_behind_a_page_cache() {
+    let checks = Checks::new(website([PAGE]).await.address).await;
+    let site = checks.add(&cached_website().await.address).await;
+    checks.uptime.check_now(site).await.unwrap();
+    assert_eq!(checks.view(site).unwrap().state, UptimeState::Up);
+    let seen = checks.uptime.check_change(site).await.unwrap().unwrap();
+    assert_eq!(seen.state, UptimeState::Down);
+    assert_eq!(checks.view(site).unwrap().state, UptimeState::Down);
 }
 
 #[tokio::test(flavor = "multi_thread")]

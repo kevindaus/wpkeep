@@ -59,7 +59,7 @@ impl SshInstaller {
     }
 
     fn folder(&self, name: &str) -> Result<String> {
-        check_name(name)?;
+        check_agent_folder(name)?;
         Ok(format!("{}/{name}", self.site_folder))
     }
 
@@ -75,7 +75,7 @@ impl SshInstaller {
         let (last, first): (Vec<_>, Vec<_>) =
             bundle.files.iter().partition(|(file, _)| is_last(file));
         for (file, content) in first.into_iter().chain(last) {
-            check_file(file)?;
+            check_agent_file(file)?;
             let command = shell(SAVE)
                 .value("", &format!("{folder}/{file}"))?
                 .owned_by(owner.cloned())
@@ -131,7 +131,7 @@ impl AgentInstaller for SshInstaller {
     }
 
     async fn uninstall(&self, receipt: &InstallReceipt, context: &RunContext) -> Result<()> {
-        check_name(&receipt.folder)?;
+        check_agent_folder(&receipt.folder)?;
         context.step(format!("Deleting the folder {}.", receipt.folder));
         let delete = shell(DELETE_ALL)
             .value("", &self.site_folder)?
@@ -153,7 +153,7 @@ fn shell(script: &'static str) -> Command {
 }
 
 /// What gets deleted later must never be anything but an agent's folder.
-fn check_name(name: &str) -> Result<()> {
+pub fn check_agent_folder(name: &str) -> Result<()> {
     let usual = name.strip_prefix("wpkeep-agent-").is_some_and(|rest| {
         rest.len() >= 8
             && rest
@@ -163,7 +163,7 @@ fn check_name(name: &str) -> Result<()> {
     usual.then_some(()).ok_or_else(invalid)
 }
 
-fn check_file(file: &str) -> Result<()> {
+pub fn check_agent_file(file: &str) -> Result<()> {
     let usual = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     let mut parts = file.split('/');
     parts
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn only_an_agents_own_folder_can_be_named() {
-        assert!(check_name("wpkeep-agent-0a1b2c3d4e5f6071").is_ok());
+        assert!(check_agent_folder("wpkeep-agent-0a1b2c3d4e5f6071").is_ok());
         for bad in [
             "",
             "wp-content",
@@ -245,17 +245,17 @@ mod tests {
             "/wpkeep-agent-abcdefgh",
             "wpkeep-agent-abcdefgh ",
         ] {
-            assert!(check_name(bad).is_err(), "{bad:?}");
+            assert!(check_agent_folder(bad).is_err(), "{bad:?}");
         }
     }
 
     #[test]
     fn a_file_stays_in_the_agents_folder() {
         for good in [".htaccess", "agent.php", "src/Agent.php"] {
-            assert!(check_file(good).is_ok(), "{good}");
+            assert!(check_agent_file(good).is_ok(), "{good}");
         }
         for bad in ["", "/a", "../a", "src/../../a", "a//b", "a b", "a\nb", "."] {
-            assert!(check_file(bad).is_err(), "{bad:?}");
+            assert!(check_agent_file(bad).is_err(), "{bad:?}");
         }
     }
 

@@ -29,6 +29,7 @@ extern crate self as wpkeep_ssh;
 mod support;
 
 pub use adapter::SshAdapter;
+pub use agent::{check_agent_file, check_agent_folder};
 pub use connection::SshConnection;
 pub use keys::unlock_key;
-pub use settings::SshSettings;
+pub use settings::{Destination, SshSettings};

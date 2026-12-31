@@ -4,16 +4,17 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use wpkeep_core::contracts::{
     AdapterKind, BackupId, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId,
-    SecretBytes, SiteId, WpKeepError,
+    ProgressListener, SecretBytes, SiteId, WpKeepError,
 };
-use wpkeep_core::operations::BackupSettings;
+use wpkeep_core::operations::{BackupSettings, FileSaved, FilesUploadInput};
 
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot::error::RecvError;
@@ -23,14 +24,21 @@ use wpkeep_infra::StartedBy;
 
 use crate::{
     backend::Backend,
+    chosen_files::ChosenFiles,
+    download::usual_name,
     show::show_in_folder,
     updates::{self, Updates},
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
-        ErrorView, HostKeyView, LogLineView, OtherSiteView, RecoveryCodeView, RestoreView, RunView,
-        SiteBackupView, SiteForm, SiteView, SoftwareView, UpdateView, UptimeView, VaultView,
+        ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView, OldFilesView,
+        OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
+        SoftwareView, TransferView, UpdateView, UptimeView, VaultView,
     },
 };
+
+const TELL_PROGRESS_EVERY: Duration = Duration::from_millis(150);
+/// How far an upload or download is.
+const TRANSFER_PROGRESS: &str = "transfer-progress";
 
 pub struct Started {
     /// The backend, or why it could not start.
@@ -118,7 +126,7 @@ pub async fn site_pause(app: State<'_, Started>, site: SiteId, paused: bool) -> 
 
 #[tauri::command]
 pub async fn site_remove(app: State<'_, Started>, site: SiteId) -> Answer {
-    Ok(app.backend()?.connections.remove_site(site).await?)
+    Ok(app.backend()?.remove_site(site).await?)
 }
 
 #[tauri::command]
@@ -226,11 +234,27 @@ pub async fn credential_import_key(
     dialog.pick_file(move |file| {
         let _ = send.send(file);
     });
-    let Some(file) = path(chosen.await) else {
+    let Some(file) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     backend.import_key(profile, &file, passphrase).await?;
     Ok(true)
+}
+
+/// Folders with WordPress that an SFTP login can see.
+#[tauri::command]
+pub async fn sftp_find_sites(
+    app: State<'_, Started>,
+    profile: ProfileId,
+) -> Answer<Vec<FoundFolderView>> {
+    let found = app.backend()?.find_sites(profile).await?;
+    Ok(found.into_iter().map(FoundFolderView::from).collect())
+}
+
+/// Adds SFTP with the login that the site's SSH connection uses.
+#[tauri::command]
+pub async fn sftp_like_ssh(app: State<'_, Started>, site: SiteId) -> Answer<ProfileId> {
+    Ok(app.backend()?.add_sftp_like_ssh(site).await?)
 }
 
 #[tauri::command]
@@ -295,7 +319,7 @@ pub async fn agent_save_zip(
         .save_file(move |file| {
             let _ = send.send(file);
         });
-    let Some(target) = path(chosen.await) else {
+    let Some(target) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     backend.save_agent(site, &address, &target).await?;
@@ -416,6 +440,16 @@ pub async fn uptime_check(app: State<'_, Started>, site: SiteId) -> Answer {
     Ok(app.backend()?.uptime.check_now(site).await?)
 }
 
+/// Checks a site after its code changed, a few seconds later. Nothing if the
+/// site is paused.
+#[tauri::command]
+pub async fn uptime_check_change(
+    app: State<'_, Started>,
+    site: SiteId,
+) -> Answer<Option<UptimeView>> {
+    Ok(app.backend()?.uptime.check_change(site).await?)
+}
+
 #[tauri::command]
 pub async fn backup_overview(app: State<'_, Started>) -> Answer<Vec<SiteBackupView>> {
     Ok(app.backend()?.backups.overview().await?)
@@ -464,6 +498,113 @@ pub async fn backup_show(app: State<'_, Started>, backup: BackupId) -> Answer {
     Ok(show_in_folder(&file)?)
 }
 
+/// Copies a file of a site to where the user wants it. Answers `false` if the
+/// user chose nothing.
+#[tauri::command]
+pub async fn file_download(
+    app: State<'_, Started>,
+    window: tauri::WebviewWindow,
+    request: String,
+    site: SiteId,
+    path: String,
+) -> Answer<bool> {
+    let backend = app.backend()?;
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Save the file")
+        .set_file_name(usual_name(&path))
+        .save_file(move |file| {
+            let _ = send.send(file);
+        });
+    let Some(target) = chosen_path(chosen.await) else {
+        return Ok(false);
+    };
+    let progress = tell_progress(window.app_handle(), request.clone());
+    backend
+        .download_file(request, site, path, &target, progress)
+        .await?;
+    Ok(true)
+}
+
+/// Lets the user choose files to upload. None if the user chose nothing.
+#[tauri::command]
+pub async fn files_choose(
+    chosen: State<'_, ChosenFiles>,
+    window: tauri::WebviewWindow,
+) -> Answer<Vec<ChosenFileView>> {
+    let (send, picked) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Choose files to upload")
+        .pick_files(move |files| {
+            let _ = send.send(files);
+        });
+    let files = picked.await.ok().flatten().unwrap_or_default();
+    let paths = files.into_iter().filter_map(|file| file.into_path().ok());
+    Ok(chosen.add(paths.collect()))
+}
+
+/// The interface doesn't need these files any more.
+#[tauri::command]
+pub fn files_forget(chosen: State<'_, ChosenFiles>, files: Vec<Uuid>) {
+    chosen.forget(&files);
+}
+
+/// Copies a file to a site that the user chose or dropped before.
+#[tauri::command]
+pub async fn file_upload(
+    app: State<'_, Started>,
+    handle: AppHandle,
+    request: String,
+    site: SiteId,
+    file: Uuid,
+    input: FilesUploadInput,
+    confirmation: Option<ConfirmationToken>,
+) -> Answer<FileSaved> {
+    let chosen = handle.state::<ChosenFiles>();
+    let path = chosen.path(file)?;
+    let progress = tell_progress(&handle, request.clone());
+    let saved = app
+        .backend()?
+        .upload_file(request, site, input, &path, confirmation, progress)
+        .await?;
+    chosen.forget(&[file]);
+    Ok(saved)
+}
+
+/// What WPKeep replaced or deleted on a site in the last 30 days, the newest
+/// first.
+#[tauri::command]
+pub async fn old_files_list(app: State<'_, Started>, site: SiteId) -> Answer<Vec<OldFilesView>> {
+    let found = app.backend()?.old_files.list(site).await?;
+    Ok(found.into_iter().map(OldFilesView::from).collect())
+}
+
+/// Tells the interface how far a transfer is, a few times a second.
+fn tell_progress(app: &AppHandle, request: String) -> ProgressListener {
+    let app = app.clone();
+    let told = Mutex::new(None::<Instant>);
+    Arc::new(move |progress| {
+        let Some(done) = progress.done else { return };
+        let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+        if told.is_some_and(|told| told.elapsed() < TELL_PROGRESS_EVERY) {
+            return;
+        }
+        *told = Some(Instant::now());
+        let now = TransferView {
+            request: request.clone(),
+            done,
+            total: progress.total,
+        };
+        let _ = app.emit(TRANSFER_PROGRESS, now);
+    })
+}
+
 /// Saves a backup as a normal ZIP file where the user wants it. Answers
 /// `false` if the user chose nothing.
 #[tauri::command]
@@ -495,7 +636,7 @@ pub async fn backup_open_file(
         .pick_file(move |file| {
             let _ = send.send(file);
         });
-    let Some(file) = path(chosen.await) else {
+    let Some(file) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     save_copy(app.backend()?, &window, request, &file, Some(&code)).await
@@ -520,7 +661,7 @@ async fn save_copy(
         .save_file(move |file| {
             let _ = send.send(file);
         });
-    let Some(target) = path(chosen.await) else {
+    let Some(target) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     backend
@@ -529,7 +670,7 @@ async fn save_copy(
     Ok(true)
 }
 
-fn path(chosen: Result<Option<FilePath>, RecvError>) -> Option<PathBuf> {
+fn chosen_path(chosen: Result<Option<FilePath>, RecvError>) -> Option<PathBuf> {
     chosen.ok().flatten()?.into_path().ok()
 }
 
@@ -574,7 +715,7 @@ pub async fn backup_folder_choose(
         .pick_folder(move |folder| {
             let _ = send.send(folder);
         });
-    let Some(folder) = path(chosen.await) else {
+    let Some(folder) = chosen_path(chosen.await) else {
         return Ok(false);
     };
     app.backend()?

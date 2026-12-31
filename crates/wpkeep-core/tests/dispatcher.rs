@@ -15,7 +15,8 @@ use wpkeep_core::{
         SiteId, Validate, WpKeepError,
     },
     operations::{
-        Dispatcher, NoInput, PluginsList, Registry, RegistryError, SiteConnection, SystemInfo,
+        Dispatcher, FilePath, FilesList, FilesUpload, FilesUploadInput, NoInput, PluginsList,
+        Registry, RegistryError, SiteConnection, SystemInfo,
     },
 };
 use wpkeep_testkit::{FakeAdapter, FakeAuthentication, FakeStore};
@@ -73,6 +74,11 @@ impl World {
                     (SystemInfo::ID, info(php)),
                     (PluginsList::ID, json!({ "plugins": [] })),
                     (Update::ID, json!({})),
+                    (
+                        FilesUpload::ID,
+                        json!({ "hash": "0".repeat(64), "old": null }),
+                    ),
+                    (FilesList::ID, json!({ "entries": [], "has_more": false })),
                 ],
             )
         };
@@ -469,6 +475,31 @@ async fn reads_run_together_and_changes_run_alone() {
     let (a, b) = tokio::join!(change(), change());
     assert!(a.result.is_ok() && b.result.is_ok());
     assert_eq!(started.elapsed().as_secs(), 20);
+
+    // A long upload waits for a change that runs, and holds nothing up.
+    let upload = async || {
+        let input = FilesUploadInput {
+            path: "a.zip".to_owned(),
+            replace: false,
+            without_copy: false,
+        };
+        site.execute::<FilesUpload>(input, ExecuteOptions::default())
+            .await
+    };
+    let started = Instant::now();
+    let (a, b) = tokio::join!(change(), upload());
+    assert!(a.result.is_ok() && b.result.is_ok());
+    assert_eq!(started.elapsed().as_secs(), 20);
+    let started = Instant::now();
+    let later = async {
+        sleep(Duration::from_secs(1)).await;
+        let (a, b) = tokio::join!(change(), upload());
+        assert!(a.result.is_ok() && b.result.is_ok());
+        started.elapsed().as_secs()
+    };
+    let (a, waited) = tokio::join!(upload(), later);
+    assert!(a.result.is_ok());
+    assert!(waited <= 21, "{waited}");
 }
 
 #[test]
@@ -505,4 +536,20 @@ fn unsafe_definitions_are_refused() {
             .err(),
         Some(RegistryError::BadReconcile(Update::ID))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_folder_that_may_not_be_opened_does_not_block_the_others() {
+    let world = World::new(Environment::Production).await;
+    let site = world.connection();
+    let list = || site.execute::<FilesList>(FilePath::default(), ExecuteOptions::default());
+    world
+        .agent
+        .set_capability(FilesList::ID, CapabilityState::Unsupported);
+
+    let denied = WpKeepError::harmless(ErrorCode::PermissionDenied, "No.");
+    world.ssh.fail_next_run(denied);
+    let error = list().await.result.unwrap_err();
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert!(list().await.result.is_ok());
 }

@@ -3,4 +3,12 @@
 /**
  * A different WordPress site than the one on record.
  */
-export type OtherSiteView = { finding: string, known_address: string, found_address: string, };
+export type OtherSiteView = { finding: string, 
+/**
+ * Empty if only its files were seen, which don't say it.
+ */
+known_address: string, 
+/**
+ * Empty for the same reason.
+ */
+found_address: string, };

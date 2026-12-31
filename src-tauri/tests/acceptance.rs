@@ -14,7 +14,7 @@ use wpkeep_core::{
     connections::SiteDetails,
     contracts::{
         Adapter, AdapterKind, BackupPart, ConnectionStatus, CredentialKind, Environment, ErrorCode,
-        Operation, ProfileId, SecretBytes, SiteId, VaultStatus,
+        FileChange, OldFiles, Operation, ProfileId, SecretBytes, SiteId, VaultStatus,
     },
     operations::{
         BackupSchedule, BackupScope, BackupSettings, PluginsDeactivate, PluginsList, SiteBackup,
@@ -152,7 +152,26 @@ async fn two_sites_survive_a_restart_and_removing_one_leaves_the_other() {
     assert_eq!(php_version(&app, a).await.as_deref(), Ok("ssh"));
     assert_eq!(php_version(&app, b).await.as_deref(), Ok("agent"));
 
-    app.connections.remove_site(a).await.unwrap();
+    let mut old_files = Vec::new();
+    for site in [a, b] {
+        let about = OldFiles {
+            path: "index.php".to_owned(),
+            change: FileChange::Replaced,
+        };
+        let copy = app.old_files.of(site).begin(about, 1).await.unwrap();
+        let id = copy.keep().await.unwrap();
+        old_files.push(
+            computer
+                .folder
+                .path()
+                .join("old-files")
+                .join(id.to_string()),
+        );
+    }
+
+    app.remove_site(a).await.unwrap();
+    assert!(!old_files[0].exists());
+    assert!(old_files[1].exists());
     assert!(!computer.vault.contains(a));
     assert!(computer.vault.contains(b));
     assert_eq!(php_version(&app, b).await.as_deref(), Ok("agent"));
@@ -483,19 +502,15 @@ async fn a_change_is_refused_while_its_site_is_copied() {
     app.backups.recovery_code_was_saved().await.unwrap();
     computer.ssh.set_delay(Duration::from_secs(1));
     app.start_backup(site, StartedBy::Hand).await.unwrap();
-    // It reads the versions and the plugins first.
-    let has_read = || {
-        let runs = computer.ssh.runs();
-        runs.iter().any(|(id, _)| *id == PluginsList::ID)
-    };
-    for _ in 0..1000 {
-        if has_read() {
+    // It reads the versions and the plugins first, and makes the file.
+    let copies = || computer.ssh.begun().contains(&SiteBackup::ID);
+    for _ in 0..2000 {
+        if copies() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(has_read());
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(copies());
 
     let change = async || {
         let input = json!({ "files": ["a/a.php"], "all": false });

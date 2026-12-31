@@ -8,18 +8,23 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 use wpkeep::views::{
     AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
-    BackupStage, BackupView, ErrorView, HostKeyView, LogLineView, OtherSiteView, ProfileView,
-    RecoveryCodeView, RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
-    SoftwareView, UpdateView, UptimeState, UptimeView, VaultView,
+    BackupStage, BackupView, ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView,
+    OldFilesView, OtherSiteView, ProfileView, RecoveryCodeView, RestoreStage, RestoreView, RunView,
+    SiteBackupView, SiteForm, SiteView, SoftwareView, TransferView, UpdateView, UptimeState,
+    UptimeView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
-        ConnectionStatus, CredentialKind, Environment, ErrorCode, ProfileState, UserAction,
+        ConnectionStatus, CredentialKind, Environment, ErrorCode, FileChange, ProfileState,
+        UserAction,
     },
     operations::{
-        BackupSchedule, BackupScope, BackupSettings, PhpSource, Plugin, PluginsActivateInput,
-        PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput,
-        SystemInfoOutput, Theme, ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
+        BackupSchedule, BackupScope, BackupSettings, FileEntry, FileKind, FileLink, FileSaved,
+        FileText, FilesDeleteInput, FilesDeleteOutput, FilesInfoOutput, FilesListOutput,
+        FilesMoveInput, FilesPutBackInput, FilesPutBackOutput, FilesUploadInput, FilesWriteInput,
+        LinkLeads, PhpSource, Plugin, PluginsActivateInput, PluginsDeactivateInput,
+        PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput, SystemInfoOutput, Theme,
+        ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
     },
 };
 
@@ -62,7 +67,27 @@ fn generated_types_are_current() {
     check::<RecoveryCodeView>();
     check::<RestoreStage>();
     check::<RestoreView>();
+    check::<ChosenFileView>();
+    check::<TransferView>();
+    check::<OldFilesView>();
+    check::<FilesPutBackInput>();
+    check::<FilesPutBackOutput>();
     check::<ErrorView>();
+    check::<FoundFolderView>();
+    check::<FileEntry>();
+    check::<FileKind>();
+    check::<FileLink>();
+    check::<FileText>();
+    check::<FileChange>();
+    check::<FileSaved>();
+    check::<FilesDeleteInput>();
+    check::<FilesDeleteOutput>();
+    check::<FilesMoveInput>();
+    check::<FilesUploadInput>();
+    check::<FilesWriteInput>();
+    check::<FilesInfoOutput>();
+    check::<FilesListOutput>();
+    check::<LinkLeads>();
     check::<HostKeyView>();
     check::<LogLineView>();
     check::<OtherSiteView>();

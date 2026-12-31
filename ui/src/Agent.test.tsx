@@ -133,8 +133,8 @@ test("adds an agent by hand and pairs it after the user agrees", async () => {
     agent_check: () => found,
   });
   press("Add WPKeep agent");
-  // Without SSH, only the file is on offer.
-  expect(screen.queryByRole("button", { name: "Put it there over SSH" })).toBeNull();
+  // Without SSH or SFTP, only the file is on offer.
+  expect(screen.queryByRole("button", { name: "Let WPKeep put it there" })).toBeNull();
   fireEvent.change(screen.getByLabelText("Address of the folder with WordPress"), {
     target: { value: "https://bakery.example.com/wp" },
   });
@@ -168,16 +168,56 @@ test("adds an agent by hand and pairs it after the user agrees", async () => {
   expect(screen.getByText("Working")).toBeTruthy();
 });
 
-test("puts the agent on the site over SSH", async () => {
-  const { sent } = await open([ssh]);
+const sftp = {
+  ...ssh,
+  id: "sftp-1",
+  kind: "sftp",
+  settings: { user: "bakery", path: "/public_html" },
+};
+
+test.each([
+  ["SSH", ssh],
+  ["SFTP", sftp],
+])("puts the agent on the site over %s", async (_, profile) => {
+  const { sent } = await open([profile]);
   press("Add WPKeep agent");
-  press("Put it there over SSH");
+  press("Let WPKeep put it there");
   await waitFor(() =>
     expect(sent("agent_install")).toEqual([
       { site: "site-1", address: "https://bakery.example.com" },
     ]),
   );
   expect(sent("agent_save_zip")).toEqual([]);
+});
+
+test("as root, SFTP doesn't put anything on a site", async () => {
+  await open([{ ...sftp, settings: { ...sftp.settings, user: "root" } }]);
+  press("Add WPKeep agent");
+  expect(screen.queryByRole("button", { name: "Let WPKeep put it there" })).toBeNull();
+});
+
+test("a site with only SFTP goes to a paired agent and back", async () => {
+  const { show, sent } = await open([sftp], {
+    agent_check: () => found,
+    agent_remove: () => ({
+      folder: "wpkeep-agent-1",
+      is_gone: true,
+      may_be_left: "wpkeep-agent-1-private",
+    }),
+  });
+  press("Add the agent");
+  press("Let WPKeep put it there");
+  await waitFor(() => expect(sent("agent_install")).toHaveLength(1));
+  await show(sftp, unpaired);
+  expect(screen.queryByRole("button", { name: "Add the agent" })).toBeNull();
+  press("Check");
+  fireEvent.click(await screen.findByRole("button", { name: "Yes, pair it" }));
+  await waitFor(() => expect(sent("agent_confirm")).toHaveLength(1));
+  await show(sftp, paired);
+  press("Remove WPKeep agent");
+  press("Remove the agent");
+  expect(await screen.findByText("The agent is gone from the site.")).toBeTruthy();
+  expect(screen.getByText(/wpkeep-agent-1-private may still be/)).toBeTruthy();
 });
 
 test.each([
@@ -228,7 +268,7 @@ test("removes an agent, and forgets one out of reach only if the user insists", 
   const { show, sent } = await open([paired], {
     agent_remove: ({ anyway }) => {
       if (!anyway) failWith("CONNECT_TIMEOUT", "The site didn't answer in time.")();
-      return { folder: "wpkeep-agent-1", is_gone: false };
+      return { folder: "wpkeep-agent-1", is_gone: false, may_be_left: null };
     },
   });
   press("Remove WPKeep agent");

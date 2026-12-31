@@ -11,15 +11,16 @@ use wpkeep_agent::{AgentAbout, FoundSite, Removal};
 use wpkeep_core::{
     connections::{LogKind, LogLine, SiteDetails, SiteSnapshot},
     contracts::{
-        BackupId, ConnectionStatus, Environment, ErrorCode, Operation, Outcome, ProfileId,
-        ProfileState, SiteId, UserAction, WpKeepError,
+        BackupId, ConnectionStatus, Environment, ErrorCode, FileChange, OldFilesId, Operation,
+        Outcome, ProfileId, ProfileState, SiteId, UserAction, WpKeepError,
     },
     operations::{
         BackupScope, BackupSettings, Plugin, PluginsList, PluginsListOutput, SiteCheck,
         SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
     },
 };
-use wpkeep_infra::{BackupRecord, BackupState, SavedAnswer, StartedBy};
+use wpkeep_infra::{BackupRecord, BackupState, OldFilesRecord, SavedAnswer, StartedBy};
+use wpkeep_sftp::FoundFolder;
 
 #[derive(Debug, Serialize, TS)]
 pub struct AppInfo {
@@ -103,7 +104,10 @@ impl From<SiteSnapshot> for SiteView {
             tags: site.tags,
             paused: site.paused,
             status,
-            found_address: site.identity.map(|identity| identity.home_url),
+            found_address: site
+                .identity
+                .map(|identity| identity.home_url)
+                .filter(|address| !address.is_empty()),
             profiles: profiles
                 .into_iter()
                 .map(|profile| ProfileView {
@@ -143,6 +147,22 @@ impl From<LogLine> for LogLineView {
                 LogKind::Connected => "connected",
             },
             text: line.text,
+        }
+    }
+}
+
+/// A folder with WordPress in it, to choose from.
+#[derive(Debug, Serialize, TS)]
+pub struct FoundFolderView {
+    pub folder: String,
+    pub wordpress_version: Option<String>,
+}
+
+impl From<FoundFolder> for FoundFolderView {
+    fn from(found: FoundFolder) -> Self {
+        Self {
+            folder: found.folder,
+            wordpress_version: found.wordpress_version,
         }
     }
 }
@@ -192,16 +212,75 @@ impl From<AgentAbout> for AgentView {
     }
 }
 
+/// A file of this computer that the user chose.
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct ChosenFileView {
+    /// Stands for its path, which the interface never gets.
+    #[ts(type = "string")]
+    pub id: Uuid,
+    pub name: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    /// Folders can't be uploaded.
+    pub is_file: bool,
+}
+
+/// What WPKeep kept before it replaced or deleted something on a site.
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct OldFilesView {
+    #[ts(type = "string")]
+    pub id: OldFilesId,
+    pub path: String,
+    pub change: FileChange,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub kept_at: OffsetDateTime,
+    /// More than one for a folder with something in it.
+    pub entries: u32,
+    #[ts(type = "number")]
+    pub size: u64,
+}
+
+impl From<OldFilesRecord> for OldFilesView {
+    fn from(record: OldFilesRecord) -> Self {
+        Self {
+            id: record.id,
+            path: record.path,
+            change: record.change,
+            kept_at: record.kept_at,
+            entries: record.entries,
+            size: record.size,
+        }
+    }
+}
+
+/// How far an upload or a download is.
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct TransferView {
+    /// The name that the interface gave it.
+    pub request: String,
+    #[ts(type = "number")]
+    pub done: u64,
+    #[ts(type = "number | null")]
+    pub total: Option<u64>,
+}
+
 #[derive(Debug, Serialize, TS)]
 pub struct AgentRemovedView {
     pub folder: String,
     /// If not, the user has to delete the folder.
     pub is_gone: bool,
+    /// A folder beside the website that WPKeep couldn't look for.
+    pub may_be_left: Option<String>,
 }
 
 impl From<Removal> for AgentRemovedView {
-    fn from(Removal { folder, is_gone }: Removal) -> Self {
-        Self { folder, is_gone }
+    fn from(removal: Removal) -> Self {
+        Self {
+            folder: removal.folder,
+            is_gone: removal.is_gone,
+            may_be_left: removal.may_be_left,
+        }
     }
 }
 
@@ -468,7 +547,9 @@ pub struct HostKeyView {
 pub struct OtherSiteView {
     #[ts(type = "string")]
     pub finding: Uuid,
+    /// Empty if only its files were seen, which don't say it.
     pub known_address: String,
+    /// Empty for the same reason.
     pub found_address: String,
 }
 

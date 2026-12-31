@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::contracts::{CapabilityId, Operation, OperationId, RetryPolicy, Risk, Validate};
 
-const READ_LIMIT: Duration = Duration::from_secs(30);
-const READ_RETRY: RetryPolicy = RetryPolicy {
+pub(super) const READ_LIMIT: Duration = Duration::from_secs(30);
+pub(super) const READ_RETRY: RetryPolicy = RetryPolicy {
     max_attempts: 3,
     safe_to_repeat: true,
 };

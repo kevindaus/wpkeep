@@ -20,6 +20,7 @@ fake-adapters = ["dep:wpkeep-testkit"]
 tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
+async-trait.workspace = true
 jiff.workspace = true
 # The updater already brings both, with the same features.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
@@ -40,6 +41,7 @@ uuid.workspace = true
 wpkeep-agent.workspace = true
 wpkeep-core = { workspace = true, features = ["typescript"] }
 wpkeep-infra.workspace = true
+wpkeep-sftp.workspace = true
 wpkeep-ssh.workspace = true
 wpkeep-testkit = { workspace = true, optional = true }
 

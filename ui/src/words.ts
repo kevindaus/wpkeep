@@ -77,6 +77,7 @@ const problems: Partial<Record<ErrorCode, string>> = {
   AGENT_INCOMPATIBLE: "The agent and this version of WPKeep don't fit together. Update both.",
   RATE_LIMITED: "The site gets too many requests. Try again in a minute.",
   FILESYSTEM_ERROR: "The server couldn't read or write the site's files.",
+  FILE_CHANGED: "Someone else changed the files meanwhile.",
   NO_ADAPTER: "This version of WPKeep can't use this kind of connection.",
 };
 
@@ -88,6 +89,24 @@ export const isUnpaired = ({ kind, settings }: ProfileView) =>
 export const hasSsh = ({ profiles }: Pick<SiteView, "profiles">) =>
   profiles.some(
     (profile) => profile.kind === "ssh" && profile.enabled && profile.has_credential,
+  );
+
+/** A connection that works with the site's files. */
+export const sftpOf = ({ profiles }: Pick<SiteView, "profiles">) =>
+  profiles.find(({ kind, enabled, has_credential }) => kind === "sftp" && enabled && has_credential);
+
+/** WPKeep can put the agent there by itself. As root, SFTP only looks. */
+export const canUpload = (site: Pick<SiteView, "profiles">) =>
+  hasSsh(site) ||
+  site.profiles.some(
+    ({ kind, enabled, has_credential, settings }) =>
+      kind === "sftp" && enabled && has_credential && settings.path && settings.user !== "root",
+  );
+
+/** SFTP shows files, and no versions, plugins or themes. */
+export const canReadSoftware = ({ profiles }: Pick<SiteView, "profiles">) =>
+  profiles.some(
+    ({ kind, enabled, has_credential }) => kind !== "sftp" && enabled && has_credential,
   );
 
 export function profileState(profile: ProfileView): string {

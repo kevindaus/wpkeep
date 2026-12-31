@@ -786,3 +786,41 @@ async fn a_waiting_password_never_goes_to_another_server() {
     assert_eq!(error.code, ErrorCode::CredentialNotFound);
     assert!(world.ssh.installed_keys().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn another_kind_of_connection_can_start_with_the_same_login() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let site = manager.add_site(details("Bakery")).await.unwrap().id;
+    let ssh = add(&manager, site, &world.ssh).await;
+    let settings = BTreeMap::from([("host".to_owned(), "example.com".to_owned())]);
+
+    let added = manager
+        .add_with_same_login(ssh, AdapterKind::AGENT, settings.clone())
+        .await
+        .unwrap();
+    assert_eq!(added.settings, settings);
+    let first = manager.profile(ssh).unwrap().credential.unwrap();
+    let second = added.credential.unwrap();
+    assert_ne!(first, second);
+
+    // Each works without the other.
+    manager.remove_profile(ssh).await.unwrap();
+    let purpose = Purpose {
+        site_id: site,
+        profile_id: added.id,
+        adapter: AdapterKind::AGENT,
+    };
+    let login = world.credentials.lease(second, &purpose).await.unwrap();
+    assert_eq!(login.kind, CredentialKind::Password);
+    assert_eq!(login.expose(), world.ssh.password().as_bytes());
+
+    // Without a login there is nothing to copy, and nothing is added.
+    manager.delete_credential(added.id).await.unwrap();
+    let error = manager
+        .add_with_same_login(added.id, AdapterKind::SSH, settings)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::CredentialNotFound);
+    assert_eq!(manager.site(site).unwrap().profiles.len(), 1);
+}

@@ -32,7 +32,8 @@ use status::site_status;
 use crate::contracts::{
     Adapter, AdapterKind, Authentication, ConnectionProfile, ConnectionStatus, CredentialKind,
     CredentialRef, CredentialStore, Environment, ErrorCode, InstallationIdentity, OperationId,
-    ProfileId, ProfileState, Result, SecretBytes, Site, SiteId, SitePolicy, SiteStore, WpKeepError,
+    ProfileId, ProfileState, Purpose, Result, SecretBytes, Site, SiteId, SitePolicy, SiteStore,
+    WpKeepError,
 };
 
 const LONGEST_NAME: usize = 100;
@@ -408,6 +409,37 @@ impl ConnectionManager {
         }
         self.inner.start(id);
         Ok(())
+    }
+
+    /// Adds another kind of connection that logs in as `from` does. It gets its
+    /// own copy of the login, so that each works without the other.
+    pub async fn add_with_same_login(
+        &self,
+        from: ProfileId,
+        kind: AdapterKind,
+        settings: BTreeMap<String, String>,
+    ) -> Result<ConnectionProfile> {
+        let from = self.profile(from)?;
+        let credential = from.credential.ok_or_else(|| {
+            WpKeepError::harmless(
+                ErrorCode::CredentialNotFound,
+                "This connection has no login to copy.",
+            )
+        })?;
+        let purpose = Purpose {
+            site_id: from.site_id,
+            profile_id: from.id,
+            adapter: from.kind,
+        };
+        let login = self
+            .inner
+            .authentication
+            .lease(credential, &purpose)
+            .await?;
+        let added = self.add_profile(from.site_id, kind, settings).await?;
+        self.set_credential(added.id, login.kind, login.secret)
+            .await?;
+        self.profile(added.id)
     }
 
     /// Gives a profile another credential, which is stored already, together

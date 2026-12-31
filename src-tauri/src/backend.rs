@@ -12,32 +12,45 @@ use std::{
 use jiff::ZonedDateTime;
 use serde_json::Value;
 use time::OffsetDateTime;
-use tokio::sync::{RwLock, RwLockWriteGuard};
+use tokio::{
+    sync::{RwLock, RwLockWriteGuard},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use wpkeep_agent::{AgentClient, AgentRelease, SiteAgents, agent_zip};
 use wpkeep_core::{
     connections::{ConnectionManager, HostKeys, OtherSite, Services},
     contracts::{
-        Adapter, AdapterKind, BackupId, ConfirmationToken, Connection, CredentialKind,
-        CredentialVault, ErrorCode, ExecuteOptions, Operation, OperationId, Outcome, ProfileId,
-        Result, RunStore, SecretBytes, ServerAddress, SiteId, VaultStatus, WpKeepError,
+        Adapter, AdapterKind, BackupId, ConfirmationToken, Connection, ConnectionExt,
+        CredentialKind, CredentialVault, ErrorCode, ExecuteOptions, Operation, OperationId,
+        Outcome, ProfileId, ProgressListener, Result, RunContext, RunId, RunStore, SecretBytes,
+        ServerAddress, SiteId, VaultStatus, WpKeepError,
     },
-    operations::{Dispatcher, PluginsList, Registry, SiteCheck, SystemInfo, ThemesList},
+    operations::{
+        Dispatcher, FilePath, FileSaved, FilesDownload, FilesUpload, FilesUploadInput, PluginsList,
+        Registry, SiteCheck, SystemInfo, ThemesList,
+    },
 };
 use wpkeep_infra::{
-    Database, EncryptedCredentials, OsVault, PassphraseVault, SavedAnswer, StartedBy,
+    Database, EncryptedCredentials, OldFilesStore, OsVault, PassphraseVault, SavedAnswer, StartedBy,
 };
 
-use wpkeep_ssh::{SshSettings, unlock_key};
+use wpkeep_sftp::{FoundFolder, find_sites};
+use wpkeep_ssh::{Destination, unlock_key};
 
 use crate::{
     backups::Backups,
+    download::Download,
+    upload::Upload,
     uptime::{Pace, Uptime},
     views::{HostKeyView, OtherSiteView, SoftwareView, VaultView},
 };
 
 const LOOK_AT_SCHEDULE_EVERY: Duration = Duration::from_secs(60);
+const TIDY_OLD_FILES_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Includes logging in.
+const LOOK_FOR_SITES: Duration = Duration::from_secs(60);
 /// Larger than any private key.
 const LARGEST_KEY_FILE: u64 = 64 * 1024;
 
@@ -49,8 +62,10 @@ pub struct Backend {
     agents: Option<SiteAgents>,
     pub uptime: Arc<Uptime>,
     host_keys: Arc<HostKeys>,
+    credentials: Arc<EncryptedCredentials>,
     dispatcher: Arc<Dispatcher>,
     database: Database,
+    pub old_files: OldFilesStore,
     vault: Arc<dyn CredentialVault>,
     /// Set when the passphrase vault is in use.
     passphrase: Option<Arc<PassphraseVault>>,
@@ -117,7 +132,8 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
     #[cfg(not(feature = "fake-adapters"))]
     {
         let ssh = wpkeep_ssh::SshAdapter::new(host_keys.clone());
-        let mut adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(ssh)];
+        let sftp = wpkeep_sftp::SftpAdapter::new(host_keys.clone());
+        let mut adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(ssh), Arc::new(sftp)];
         if let Some(client) = agent_client() {
             adapters.push(Arc::new(wpkeep_agent::AgentAdapter::new(client)));
         }
@@ -220,9 +236,16 @@ impl Backend {
             dispatcher.clone(),
             connections.clone(),
             database.clone(),
-            credentials,
+            credentials.clone(),
+        );
+        let old_files = OldFilesStore::open(
+            folder.join("old-files"),
+            database.clone(),
+            credentials.clone(),
         );
         Ok(Self {
+            credentials,
+            old_files: old_files.await,
             backups: Arc::new(backups.await?),
             uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
             dispatcher,
@@ -347,7 +370,7 @@ impl Backend {
         self.connections.test_profile(profile).await
     }
 
-    /// Saves a private key for an SSH connection. The file stays as it is, and
+    /// Saves a private key for an SSH or SFTP connection. The file stays as it is, and
     /// the passphrase isn't kept.
     pub async fn import_key(
         &self,
@@ -376,13 +399,51 @@ impl Backend {
 
     fn server(&self, profile: ProfileId) -> Result<ServerAddress> {
         let profile = self.connections.profile(profile)?;
-        if profile.kind != AdapterKind::SSH {
+        if ![AdapterKind::SSH, AdapterKind::SFTP].contains(&profile.kind) {
             return Err(WpKeepError::harmless(
                 ErrorCode::InvalidInput,
-                "This isn't an SSH connection.",
+                "This isn't an SSH or SFTP connection.",
             ));
         }
-        Ok(SshSettings::read(&profile.settings)?.server)
+        Ok(Destination::read(&profile.settings)?.server)
+    }
+
+    /// Looks for WordPress where an SFTP login starts, so that the user can
+    /// choose the site's folder.
+    pub async fn find_sites(&self, profile: ProfileId) -> Result<Vec<FoundFolder>> {
+        let profile = self.connections.profile(profile)?;
+        let context = RunContext::new(RunId::random(), Instant::now() + LOOK_FOR_SITES);
+        find_sites(
+            &profile,
+            self.credentials.as_ref(),
+            &self.host_keys,
+            &context,
+        )
+        .await
+    }
+
+    /// Adds SFTP to a site with the server, folder and login of its SSH
+    /// connection. The two don't depend on each other after that.
+    pub async fn add_sftp_like_ssh(&self, site: SiteId) -> Result<ProfileId> {
+        let ssh = self
+            .connections
+            .site(site)?
+            .profiles
+            .into_iter()
+            .find(|profile| profile.kind == AdapterKind::SSH)
+            .ok_or_else(|| {
+                WpKeepError::harmless(
+                    ErrorCode::InvalidInput,
+                    "This site has no SSH connection to copy.",
+                )
+            })?;
+        let mut settings = ssh.settings;
+        settings.remove("wp_cli");
+        let added = self
+            .connections
+            .add_with_same_login(ssh.id, AdapterKind::SFTP, settings)
+            .await?;
+        Ok(added.id)
     }
 
     /// Runs an operation. `request` is the caller's own name for it, for use
@@ -403,6 +464,7 @@ impl Backend {
         let connection = self.dispatcher.connection(site)?;
         let options = ExecuteOptions {
             confirmation,
+            history: Some(self.old_files.of(site)),
             ..ExecuteOptions::default()
         };
         self.running()
@@ -463,12 +525,17 @@ impl Backend {
     /// missed, because it didn't run, starts now.
     pub async fn keep_to_the_schedule(self: Arc<Self>) {
         let mut ended = self.backups.outcomes();
+        let mut tidied = Instant::now();
         loop {
             // An app update waits for nothing new to start.
             if let Ok(_active) = self.activity.try_read()
                 && let Err(error) = self.backups.start_due(&ZonedDateTime::now()).await
             {
                 tracing::warn!(code = ?error.code, "scheduled backups could not start");
+            }
+            if tidied.elapsed() >= TIDY_OLD_FILES_EVERY {
+                self.old_files.remove_old().await;
+                tidied = Instant::now();
             }
             tokio::select! {
                 () = tokio::time::sleep(LOOK_AT_SCHEDULE_EVERY) => {}
@@ -492,6 +559,68 @@ impl Backend {
         let result = self.backups.save_as_zip(file, code, target, cancel).await;
         self.running().remove(&request);
         result
+    }
+
+    /// Copies one file of a site to this computer. `request` is for
+    /// [`Self::cancel`].
+    pub async fn download_file(
+        &self,
+        request: String,
+        site: SiteId,
+        path: String,
+        target: &Path,
+        on_progress: ProgressListener,
+    ) -> Result<()> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        let connection = self.dispatcher.connection(site)?;
+        let file = Arc::new(Download::to(target)?);
+        let options = ExecuteOptions {
+            download: Some(file.clone()),
+            on_progress: Some(on_progress),
+            ..ExecuteOptions::default()
+        };
+        self.running()
+            .insert(request.clone(), options.cancel.clone());
+        let outcome = connection
+            .execute::<FilesDownload>(FilePath { path }, options)
+            .await;
+        self.running().remove(&request);
+        outcome.result?;
+        file.finish()
+    }
+
+    /// Copies one file of this computer to a site. `request` is for
+    /// [`Self::cancel`].
+    pub async fn upload_file(
+        &self,
+        request: String,
+        site: SiteId,
+        input: FilesUploadInput,
+        file: &Path,
+        confirmation: Option<ConfirmationToken>,
+        on_progress: ProgressListener,
+    ) -> Result<FileSaved> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        let connection = self.dispatcher.connection(site)?;
+        let options = ExecuteOptions {
+            confirmation,
+            on_progress: Some(on_progress),
+            upload: Some(Arc::new(Upload::from(file)?)),
+            history: Some(self.old_files.of(site)),
+            ..ExecuteOptions::default()
+        };
+        self.running()
+            .insert(request.clone(), options.cancel.clone());
+        let outcome = connection.execute::<FilesUpload>(input, options).await;
+        self.running().remove(&request);
+        outcome.result
+    }
+
+    /// Removes a site from WPKeep. The site itself stays as it is.
+    pub async fn remove_site(&self, site: SiteId) -> Result<()> {
+        self.connections.remove_site(site).await?;
+        self.old_files.remove_old().await;
+        Ok(())
     }
 
     /// Does nothing when the operation has already finished.

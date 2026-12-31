@@ -74,12 +74,19 @@ export function OtherSiteCheck({ profile }: { profile: ProfileView }) {
   const other = useOffer<OtherSiteView>(profile, identityOffered);
   const { busy, error, run } = useAction();
   if (!other) return <p>Test the connection to see which site answers.</p>;
+  // Files show the database, and not the address.
+  const onlyFiles = other.found_address === "" || other.known_address === "";
   const sameAddress = other.known_address === other.found_address;
 
   return (
     <section className="notice" aria-label="Site identity">
       <h3 className="heading">This is a different WordPress site than before</h3>
-      {sameAddress ? (
+      {onlyFiles ? (
+        <p>
+          The files in this folder use another database than the site you connected before. It may
+          be a copy, such as a staging site.
+        </p>
+      ) : sameAddress ? (
         <p>
           The address {other.found_address} is the same, but the site uses another database. That
           can happen after a move or when a copy took its place.
