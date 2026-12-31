@@ -27,8 +27,9 @@ use crate::{
     updates::{self, Updates},
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
-        ErrorView, HostKeyView, LogLineView, OtherSiteView, RecoveryCodeView, RestoreView, RunView,
-        SiteBackupView, SiteForm, SiteView, SoftwareView, UpdateView, UptimeView, VaultView,
+        ErrorView, FoundFolderView, HostKeyView, LogLineView, OtherSiteView, RecoveryCodeView,
+        RestoreView, RunView, SiteBackupView, SiteForm, SiteView, SoftwareView, UpdateView,
+        UptimeView, VaultView,
     },
 };
 
@@ -231,6 +232,22 @@ pub async fn credential_import_key(
     };
     backend.import_key(profile, &file, passphrase).await?;
     Ok(true)
+}
+
+/// Folders with WordPress that an SFTP login can see.
+#[tauri::command]
+pub async fn sftp_find_sites(
+    app: State<'_, Started>,
+    profile: ProfileId,
+) -> Answer<Vec<FoundFolderView>> {
+    let found = app.backend()?.find_sites(profile).await?;
+    Ok(found.into_iter().map(FoundFolderView::from).collect())
+}
+
+/// Adds SFTP with the login that the site's SSH connection uses.
+#[tauri::command]
+pub async fn sftp_like_ssh(app: State<'_, Started>, site: SiteId) -> Answer<ProfileId> {
+    Ok(app.backend()?.add_sftp_like_ssh(site).await?)
 }
 
 #[tauri::command]

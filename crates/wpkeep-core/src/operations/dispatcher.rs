@@ -515,6 +515,7 @@ fn learn(
     error: &WpKeepError,
 ) {
     let state = match error.code {
+        ErrorCode::PermissionDenied if definition.refused_one_by_one => return,
         ErrorCode::PermissionDenied | ErrorCode::NotGranted => CapabilityState::Denied,
         ErrorCode::Unsupported => CapabilityState::Unsupported,
         _ => return,

@@ -90,6 +90,12 @@ export const hasSsh = ({ profiles }: Pick<SiteView, "profiles">) =>
     (profile) => profile.kind === "ssh" && profile.enabled && profile.has_credential,
   );
 
+/** SFTP shows files, and no versions, plugins or themes. */
+export const canReadSoftware = ({ profiles }: Pick<SiteView, "profiles">) =>
+  profiles.some(
+    ({ kind, enabled, has_credential }) => kind !== "sftp" && enabled && has_credential,
+  );
+
 export function profileState(profile: ProfileView): string {
   if (!profile.enabled) return "Turned off";
   if (isUnpaired(profile)) return "Not paired yet";

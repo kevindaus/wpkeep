@@ -15,7 +15,8 @@ use wpkeep_core::{
         SiteId, Validate, WpKeepError,
     },
     operations::{
-        Dispatcher, NoInput, PluginsList, Registry, RegistryError, SiteConnection, SystemInfo,
+        Dispatcher, FilePath, FilesList, NoInput, PluginsList, Registry, RegistryError,
+        SiteConnection, SystemInfo,
     },
 };
 use wpkeep_testkit::{FakeAdapter, FakeAuthentication, FakeStore};
@@ -73,6 +74,7 @@ impl World {
                     (SystemInfo::ID, info(php)),
                     (PluginsList::ID, json!({ "plugins": [] })),
                     (Update::ID, json!({})),
+                    (FilesList::ID, json!({ "entries": [], "has_more": false })),
                 ],
             )
         };
@@ -505,4 +507,20 @@ fn unsafe_definitions_are_refused() {
             .err(),
         Some(RegistryError::BadReconcile(Update::ID))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_folder_that_may_not_be_opened_does_not_block_the_others() {
+    let world = World::new(Environment::Production).await;
+    let site = world.connection();
+    let list = || site.execute::<FilesList>(FilePath::default(), ExecuteOptions::default());
+    world
+        .agent
+        .set_capability(FilesList::ID, CapabilityState::Unsupported);
+
+    let denied = WpKeepError::harmless(ErrorCode::PermissionDenied, "No.");
+    world.ssh.fail_next_run(denied);
+    let error = list().await.result.unwrap_err();
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert!(list().await.result.is_ok());
 }

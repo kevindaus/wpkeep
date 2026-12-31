@@ -430,7 +430,10 @@ impl Inner {
             .is_some()
             .then_some(site.identity.as_ref())
             .flatten()
-            .map(|identity| format!("Connected to {}.", identity.home_url));
+            .map(|identity| match identity.home_url.as_str() {
+                "" => "Connected.".to_owned(),
+                address => format!("Connected to {address}."),
+            });
         record.state = ProfileState::Ok;
         record.last_error = None;
         record.last_checked_at = Some(OffsetDateTime::now_utc());

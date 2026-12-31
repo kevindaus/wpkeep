@@ -40,6 +40,7 @@ uuid.workspace = true
 wpkeep-agent.workspace = true
 wpkeep-core = { workspace = true, features = ["typescript"] }
 wpkeep-infra.workspace = true
+wpkeep-sftp.workspace = true
 wpkeep-ssh.workspace = true
 wpkeep-testkit = { workspace = true, optional = true }
 

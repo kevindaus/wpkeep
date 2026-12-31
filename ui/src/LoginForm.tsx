@@ -25,6 +25,14 @@ const WAYS: Record<Way, { name: string; button: string; about?: string }> = {
   },
 };
 
+/** Setting up a key needs commands, which SFTP doesn't have. */
+const waysFor = (kind: string): Way[] =>
+  kind === "ssh"
+    ? ["newKey", "password", "keyFile"]
+    : kind === "sftp"
+      ? ["password", "keyFile"]
+      : ["password"];
+
 /** Asks for a password or a private key. Neither stays in the interface. */
 export function LoginForm({
   profile,
@@ -35,7 +43,8 @@ export function LoginForm({
   onSetUpKey: () => void;
   onClose: () => void;
 }) {
-  const [way, setWay] = useState<Way>(profile.kind === "ssh" ? "newKey" : "password");
+  const ways = waysFor(profile.kind);
+  const [way, setWay] = useState<Way>(ways[0] ?? "password");
   const [secret, setSecret] = useState("");
   const { busy, error, run } = useAction();
   const { button, about } = WAYS[way];
@@ -61,10 +70,10 @@ export function LoginForm({
 
   return (
     <form className="notice" onSubmit={submit}>
-      {profile.kind === "ssh" && (
+      {ways.length > 1 && (
         <fieldset className="grid gap-2">
           <legend className="field-label mb-2">Log in with</legend>
-          {(Object.keys(WAYS) as Way[]).map((choice) => (
+          {ways.map((choice) => (
             <label className="choice" key={choice}>
               <input
                 type="radio"

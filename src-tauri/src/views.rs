@@ -20,6 +20,7 @@ use wpkeep_core::{
     },
 };
 use wpkeep_infra::{BackupRecord, BackupState, SavedAnswer, StartedBy};
+use wpkeep_sftp::FoundFolder;
 
 #[derive(Debug, Serialize, TS)]
 pub struct AppInfo {
@@ -103,7 +104,10 @@ impl From<SiteSnapshot> for SiteView {
             tags: site.tags,
             paused: site.paused,
             status,
-            found_address: site.identity.map(|identity| identity.home_url),
+            found_address: site
+                .identity
+                .map(|identity| identity.home_url)
+                .filter(|address| !address.is_empty()),
             profiles: profiles
                 .into_iter()
                 .map(|profile| ProfileView {
@@ -143,6 +147,22 @@ impl From<LogLine> for LogLineView {
                 LogKind::Connected => "connected",
             },
             text: line.text,
+        }
+    }
+}
+
+/// A folder with WordPress in it, to choose from.
+#[derive(Debug, Serialize, TS)]
+pub struct FoundFolderView {
+    pub folder: String,
+    pub wordpress_version: Option<String>,
+}
+
+impl From<FoundFolder> for FoundFolderView {
+    fn from(found: FoundFolder) -> Self {
+        Self {
+            folder: found.folder,
+            wordpress_version: found.wordpress_version,
         }
     }
 }
@@ -468,7 +488,9 @@ pub struct HostKeyView {
 pub struct OtherSiteView {
     #[ts(type = "string")]
     pub finding: Uuid,
+    /// Empty if only its files were seen, which don't say it.
     pub known_address: String,
+    /// Empty for the same reason.
     pub found_address: String,
 }
 

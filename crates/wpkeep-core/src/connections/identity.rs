@@ -12,9 +12,15 @@ pub(super) fn reconcile(
         return Some(found);
     };
     match (known.strength, found.strength) {
-        // Seeing files at a path cannot contradict anything.
-        (_, IdentityStrength::PathOnly) => Some(known.clone()),
+        // Seeing files at a path proves little, except that settings with
+        // another database belong to another site.
+        _ if !agree(known.database_hash.as_ref(), found.database_hash.as_ref()) => None,
         (IdentityStrength::PathOnly, IdentityStrength::Verified) => Some(found),
+        (IdentityStrength::PathOnly, IdentityStrength::PathOnly) => Some(InstallationIdentity {
+            database_hash: found.database_hash.or(known.database_hash.clone()),
+            ..known.clone()
+        }),
+        (_, IdentityStrength::PathOnly) => Some(known.clone()),
         (IdentityStrength::Verified, IdentityStrength::Verified) => {
             let same = is_same_site(known, &found)
                 && agree(known.agent_id.as_ref(), found.agent_id.as_ref());
@@ -107,5 +113,21 @@ mod tests {
         };
         assert_eq!(reconcile(Some(&strong), weak.clone()), Some(strong.clone()));
         assert_eq!(reconcile(Some(&weak), strong.clone()), Some(strong));
+    }
+
+    #[test]
+    fn files_with_another_database_belong_to_another_site() {
+        let strong = verified("https://example.com", Some("a"));
+        let files = |database| InstallationIdentity {
+            strength: IdentityStrength::PathOnly,
+            ..verified("", database)
+        };
+        assert_eq!(reconcile(Some(&strong), files(Some("b"))), None);
+        assert_eq!(reconcile(Some(&files(Some("b"))), strong.clone()), None);
+        let same = reconcile(Some(&strong), files(Some("a")));
+        assert_eq!(same, Some(strong));
+        // Not being able to read the settings any more doesn't lose the site.
+        let known = files(Some("a"));
+        assert_eq!(reconcile(Some(&known), files(None)), Some(known));
     }
 }

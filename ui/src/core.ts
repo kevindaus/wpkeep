@@ -11,6 +11,7 @@ import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
 import type { CredentialKind } from "./generated/CredentialKind";
 import type { ErrorView } from "./generated/ErrorView";
+import type { FoundFolderView } from "./generated/FoundFolderView";
 import type { HostKeyView } from "./generated/HostKeyView";
 import type { LogLineView } from "./generated/LogLineView";
 import type { OtherSiteView } from "./generated/OtherSiteView";
@@ -70,6 +71,12 @@ export const credentialImportKey = (profile: string, passphrase: string) =>
   invoke<boolean>("credential_import_key", { profile, passphrase });
 export const credentialDelete = (profile: string) =>
   invoke<void>("credential_delete", { profile });
+
+/** Folders with WordPress that an SFTP login can see. */
+export const sftpFindSites = (profile: string) =>
+  invoke<FoundFolderView[]>("sftp_find_sites", { profile });
+/** Adds SFTP with the server and login of the site's SSH connection. */
+export const sftpLikeSsh = (site: string) => invoke<string>("sftp_like_ssh", { site });
 
 export const hostKeyOffered = (profile: string) =>
   invoke<HostKeyView | null>("host_key_offered", { profile });

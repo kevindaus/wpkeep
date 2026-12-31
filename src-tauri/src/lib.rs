@@ -92,6 +92,8 @@ pub fn run() -> tauri::Result<()> {
             commands::credential_set_up_key,
             commands::credential_import_key,
             commands::credential_delete,
+            commands::sftp_find_sites,
+            commands::sftp_like_ssh,
             commands::host_key_offered,
             commands::host_key_accept,
             commands::identity_offered,

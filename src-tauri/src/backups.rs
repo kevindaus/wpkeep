@@ -736,7 +736,7 @@ impl Backups {
                     .iter()
                     .filter(|profile| profile.enabled && profile.kind == AdapterKind::SSH)
                     .find_map(|profile| SshSettings::read(&profile.settings).ok())
-                    .map(|settings| settings.server.to_string())
+                    .map(|settings| settings.to.server.to_string())
             })
             .unwrap_or_else(|| site.to_string())
     }

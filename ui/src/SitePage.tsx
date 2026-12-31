@@ -17,6 +17,7 @@ import { Icon } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
 import { ProfileRow } from "./ProfileRow";
 import { type Chip, chipName, type ListedSite, type Login, type Software } from "./search";
+import { SftpSetup } from "./SftpSetup";
 import { SiteDetails } from "./SiteDetails";
 import { SiteEditor } from "./SiteEditor";
 import { StatusLine } from "./SiteSummary";
@@ -24,7 +25,14 @@ import { SshForm } from "./SshForm";
 import { Tile } from "./Tile";
 import { Uptime } from "./Uptime";
 import { useAction } from "./useAction";
-import { environments, hasSsh, kindName, needsAttention, sameAddress } from "./words";
+import {
+  canReadSoftware,
+  environments,
+  hasSsh,
+  kindName,
+  needsAttention,
+  sameAddress,
+} from "./words";
 
 interface Props {
   site: ListedSite;
@@ -43,7 +51,7 @@ interface Props {
 export function SitePage(props: Props) {
   const { site, others, kinds, hidden, onFind, login, readSoftware } = props;
   const { software, uptime } = site;
-  const [open, setOpen] = useState<"edit" | "remove" | "ssh" | "agent" | undefined>(
+  const [open, setOpen] = useState<"edit" | "remove" | "ssh" | "sftp" | "agent" | undefined>(
     login && "ssh",
   );
   const [removedAgent, setRemovedAgent] = useState<AgentRemovedView>();
@@ -59,7 +67,7 @@ export function SitePage(props: Props) {
   const canRead =
     (site.status === "ready" || site.status === "degraded") &&
     !site.paused &&
-    site.profiles.some((profile) => profile.has_credential);
+    canReadSoftware(site);
 
   async function readDetails() {
     const id = crypto.randomUUID();
@@ -152,7 +160,9 @@ export function SitePage(props: Props) {
             {software
               ? `WPKeep read this on ${new Date(software.read_at).toLocaleString()}.`
               : !request &&
-                "WPKeep hasn't read this site yet. It does so once the site is connected."}
+                (site.status === "ready" && !canReadSoftware(site)
+                  ? "SFTP shows files only. Add SSH or the agent to see versions, plugins and themes."
+                  : "WPKeep hasn't read this site yet. It does so once the site is connected.")}
             {request && (software ? " Reading again…" : "Reading versions, plugins and themes…")}
           </p>
         </div>
@@ -255,11 +265,13 @@ export function SitePage(props: Props) {
           )}
           {open === "ssh" && (
             <SshForm
+              kind="ssh"
               login={login}
               save={(settings) => profileAdd(site.id, "ssh", settings)}
               onClose={() => setOpen(undefined)}
             />
           )}
+          {open === "sftp" && <SftpSetup site={site} onClose={() => setOpen(undefined)} />}
           {open === "remove" ? (
             <div className="notice">
               <p>
@@ -294,7 +306,7 @@ export function SitePage(props: Props) {
                   className="btn"
                   disabled={busy}
                   onClick={() =>
-                    kind === "ssh" || kind === "agent"
+                    kind === "ssh" || kind === "sftp" || kind === "agent"
                       ? setOpen(kind)
                       : run(() => profileAdd(site.id, kind, {}))
                   }
