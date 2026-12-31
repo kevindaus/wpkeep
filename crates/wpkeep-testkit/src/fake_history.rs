@@ -1,13 +1,16 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, PoisonError},
 };
 
 use async_trait::async_trait;
 use wpkeep_core::contracts::{
-    ErrorCode, FileHistory, OldEntry, OldFiles, OldFilesId, OldFilesWriter, Result, UnfinishedFile,
-    WpKeepError,
+    ErrorCode, FileHistory, OldEntry, OldFiles, OldFilesCopy, OldFilesId, OldFilesReader,
+    OldFilesWriter, Result, UnfinishedFile, WpKeepError,
 };
+
+/// As large as the pieces of a real copy.
+const PIECE: usize = 256 * 1024;
 
 /// Keeps old files in memory. Clones share them.
 #[derive(Clone, Default)]
@@ -52,6 +55,34 @@ impl FakeHistory {
     }
 }
 
+struct Reader {
+    rest: Mutex<VecDeque<(OldEntry, Vec<u8>)>>,
+    /// What is left of the current file.
+    data: Mutex<Vec<u8>>,
+}
+
+#[async_trait]
+impl OldFilesReader for Reader {
+    async fn next(&self) -> Result<Option<OldEntry>> {
+        let next = self
+            .rest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front();
+        Ok(next.map(|(entry, data)| {
+            *self.data.lock().unwrap_or_else(PoisonError::into_inner) = data;
+            entry
+        }))
+    }
+
+    async fn read(&self) -> Result<Option<Vec<u8>>> {
+        let mut data = self.data.lock().unwrap_or_else(PoisonError::into_inner);
+        let most = data.len().min(PIECE);
+        let piece: Vec<_> = data.drain(..most).collect();
+        Ok((!piece.is_empty()).then_some(piece))
+    }
+}
+
 struct Writer {
     history: FakeHistory,
     copy: Mutex<OldCopy>,
@@ -68,6 +99,21 @@ impl FileHistory for FakeHistory {
             history: self.clone(),
             copy: Mutex::new(OldCopy { about, entries }),
         }))
+    }
+
+    async fn open(&self, old: OldFilesId) -> Result<OldFilesCopy> {
+        let copy = self.copy(old).ok_or_else(|| {
+            WpKeepError::harmless(ErrorCode::StorageFailed, "There is no such copy.")
+        })?;
+        let sizes = copy.entries.iter().map(|(_, data)| data.len() as u64);
+        Ok(OldFilesCopy {
+            about: copy.about,
+            size: sizes.sum(),
+            reader: Box::new(Reader {
+                rest: Mutex::new(copy.entries.into()),
+                data: Mutex::default(),
+            }),
+        })
     }
 
     async fn forget(&self, old: OldFilesId) -> Result<()> {

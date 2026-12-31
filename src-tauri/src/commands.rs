@@ -30,9 +30,9 @@ use crate::{
     updates::{self, Updates},
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
-        ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView, OtherSiteView,
-        RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView, SoftwareView,
-        TransferView, UpdateView, UptimeView, VaultView,
+        ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView, OldFilesView,
+        OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
+        SoftwareView, TransferView, UpdateView, UptimeView, VaultView,
     },
 };
 
@@ -440,6 +440,16 @@ pub async fn uptime_check(app: State<'_, Started>, site: SiteId) -> Answer {
     Ok(app.backend()?.uptime.check_now(site).await?)
 }
 
+/// Checks a site after its code changed, a few seconds later. Nothing if the
+/// site is paused.
+#[tauri::command]
+pub async fn uptime_check_change(
+    app: State<'_, Started>,
+    site: SiteId,
+) -> Answer<Option<UptimeView>> {
+    Ok(app.backend()?.uptime.check_change(site).await?)
+}
+
 #[tauri::command]
 pub async fn backup_overview(app: State<'_, Started>) -> Answer<Vec<SiteBackupView>> {
     Ok(app.backend()?.backups.overview().await?)
@@ -565,6 +575,14 @@ pub async fn file_upload(
         .await?;
     chosen.forget(&[file]);
     Ok(saved)
+}
+
+/// What WPKeep replaced or deleted on a site in the last 30 days, the newest
+/// first.
+#[tauri::command]
+pub async fn old_files_list(app: State<'_, Started>, site: SiteId) -> Answer<Vec<OldFilesView>> {
+    let found = app.backend()?.old_files.list(site).await?;
+    Ok(found.into_iter().map(OldFilesView::from).collect())
 }
 
 /// Tells the interface how far a transfer is, a few times a second.

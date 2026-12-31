@@ -28,6 +28,8 @@ pub trait FileSource: Send + Sync {
 pub trait FileHistory: Send + Sync {
     /// Starts a copy of about `bytes` bytes. Fails if there is no room.
     async fn begin(&self, about: OldFiles, bytes: u64) -> Result<Box<dyn OldFilesWriter>>;
+    /// Opens a copy to put it back. Fails if the site has no such copy.
+    async fn open(&self, old: OldFilesId) -> Result<OldFilesCopy>;
     /// Drops a copy, because nothing was changed in the end.
     async fn forget(&self, old: OldFilesId) -> Result<()>;
     /// Called before a file with a temporary name appears on the server.
@@ -46,6 +48,23 @@ pub trait OldFilesWriter: Send + Sync {
     /// More of the current file.
     async fn write(&self, data: Vec<u8>) -> Result<()>;
     async fn keep(self: Box<Self>) -> Result<OldFilesId>;
+}
+
+/// Reads a copy from its start.
+#[async_trait]
+pub trait OldFilesReader: Send + Sync {
+    /// The next file, folder or link. Nothing once all of them came and the
+    /// whole copy was intact. What is left of a file before is skipped.
+    async fn next(&self) -> Result<Option<OldEntry>>;
+    /// More of the current file, or nothing at its end.
+    async fn read(&self) -> Result<Option<Vec<u8>>>;
+}
+
+pub struct OldFilesCopy {
+    pub about: OldFiles,
+    /// All of its files together.
+    pub size: u64,
+    pub reader: Box<dyn OldFilesReader>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

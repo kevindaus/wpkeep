@@ -22,8 +22,9 @@ use wpkeep_core::{
     operations::{
         FilePath, FileText, FilesChangeOutput, FilesDelete, FilesDeleteInput, FilesDeleteOutput,
         FilesDownload, FilesDownloadOutput, FilesInfo, FilesInfoOutput, FilesList, FilesListOutput,
-        FilesMakeFolder, FilesMove, FilesMoveInput, FilesRead, FilesReadPrivate, FilesUpload,
-        FilesUploadInput, FilesWrite, FilesWriteInput, LARGEST_TEXT,
+        FilesMakeFolder, FilesMove, FilesMoveInput, FilesPutBack, FilesPutBackInput,
+        FilesPutBackOutput, FilesRead, FilesReadPrivate, FilesUpload, FilesUploadInput, FilesWrite,
+        FilesWriteInput, LARGEST_TEXT,
     },
 };
 use wpkeep_ssh::SshConnection;
@@ -41,13 +42,14 @@ const SETTINGS_FILE: &str = "wp-config.php";
 const TRANSFERS_AT_ONCE: usize = 2;
 const LARGEST_SETTINGS_FILE: usize = 256 * 1024;
 
-fn changes() -> [OperationId; 5] {
+fn changes() -> [OperationId; 6] {
     [
         FilesWrite::ID,
         FilesUpload::ID,
         FilesMakeFolder::ID,
         FilesMove::ID,
         FilesDelete::ID,
+        FilesPutBack::ID,
     ]
 }
 
@@ -264,7 +266,7 @@ impl SftpSession {
                 .as_deref()
                 .map_or(Expected::Nothing, Expected::Version);
             let text = Text::new(text);
-            answer(changes.put(&path, &text, expected, false).await?)
+            answer(changes.put(&path, &text, expected, false, None).await?)
         } else if *operation == FilesUpload::ID {
             let wanted: FilesUploadInput = checked(input)?;
             let source = context.upload.as_deref().ok_or_else(not_valid)?;
@@ -275,7 +277,7 @@ impl SftpSession {
             } else {
                 Expected::Nothing
             };
-            let put = changes.put(&wanted.path, source, expected, wanted.without_copy);
+            let put = changes.put(&wanted.path, source, expected, wanted.without_copy, None);
             answer(put.await?)
         } else if *operation == FilesMakeFolder::ID {
             let FilePath { path } = checked(input)?;
@@ -288,6 +290,10 @@ impl SftpSession {
             let FilesMoveInput { from, to } = checked(input)?;
             changes.move_to(&from, &to).await?;
             answer(FilesChangeOutput {})
+        } else if *operation == FilesPutBack::ID {
+            let wanted: FilesPutBackInput = checked(input)?;
+            let old = changes.put_back(&wanted).await?;
+            answer(FilesPutBackOutput { old })
         } else {
             let FilesDeleteInput { path, without_copy } = checked(input)?;
             let old = changes.delete(&path, without_copy).await?;

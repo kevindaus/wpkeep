@@ -10,12 +10,12 @@ use sha2::{Digest, Sha256};
 use support::{ACCOUNT, Cut, Habit, Node, TestServer, context};
 use wpkeep_core::{
     contracts::{
-        AdapterSession, CapabilityState, Effect, ErrorCode, FileChange, FileSource, OldKind,
-        Operation, OperationId, Result, RunContext,
+        AdapterSession, CapabilityState, Effect, ErrorCode, FileChange, FileSource, OldFilesId,
+        OldKind, Operation, OperationId, Result, RunContext,
     },
     operations::{
         FileSaved, FilesDelete, FilesDeleteOutput, FilesList, FilesMakeFolder, FilesMove,
-        FilesUpload, FilesWrite, LARGEST_COPY,
+        FilesPutBack, FilesUpload, FilesWrite, LARGEST_COPY,
     },
 };
 use wpkeep_testkit::FakeHistory;
@@ -118,6 +118,16 @@ impl Site {
     async fn move_to(&self, from: &str, to: &str) -> Result<Value> {
         let input = json!({ "from": from, "to": to });
         self.run(FilesMove::ID, input).await
+    }
+
+    async fn put_back(&self, old: OldFilesId, path: &str, replace: bool) -> Result<Value> {
+        let input = json!({ "old": old, "path": path, "replace": replace, "without_copy": false });
+        self.run(FilesPutBack::ID, input).await
+    }
+
+    fn rights(&self, path: &str) -> u32 {
+        let disk = self.server.disk.lock().unwrap();
+        disk.about[path.as_bytes()].2
     }
 
     fn content(&self, path: &str) -> Option<Vec<u8>> {
@@ -479,5 +489,164 @@ async fn a_cut_while_deleting_never_claims_that_nothing_happened() {
                 Err(_) => assert_eq!(site.history.copies().len(), 1),
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn an_old_version_comes_back_and_the_new_one_is_kept() {
+    let site = Site::start(Habit::None).await;
+    let saved = site.write("index.php", NEW, Some(OLD)).await.unwrap();
+    let old = saved.old.unwrap();
+    let refused = site.put_back(old, "index.php", false).await;
+    assert_eq!(code(refused), ErrorCode::FileChanged);
+    let refused = site.put_back(old, "wp-load.php", true).await;
+    assert_eq!(code(refused), ErrorCode::InvalidInput);
+    assert_eq!(site.content(PAGE).unwrap(), NEW.as_bytes());
+    site.assert_tidy(1);
+
+    let done = site.put_back(old, "index.php", true).await.unwrap();
+    assert_eq!(site.content(PAGE).unwrap(), OLD.as_bytes());
+    let newer = serde_json::from_value(done["old"].clone()).unwrap();
+    let newer = site.history.copy(newer).unwrap();
+    assert_eq!(newer.entries[0].1, NEW.as_bytes());
+    site.assert_tidy(2);
+
+    // A deleted file has its rights again, and needs its folder.
+    let place = format!("{SITE}/extra/a.txt");
+    site.server.put(&place, Node::File(b"a".to_vec()));
+    let about = (ACCOUNT, ACCOUNT, 0o600);
+    let disk = &site.server.disk;
+    disk.lock()
+        .unwrap()
+        .about
+        .insert(place.clone().into(), about);
+    let old = site
+        .delete("extra/a.txt", false)
+        .await
+        .unwrap()
+        .old
+        .unwrap();
+    site.delete("extra", true).await.unwrap();
+    let refused = site.put_back(old, "extra/a.txt", false).await;
+    assert_eq!(code(refused), ErrorCode::FilesystemError);
+    site.make_folder("extra").await.unwrap();
+    site.put_back(old, "extra/a.txt", false).await.unwrap();
+    assert_eq!(site.content(&place).unwrap(), b"a");
+    assert_eq!(site.rights(&place), 0o600);
+}
+
+/// A folder with everything that a copy can hold.
+fn fill(site: &Site) -> Vec<(String, Node)> {
+    let link = |to: &str| Node::Link(to.into());
+    let file = |bytes: &[u8]| Node::File(bytes.to_vec());
+    let nodes = [
+        ("", Node::Folder),
+        ("/a.php", file(b"<?php")),
+        ("/empty", Node::Folder),
+        ("/in/blank.txt", file(b"")),
+        ("/in/large.zip", file(&vec![7; 1_500_000])),
+        ("/in/near", link("../a.php")),
+        ("/out", link("/var/log")),
+    ];
+    let mut all = Vec::new();
+    for (name, node) in nodes {
+        let place = format!("{SITE}/old{name}");
+        site.server.put(&place, node.clone());
+        all.push((place, node));
+    }
+    all
+}
+
+fn is_complete(site: &Site, all: &[(String, Node)]) -> bool {
+    let disk = site.server.disk.lock().unwrap();
+    let same = |(place, node): &(String, Node)| {
+        let now = disk.nodes.get(place.as_bytes());
+        // Compared as text, because a node has no other way.
+        now.is_some_and(|now| format!("{now:?}") == format!("{node:?}"))
+    };
+    all.iter().all(same)
+}
+
+#[tokio::test]
+async fn a_deleted_folder_comes_back_with_everything_in_it() {
+    let site = Site::start(Habit::None).await;
+    let all = fill(&site);
+    let to_page = format!("{SITE}/old/in/complete");
+    site.server.put(&to_page, Node::Link(PAGE.into()));
+    let closed = format!("{SITE}/old/in");
+    let about = (ACCOUNT, ACCOUNT, 0o550);
+    let disk = &site.server.disk;
+    disk.lock()
+        .unwrap()
+        .about
+        .insert(closed.clone().into(), about);
+    let old = site.delete("old", false).await.unwrap().old.unwrap();
+    assert!(!site.is_there(&format!("{SITE}/old")));
+
+    site.make_folder("old").await.unwrap();
+    // A folder is never replaced, whatever the user agreed to.
+    let refused = site.put_back(old, "old", true).await;
+    assert_eq!(code(refused), ErrorCode::FileChanged);
+    site.delete("old", true).await.unwrap();
+
+    site.put_back(old, "old", false).await.unwrap();
+    assert!(is_complete(&site, &all));
+    assert_eq!(site.rights(&closed), 0o550);
+    assert_eq!(site.rights(&format!("{SITE}/old/a.php")), 0o640);
+    // Leads to the same file, also for an account that sees other paths.
+    let now = site.server.disk.lock().unwrap().nodes[to_page.as_bytes()].clone();
+    assert!(matches!(now, Node::Link(to) if to == b"../../index.php"));
+    site.assert_tidy(1);
+
+    let old = site.delete("old/out", false).await.unwrap().old.unwrap();
+    site.put_back(old, "old/out", false).await.unwrap();
+    assert!(is_complete(&site, &all));
+}
+
+#[tokio::test]
+async fn a_full_disk_leaves_nothing_of_a_folder() {
+    let site = Site::start(Habit::None).await;
+    fill(&site);
+    let old = site.delete("old", false).await.unwrap().old.unwrap();
+    site.server.disk.lock().unwrap().is_full = true;
+    let refused = site.put_back(old, "old", false).await;
+    assert_eq!(code(refused), ErrorCode::FilesystemError);
+    site.assert_tidy(1);
+    assert!(!site.is_there(&format!("{SITE}/old")));
+}
+
+#[tokio::test]
+async fn a_cut_never_leaves_a_part_of_a_folder_in_its_place() {
+    let place = format!("{SITE}/old");
+    for cut in [Cut::Before, Cut::After] {
+        let mut at = 0;
+        loop {
+            let mut site = Site::start(Habit::None).await;
+            for name in ["a.txt", "in/b.txt"] {
+                site.server
+                    .put(format!("{place}/{name}"), Node::File(b"x".to_vec()));
+            }
+            let old = site.delete("old", false).await.unwrap().old.unwrap();
+            site.server.disk.lock().unwrap().cut = Some(cut(at));
+            let done = site.put_back(old, "old", false).await;
+            site.server.disk.lock().unwrap().cut = None;
+            let is_back = site.is_there(&place);
+            assert_eq!(is_back, site.is_there(&format!("{place}/a.txt")), "{at}");
+            assert_eq!(is_back, site.is_there(&format!("{place}/in/b.txt")), "{at}");
+            match &done {
+                Ok(_) => assert!(is_back),
+                Err(error) if error.effect == Effect::None => assert!(!is_back, "{at}"),
+                Err(_) => {}
+            }
+            // The next change cleans up, also a folder.
+            site.session = site.server.client.open().await.unwrap();
+            site.make_folder("after").await.unwrap();
+            site.assert_tidy(1);
+            if done.is_ok() {
+                break;
+            }
+            at += 1;
+        }
+        assert!(at > 15, "{at} requests are too few to have been counted");
     }
 }

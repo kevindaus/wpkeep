@@ -23,8 +23,8 @@ use wpkeep_core::{
     operations::{
         FileKind, FileSaved, FileText, FilesDelete, FilesDeleteOutput, FilesDownload,
         FilesDownloadOutput, FilesInfo, FilesInfoOutput, FilesList, FilesListOutput,
-        FilesMakeFolder, FilesMove, FilesRead, FilesReadPrivate, FilesUpload, FilesWrite,
-        LinkLeads,
+        FilesMakeFolder, FilesMove, FilesPutBack, FilesRead, FilesReadPrivate, FilesUpload,
+        FilesWrite, LinkLeads,
     },
 };
 use wpkeep_sftp::find_sites;
@@ -287,6 +287,26 @@ async fn files_are_changed() {
         |kind: &OldKind| matches!(kind, OldKind::Link { target } if target.ends_with(b"nowhere"));
     assert!(sizes.iter().any(|(kind, _)| is_link(kind)));
     assert_eq!(rights("wp-content/moved").await, None);
+
+    let input = json!({
+        "old": done.old,
+        "path": "wp-content/moved",
+        "replace": false,
+        "without_copy": false,
+    });
+    run(FilesPutBack::ID, input).await.unwrap();
+    assert_eq!(rights("wp-content/moved").await, Some(folder));
+    assert_eq!(rights("wp-content/moved/a.zip").await, Some(file));
+    let back = list(session.as_ref(), "wp-content/moved").await.unwrap();
+    let size = |name: &str| {
+        let entry = back.entries.iter().find(|entry| entry.name == name);
+        entry.unwrap().size.unwrap()
+    };
+    assert_eq!(size("a.zip"), 20_000_001);
+    let link = back.entries.iter().find_map(|entry| entry.link.clone());
+    assert!(link.unwrap().target.ends_with("nowhere"));
+    let input = json!({ "path": "wp-content/moved", "without_copy": true });
+    run(FilesDelete::ID, input).await.unwrap();
     assert_eq!(history.left(), []);
     let top = list(session.as_ref(), "").await.unwrap().entries;
     assert!(!top.iter().any(|entry| entry.name.starts_with(".wpkeep-")));

@@ -36,6 +36,10 @@ pub struct FilesMove;
 /// leads to stays.
 pub struct FilesDelete;
 
+/// Puts back what a change replaced or deleted. What is there now is kept
+/// first, as with every other change.
+pub struct FilesPutBack;
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
@@ -87,6 +91,22 @@ pub struct FilesDeleteInput {
     pub without_copy: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct FilesPutBackInput {
+    #[cfg_attr(feature = "typescript", ts(type = "string"))]
+    pub old: OldFilesId,
+    /// Where it was. The user agrees to this place, so it has to be the one
+    /// that the copy has.
+    pub path: String,
+    /// Whether the user agreed to replace a file that is there now. A folder
+    /// is never replaced.
+    pub replace: bool,
+    /// As in [`FilesUploadInput`], for the file that is there now.
+    pub without_copy: bool,
+}
+
 /// How a file is after [`FilesWrite`] or [`FilesUpload`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
@@ -102,6 +122,15 @@ pub struct FileSaved {
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 pub struct FilesDeleteOutput {
     /// Where WPKeep keeps what was deleted.
+    #[cfg_attr(feature = "typescript", ts(type = "string | null"))]
+    pub old: Option<OldFilesId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct FilesPutBackOutput {
+    /// Where WPKeep keeps what was there before. Nothing if the place was
+    /// empty.
     #[cfg_attr(feature = "typescript", ts(type = "string | null"))]
     pub old: Option<OldFilesId>,
 }
@@ -155,6 +184,12 @@ impl Validate for FilesDeleteInput {
     }
 }
 
+impl Validate for FilesPutBackInput {
+    fn validate(&self) -> Result<(), String> {
+        below_the_site(&self.path)
+    }
+}
+
 impl Validate for FileSaved {
     fn validate(&self) -> Result<(), String> {
         hash(&self.hash)
@@ -162,6 +197,7 @@ impl Validate for FileSaved {
 }
 
 impl Validate for FilesDeleteOutput {}
+impl Validate for FilesPutBackOutput {}
 impl Validate for FilesChangeOutput {}
 
 impl Operation for FilesWrite {
@@ -253,6 +289,24 @@ impl Operation for FilesDelete {
 
     fn requires() -> Vec<CapabilityId> {
         vec![CapabilityId::from_static("files.delete")]
+    }
+}
+
+impl Operation for FilesPutBack {
+    type Input = FilesPutBackInput;
+    type Output = FilesPutBackOutput;
+
+    const ID: OperationId = OperationId::from_static("files.put_back");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Change;
+    const TIMEOUT: Duration = TRANSFER_LIMIT;
+    const RETRY: RetryPolicy = ONCE;
+    const RECONCILE: Option<OperationId> = Some(FilesInfo::ID);
+    const REFUSED_ONE_BY_ONE: bool = true;
+    const STOPS_ITSELF: bool = true;
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("files.put_back")]
     }
 }
 

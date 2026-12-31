@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use rusqlite::params;
 use time::{Duration, OffsetDateTime};
 use wpkeep_core::contracts::{
-    ErrorCode, FileChange, FileHistory, OldEntry, OldFiles, OldFilesId, OldFilesWriter, Result,
-    SiteId, UnfinishedFile, WpKeepError,
+    ErrorCode, FileChange, FileHistory, OldEntry, OldFiles, OldFilesCopy, OldFilesId,
+    OldFilesReader, OldFilesWriter, Result, SiteId, UnfinishedFile, WpKeepError,
 };
 
 use crate::{
@@ -103,19 +103,27 @@ impl OldFilesStore {
 
     /// Fails if the site has no such copy.
     pub async fn content(&self, site: SiteId, id: OldFilesId) -> Result<OldFilesContent> {
-        let known = self.list(site).await?;
-        if !known.iter().any(|record| record.id == id) {
-            return Err(unreadable());
-        }
+        self.content_of(site, id).await.map(|(_, content)| content)
+    }
+
+    async fn content_of(
+        &self,
+        site: SiteId,
+        id: OldFilesId,
+    ) -> Result<(OldFilesRecord, OldFilesContent)> {
+        let mut known = self.list(site).await?.into_iter();
+        let record = known.find(|record| record.id == id);
+        let record = record.ok_or_else(unreadable)?;
         let key = self.credentials.vault_key(site).await?;
         let path = self.file(id);
         let reader = blocking(move || OldFileReader::open(&path, key, context(site, id)))
             .await
             .map_err(|_| unreadable())?;
-        Ok(OldFilesContent {
+        let content = OldFilesContent {
             reader: Arc::new(Mutex::new(reader)),
             next: tokio::sync::Mutex::default(),
-        })
+        };
+        Ok((record, content))
     }
 
     /// Removes copies after 30 days, and those of sites that are gone. Call it
@@ -168,10 +176,9 @@ pub struct OldFilesContent {
     next: tokio::sync::Mutex<Option<Piece>>,
 }
 
-impl OldFilesContent {
-    /// The next file, folder or link. Nothing once all of them came and the
-    /// whole copy was intact. What is left of a file before is skipped.
-    pub async fn next(&self) -> Result<Option<OldEntry>> {
+#[async_trait]
+impl OldFilesReader for OldFilesContent {
+    async fn next(&self) -> Result<Option<OldEntry>> {
         let mut next = self.next.lock().await;
         loop {
             let piece = match next.take() {
@@ -189,8 +196,7 @@ impl OldFilesContent {
         }
     }
 
-    /// More of the current file, or nothing at its end.
-    pub async fn read(&self) -> Result<Option<Vec<u8>>> {
+    async fn read(&self) -> Result<Option<Vec<u8>>> {
         let mut next = self.next.lock().await;
         if next.is_some() {
             return Ok(None);
@@ -203,7 +209,9 @@ impl OldFilesContent {
             }
         }
     }
+}
 
+impl OldFilesContent {
     async fn piece(&self) -> Result<Piece> {
         let reader = self.reader.clone();
         blocking(move || reader.lock().unwrap_or_else(PoisonError::into_inner).next())
@@ -243,6 +251,18 @@ impl FileHistory for SiteHistory {
             id,
             about,
         }))
+    }
+
+    async fn open(&self, old: OldFilesId) -> Result<OldFilesCopy> {
+        let (record, content) = self.store.content_of(self.site, old).await?;
+        Ok(OldFilesCopy {
+            about: OldFiles {
+                path: record.path,
+                change: record.change,
+            },
+            size: record.size,
+            reader: Box::new(content),
+        })
     }
 
     async fn forget(&self, old: OldFilesId) -> Result<()> {

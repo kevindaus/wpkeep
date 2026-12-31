@@ -1,6 +1,8 @@
 //! Changes the files of a site. ADR 30 has the reasons for the order of the
 //! steps.
 
+mod putting_back;
+
 use std::{
     collections::HashSet,
     pin::pin,
@@ -101,16 +103,21 @@ pub enum Expected<'a> {
 
 impl Changes {
     /// Puts a file in a place, so that at any time the old one or the new one
-    /// is there.
+    /// is there. `rights` are for a new file, which otherwise gets what its
+    /// folder suggests.
     pub async fn put(
         &self,
         path: &str,
         source: &dyn FileSource,
         expected: Expected<'_>,
         without_copy: bool,
+        rights: Option<u32>,
     ) -> Result<FileSaved> {
         let mut trail = Trail::default();
-        let prepare = self.prepare(path, source, &expected, without_copy, &mut trail);
+        let prepare = async {
+            let agreed = (&expected, without_copy);
+            self.prepare(path, source, agreed, rights, &mut trail).await
+        };
         let outcome = match self.context.limit(Effect::None, prepare).await {
             // From here on nothing stops it half-way.
             Ok((spot, temporary, hash)) => {
@@ -143,8 +150,8 @@ impl Changes {
         &self,
         path: &str,
         source: &dyn FileSource,
-        expected: &Expected<'_>,
-        without_copy: bool,
+        (expected, without_copy): (&Expected<'_>, bool),
+        rights: Option<u32>,
         trail: &mut Trail,
     ) -> Result<(Spot, Temporary, String)> {
         self.tidy().await?;
@@ -170,7 +177,7 @@ impl Changes {
 
         let temporary = self.temporary(&spot, None).await?;
         trail.temporary = Some(temporary.clone());
-        let hash = self.fill(&spot, &temporary, source).await?;
+        let hash = self.fill(&spot, &temporary, source, rights).await?;
 
         // The upload can have taken hours.
         self.check_folder(&spot).await?;
@@ -258,6 +265,7 @@ impl Changes {
         spot: &Spot,
         temporary: &Temporary,
         source: &dyn FileSource,
+        rights: Option<u32>,
     ) -> Result<String> {
         let session = &self.files.session;
         // Nobody else can read it, and nothing that is there is opened.
@@ -276,7 +284,21 @@ impl Changes {
             .ok_or_else(is_changed)?;
         self.set_owner(spot, temporary, &created).await?;
 
-        let (hash, bytes) = self.write(&open, source).await?;
+        let size = source.size();
+        let sent = self.write(&open, source, |done| {
+            self.context.report(Progress {
+                phase: "Uploading".to_owned(),
+                done: Some(done),
+                total: Some(size),
+            });
+        });
+        let (hash, bytes) = sent.await?;
+        if bytes != size {
+            return Err(WpKeepError::harmless(
+                ErrorCode::StorageFailed,
+                "The file on this computer changed while WPKeep sent it. Try again.",
+            ));
+        }
         if session.can_sync {
             let synced = session.fsync(open.handle.clone()).await;
             synced.map_err(|error| changing_error(&error))?;
@@ -291,17 +313,19 @@ impl Changes {
         let is_whole = written.size == Some(bytes)
             && (bytes > LARGEST_TEXT as u64 || self.hash_of(&temporary.place).await? == hash);
         if !is_whole {
-            return Err(WpKeepError::harmless(
-                ErrorCode::FilesystemError,
-                "The file didn't arrive whole. The server's disk may be full.",
-            ));
+            return Err(is_not_whole());
         }
-        self.set_rights(spot, temporary).await?;
+        self.set_rights(spot, temporary, rights).await?;
         Ok(hash)
     }
 
-    async fn write(&self, open: &Open, source: &dyn FileSource) -> Result<(String, u64)> {
-        let size = source.size();
+    /// Answers the hash and how many bytes there were.
+    async fn write(
+        &self,
+        open: &Open,
+        source: &dyn FileSource,
+        on_progress: impl Fn(u64) + Send,
+    ) -> Result<(String, u64)> {
         let mut hash = Sha256::new();
         let mut sent = 0;
         let mut done = 0;
@@ -311,11 +335,7 @@ impl Changes {
             for piece in data.chunks(PIECE) {
                 while waiting.len() >= PIECES_AT_ONCE {
                     done += waiting.try_next().await?.unwrap_or(0);
-                    self.context.report(Progress {
-                        phase: "Uploading".to_owned(),
-                        done: Some(done),
-                        total: Some(size),
-                    });
+                    on_progress(done);
                 }
                 let (at, piece) = (sent, piece.to_vec());
                 let length = piece.len() as u64;
@@ -329,12 +349,6 @@ impl Changes {
             }
         }
         while waiting.try_next().await?.is_some() {}
-        if sent != size {
-            return Err(WpKeepError::harmless(
-                ErrorCode::StorageFailed,
-                "The file on this computer changed while WPKeep sent it. Try again.",
-            ));
-        }
         Ok((hex(hash.finalize()), sent))
     }
 
@@ -383,11 +397,18 @@ impl Changes {
         Ok(())
     }
 
-    /// The rights of the old file, or for a new one what its folder suggests.
-    async fn set_rights(&self, spot: &Spot, temporary: &Temporary) -> Result<()> {
-        let wanted = match &spot.about {
-            Some(_) => spot.rights(),
-            None => {
+    /// The rights of the old file. A new one gets `rights`, or else what its
+    /// folder suggests.
+    async fn set_rights(
+        &self,
+        spot: &Spot,
+        temporary: &Temporary,
+        rights: Option<u32>,
+    ) -> Result<()> {
+        let wanted = match (&spot.about, rights) {
+            (Some(_), _) => spot.rights(),
+            (None, Some(rights)) => Some(rights & RIGHTS),
+            (None, None) => {
                 let folder = self.files.look(&spot.folder).await?;
                 let rights = folder.and_then(|about| about.permissions);
                 // Never open to changes by everybody.
@@ -696,14 +717,43 @@ impl Changes {
 
     /// If this fails, the note stays and the next change tries again.
     async fn remove_temporary(&self, temporary: &Temporary) {
-        let remove = self.files.session.remove(temporary.place.clone());
-        let removed = match tokio::time::timeout(TIDY_LIMIT, remove).await {
-            Ok(Ok(_)) => true,
-            Ok(Err(error)) => is_missing(&error),
-            Err(_) => false,
+        let remove = async {
+            let about = self.files.look(&temporary.place).await?;
+            self.remove_unfinished(&temporary.place, about.as_ref())
+                .await
         };
-        if removed {
+        if let Ok(Ok(())) = tokio::time::timeout(TIDY_LIMIT, remove).await {
             let _ = self.history.settle(&temporary.path).await;
+        }
+    }
+
+    /// `about` says what has the temporary name, if anything does.
+    async fn remove_unfinished(
+        &self,
+        place: &SftpString,
+        about: Option<&FileAttributes>,
+    ) -> Result<()> {
+        match about.map(kind) {
+            None => Ok(()),
+            Some(FileKind::Folder) => {
+                let private = FileAttributes {
+                    permissions: Some(0o700),
+                    ..FileAttributes::empty()
+                };
+                // It can already have rights that keep it from being emptied.
+                let _ = self.files.session.setstat(place.clone(), private).await;
+                let (all, _) = walk(&self.files, place, about).await?;
+                // The user may have cancelled, and this still has to go.
+                let context = RunContext {
+                    cancel: Default::default(),
+                    ..self.context.clone()
+                };
+                remove_all(&self.files, &context, all).await
+            }
+            Some(_) => match self.files.session.remove(place.clone()).await {
+                Err(error) if !is_missing(&error) => Err(changing_error(&error)),
+                _ => Ok(()),
+            },
         }
     }
 
@@ -747,8 +797,8 @@ impl Changes {
                 return self.rename(&spot.place, &home.place).await;
             }
         }
-        let removed = self.files.session.remove(spot.place).await;
-        removed.map(|_| ()).map_err(|error| changing_error(&error))
+        self.remove_unfinished(&spot.place, spot.about.as_ref())
+            .await
     }
 }
 
@@ -792,6 +842,13 @@ fn is_gone() -> WpKeepError {
 
 fn is_changed() -> WpKeepError {
     changed("Someone else changed this file meanwhile. Nothing was replaced.")
+}
+
+fn is_not_whole() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::FilesystemError,
+        "The file didn't arrive whole. The server's disk may be full.",
+    )
 }
 
 fn is_too_large_to_keep() -> WpKeepError {
