@@ -28,6 +28,8 @@ use wpkeep_core::{
 use wpkeep_sftp::{SftpAdapter, SftpSettings};
 use wpkeep_testkit::{FakeAuthentication, FakeStore, SECRET_MARKER};
 
+/// Less than WPKeep asks for, as servers may answer.
+const READ_AT_ONCE: usize = 20_000;
 /// Servers split large folders into several answers.
 const NAMES_AT_ONCE: usize = 500;
 
@@ -429,8 +431,7 @@ impl russh_sftp::server::Handler for Files {
         if from >= bytes.len() {
             return Err(StatusCode::Eof);
         }
-        // Less than asked for, as servers may answer.
-        let end = bytes.len().min(from + (len as usize).min(50));
+        let end = bytes.len().min(from + (len as usize).min(READ_AT_ONCE));
         Ok(Data {
             id,
             data: bytes[from..end].to_vec(),

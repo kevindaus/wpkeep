@@ -29,6 +29,8 @@ ln -s nowhere "$site/gone"
 : >"$site/wp-content/uploads/$(printf 'caf\351').txt"
 : >"$site/wp-content/uploads/it's \"é\" 日本.txt"
 touch "$site"/wp-content/cache/{1..3000}
+head -c 100000000 /dev/urandom >"$site/wp-content/uploads/video.mp4"
+(cd "$site/wp-content/uploads" && sha256sum video.mp4 | head -c 64 >../video.hash)
 chown -R -h site: "$jail/www"
 mkdir "$site/wp-content/private"
 chmod 700 "$site/wp-content/private"

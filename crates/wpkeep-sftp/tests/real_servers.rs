@@ -4,13 +4,25 @@
 
 mod support;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
+use async_trait::async_trait;
 use serde_json::json;
 use support::{Client, context, password};
 use wpkeep_core::{
-    contracts::{AdapterSession, ErrorCode, IdentityStrength, Operation, Result},
-    operations::{FileKind, FilesInfo, FilesInfoOutput, FilesList, FilesListOutput, LinkLeads},
+    contracts::{
+        AdapterSession, ErrorCode, FileSink, IdentityStrength, Operation, OperationId, Result,
+    },
+    operations::{
+        FileKind, FileText, FilesDownload, FilesDownloadOutput, FilesInfo, FilesInfoOutput,
+        FilesList, FilesListOutput, FilesRead, FilesReadPrivate, LinkLeads,
+    },
 };
 use wpkeep_sftp::find_sites;
 use wpkeep_testkit::{AdapterUnderTest, broken_adapter_rules};
@@ -95,6 +107,7 @@ async fn a_site_is_found_and_shown() {
         [
             ("caf\u{fffd}.txt".to_owned(), false),
             ("it's \"é\" 日本.txt".to_owned(), true),
+            ("video.mp4".to_owned(), true),
         ]
     );
     let cache = list(session.as_ref(), "wp-content/cache").await.unwrap();
@@ -119,4 +132,51 @@ async fn nothing_outside_the_site_can_be_reached() {
     let missing = session.run(&FilesInfo::ID, input, &context()).await;
     let missing: FilesInfoOutput = serde_json::from_value(missing.unwrap()).unwrap();
     assert_eq!(missing.entry, None);
+}
+
+/// Counts what arrives.
+#[derive(Default)]
+struct Sink(AtomicU64);
+
+#[async_trait]
+impl FileSink for Sink {
+    async fn expect(&self, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    async fn write(&self, data: Vec<u8>) -> Result<()> {
+        self.0.fetch_add(data.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the test servers"]
+async fn files_are_read_and_downloaded() {
+    let session = client().await.open().await.unwrap();
+    let read = async |how: OperationId, path: &str| -> Result<FileText> {
+        let value = session
+            .run(&how, json!({ "path": path }), &context())
+            .await?;
+        Ok(serde_json::from_value(value).unwrap())
+    };
+    let config = read(FilesRead::ID, "wp-config.php").await.unwrap_err();
+    assert_eq!(config.code, ErrorCode::ConfirmationRequired);
+    let config = read(FilesReadPrivate::ID, "wp-config.php").await.unwrap();
+    assert!(config.text.unwrap().contains(&password()));
+    let secret = read(FilesReadPrivate::ID, "secret").await.unwrap_err();
+    assert_eq!(secret.code, ErrorCode::PathOutsideRoot);
+
+    let sink = Arc::new(Sink::default());
+    let mut context = context();
+    context.download = Some(sink.clone());
+    let input = json!({ "path": "media/video.mp4" });
+    let done = session.run(&FilesDownload::ID, input, &context).await;
+    let done: FilesDownloadOutput = serde_json::from_value(done.unwrap()).unwrap();
+    assert_eq!(
+        (done.bytes, sink.0.load(Ordering::Relaxed)),
+        (100_000_000, 100_000_000)
+    );
+    let hash = read(FilesRead::ID, "wp-content/video.hash").await.unwrap();
+    assert_eq!(hash.text.unwrap(), done.hash);
 }

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,12 +10,28 @@ const LONGEST_NAME: usize = 1024;
 /// One folder shows at most this many files. WordPress never needs more, but a
 /// broken cache can leave millions.
 pub const MOST_ENTRIES: usize = 10_000;
+/// Larger files can only be downloaded.
+pub const LARGEST_TEXT: usize = 1024 * 1024;
+/// A large file over a slow line takes hours. An adapter gives up much sooner
+/// when nothing arrives any more.
+const TRANSFER_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// What is in one folder of a site.
 pub struct FilesList;
 
 /// About one file or folder of a site.
 pub struct FilesInfo;
+
+/// The text of one file, unless [`is_private`] says that it can hold secrets.
+pub struct FilesRead;
+
+/// The text of a file that can hold passwords or keys. The user agrees each
+/// time.
+pub struct FilesReadPrivate;
+
+/// Copies one file to the [`FileSink`](crate::contracts::FileSink) of the run.
+/// One that can hold secrets is refused.
+pub struct FilesDownload;
 
 /// Names a file or folder of a site.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +165,93 @@ impl Validate for FilesInfoOutput {
     }
 }
 
+/// What a file holds. The largest is [`LARGEST_TEXT`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct FileText {
+    /// Nothing if the file isn't text in UTF-8, such as a picture.
+    pub text: Option<String>,
+    /// SHA-256 of the bytes, in lowercase hexadecimal. Shows later whether the
+    /// file is still the same.
+    pub hash: String,
+}
+
+/// Leaves out the text, because it can be a password.
+impl fmt::Debug for FileText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileText")
+            .field("hash", &self.hash)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesDownloadOutput {
+    pub bytes: u64,
+    /// Like [`FileText::hash`].
+    pub hash: String,
+}
+
+fn hash(value: &str) -> Result<(), String> {
+    let usual = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    if value.len() == 64 && value.bytes().all(usual) {
+        Ok(())
+    } else {
+        Err("a checksum isn't valid".to_owned())
+    }
+}
+
+impl Validate for FileText {
+    fn validate(&self) -> Result<(), String> {
+        if self
+            .text
+            .as_ref()
+            .is_some_and(|text| text.len() > LARGEST_TEXT)
+        {
+            return Err("the file is too large".to_owned());
+        }
+        hash(&self.hash)
+    }
+}
+
+impl Validate for FilesDownloadOutput {
+    fn validate(&self) -> Result<(), String> {
+        hash(&self.hash)
+    }
+}
+
+/// Whether a file can hold passwords or keys, going by its path in the site's
+/// folder. An adapter must ask this about the file that a link leads to.
+#[must_use]
+pub fn is_private(path: &str) -> bool {
+    let path = path.to_lowercase();
+    // Everything of WPKeep's agent, whose folder has a secret name as well.
+    if path
+        .split('/')
+        .any(|part| part.starts_with("wpkeep-agent-"))
+    {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let is_key = [".key", ".pem", ".p12", ".pfx", ".ppk"]
+        .iter()
+        .any(|ending| name.ends_with(ending))
+        || (name.starts_with("id_") && !name.ends_with(".pub"));
+    // Copies count too, such as `wp-config.php.bak` and `.env.old`.
+    let is_settings = name != "wp-config-sample.php"
+        && [
+            "wp-config",
+            ".wp-config",
+            "wp-salt",
+            ".env",
+            ".htpasswd",
+            ".my.cnf",
+        ]
+        .iter()
+        .any(|start| name.starts_with(start));
+    is_key || is_settings
+}
+
 impl Operation for FilesList {
     type Input = FilePath;
     type Output = FilesListOutput;
@@ -178,6 +281,58 @@ impl Operation for FilesInfo {
 
     fn requires() -> Vec<CapabilityId> {
         vec![CapabilityId::from_static("files.info")]
+    }
+}
+
+impl Operation for FilesRead {
+    type Input = FilePath;
+    type Output = FileText;
+
+    const ID: OperationId = OperationId::from_static("files.read");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Read;
+    const TIMEOUT: Duration = READ_LIMIT;
+    const RETRY: RetryPolicy = READ_RETRY;
+    const REFUSED_ONE_BY_ONE: bool = true;
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("files.read")]
+    }
+}
+
+impl Operation for FilesReadPrivate {
+    type Input = FilePath;
+    type Output = FileText;
+
+    const ID: OperationId = OperationId::from_static("files.read_private");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Sensitive;
+    const TIMEOUT: Duration = READ_LIMIT;
+    const RETRY: RetryPolicy = READ_RETRY;
+    const REFUSED_ONE_BY_ONE: bool = true;
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("files.read_private")]
+    }
+}
+
+impl Operation for FilesDownload {
+    type Input = FilePath;
+    type Output = FilesDownloadOutput;
+
+    const ID: OperationId = OperationId::from_static("files.download");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Read;
+    const TIMEOUT: Duration = TRANSFER_LIMIT;
+    // The part that was already written can't be taken back.
+    const RETRY: RetryPolicy = RetryPolicy {
+        max_attempts: 1,
+        safe_to_repeat: true,
+    };
+    const REFUSED_ONE_BY_ONE: bool = true;
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("files.download")]
     }
 }
 
@@ -229,5 +384,45 @@ mod tests {
         for bad in ["", ".", "..", "a/b", "../x"] {
             assert!(list(bad).validate().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn files_with_secrets_are_recognized() {
+        for private in [
+            "wp-config.php",
+            "blog/WP-Config.php.bak",
+            ".wp-config.php.swp",
+            "wp-salt.php",
+            ".env",
+            "app/.env.production",
+            "ssl/site.key",
+            "certificate.PEM",
+            ".ssh/id_ed25519",
+            ".htpasswd",
+            "wpkeep-agent-0a1b2c3d/keys.php",
+        ] {
+            assert!(is_private(private), "{private}");
+        }
+        for open in [
+            "",
+            "wp-config-sample.php",
+            "index.php",
+            "id_ed25519.pub",
+            "wp-content/environment.php",
+            "wp-content/keyboard.js",
+            ".htaccess",
+        ] {
+            assert!(!is_private(open), "{open}");
+        }
+    }
+
+    #[test]
+    fn a_text_never_reaches_a_log() {
+        let file = FileText {
+            text: Some("a password".to_owned()),
+            hash: "0".repeat(64),
+        };
+        assert!(!format!("{file:?}").contains("password"));
+        assert!(file.validate().is_ok());
     }
 }

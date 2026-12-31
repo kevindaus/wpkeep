@@ -1,13 +1,13 @@
-use std::sync::Arc;
+use std::{pin::pin, sync::Arc};
 
-use futures_util::{StreamExt, future::try_join_all, stream};
+use futures_util::{Stream, StreamExt, future::try_join_all, stream};
 use russh_sftp::{
     client::{Config, RawSftpSession, error::Error},
     protocol::{FileAttributes, FileMode, OpenFlags, SftpHandle, SftpString, StatusCode},
 };
 use wpkeep_core::{
     contracts::{ErrorCode, Result, SecretBytes, WpKeepError},
-    operations::{FileEntry, FileKind, FileLink, LinkLeads, MOST_ENTRIES},
+    operations::{FileEntry, FileKind, FileLink, LinkLeads, MOST_ENTRIES, is_private},
 };
 use wpkeep_ssh::SshConnection;
 
@@ -18,7 +18,9 @@ const ANSWER_LIMIT_SECONDS: u64 = 60;
 const LINKS_AT_ONCE: usize = 8;
 /// Each link costs several questions to the server.
 const MOST_LINKS: usize = 500;
-const READ_AT_ONCE: u32 = 32 * 1024;
+/// Every server gives this much at once.
+const PIECE: u64 = 32 * 1024;
+const PIECES_AT_ONCE: usize = 16;
 
 /// The files below one folder of a server. Nothing outside it can be reached,
 /// also not through links.
@@ -117,12 +119,13 @@ impl Files {
         }
     }
 
-    /// Reads the beginning of a file, at most `most` bytes. Wiped after use,
-    /// because WordPress keeps its passwords in files.
-    pub async fn read_start(&self, path: &str, most: usize) -> Result<SecretBytes> {
+    /// Finds a file and opens it. A link is followed inside the site's folder.
+    pub async fn open(&self, path: &str) -> Result<OpenFile> {
         let place = self.follow(path).await?;
+        let about = self.session.stat(place.clone()).await;
+        let about = about.map_err(|error| reading_error(&error))?.attrs;
         // Opening a pipe would wait forever.
-        if self.kind_of(&place).await? != FileKind::File {
+        if kind(&about) != FileKind::File {
             return Err(WpKeepError::harmless(
                 ErrorCode::InvalidInput,
                 "This isn't a file.",
@@ -130,31 +133,21 @@ impl Files {
         }
         let handle = self
             .session
-            .open(place, OpenFlags::READ, FileAttributes::empty())
+            .open(place.clone(), OpenFlags::READ, FileAttributes::empty())
             .await
             .map_err(|error| reading_error(&error))?
             .handle;
-        let open = Open::new(self.session.clone(), handle);
-        // Reserved at once, because growing would leave copies in memory.
-        let mut bytes = Vec::with_capacity(most);
-        while bytes.len() < most {
-            let wanted = READ_AT_ONCE.min(u32::try_from(most - bytes.len()).unwrap_or(u32::MAX));
-            let at = bytes.len() as u64;
-            match self.session.read(open.handle.clone(), at, wanted).await {
-                Ok(part) if part.data.is_empty() => break,
-                Ok(part) => {
-                    let part = SecretBytes::new(part.data);
-                    let fits = part.expose().len().min(most - bytes.len());
-                    bytes.extend_from_slice(&part.expose()[..fits]);
-                }
-                Err(Error::Status(status)) if status.status_code == StatusCode::Eof => break,
-                Err(error) => {
-                    drop(SecretBytes::new(bytes));
-                    return Err(reading_error(&error));
-                }
-            }
-        }
-        Ok(SecretBytes::new(bytes))
+        let below = self.below_root(&place).unwrap_or(&place);
+        Ok(OpenFile {
+            open: Open::new(self.session.clone(), handle),
+            is_private: is_private(&String::from_utf8_lossy(below)),
+            size: about.size.unwrap_or(0),
+        })
+    }
+
+    /// Reads the beginning of a file, at most `most` bytes.
+    pub async fn read_start(&self, path: &str, most: usize) -> Result<SecretBytes> {
+        self.open(path).await?.read_start(most).await
     }
 
     /// Where a path really is, once every link is followed.
@@ -313,6 +306,66 @@ fn kind(about: &FileAttributes) -> FileKind {
         Some(bits) if bits == FileMode::DIR.bits() => FileKind::Folder,
         Some(bits) if bits == FileMode::LNK.bits() => FileKind::Link,
         _ => FileKind::Other,
+    }
+}
+
+pub struct OpenFile {
+    open: Open,
+    /// Goes by the file itself, also when a link led to it.
+    pub is_private: bool,
+    pub size: u64,
+}
+
+impl OpenFile {
+    /// At most `most` bytes. Wiped after use, because WordPress keeps its
+    /// passwords in files.
+    pub async fn read_start(&self, most: usize) -> Result<SecretBytes> {
+        let wanted = self.size.min(most as u64);
+        // Reserved at once, because growing would leave copies in memory.
+        let mut bytes = Vec::with_capacity(usize::try_from(wanted).unwrap_or(most));
+        let mut pieces = pin!(self.pieces(wanted));
+        while let Some(piece) = pieces.next().await {
+            match piece {
+                Ok(piece) => bytes.extend_from_slice(SecretBytes::new(piece).expose()),
+                Err(error) => {
+                    drop(SecretBytes::new(bytes));
+                    return Err(error);
+                }
+            }
+        }
+        Ok(SecretBytes::new(bytes))
+    }
+
+    /// The first `size` bytes in order. Asks for several pieces at once, so
+    /// that a distant server isn't slow. Shorter if the file is.
+    pub fn pieces(&self, size: u64) -> impl Stream<Item = Result<Vec<u8>>> + Send + '_ {
+        let count = size.div_ceil(PIECE);
+        stream::iter((0..count).map(move |number| {
+            let from = number * PIECE;
+            self.piece(from, (size - from).min(PIECE))
+        }))
+        .buffered(PIECES_AT_ONCE)
+    }
+
+    async fn piece(&self, from: u64, size: u64) -> Result<Vec<u8>> {
+        let Open { session, handle } = &self.open;
+        let mut piece = Vec::new();
+        while (piece.len() as u64) < size {
+            let have = piece.len() as u64;
+            let wanted = u32::try_from(size - have).unwrap_or(u32::MAX);
+            match session.read(handle.clone(), from + have, wanted).await {
+                Ok(part) if part.data.is_empty() => break,
+                // Never more than asked for, whatever the server says.
+                Ok(part) if part.data.len() as u64 > size - have => {
+                    return Err(reading_error(&Error::UnexpectedPacket));
+                }
+                Ok(part) if piece.is_empty() => piece = part.data,
+                Ok(part) => piece.extend(part.data),
+                Err(Error::Status(status)) if status.status_code == StatusCode::Eof => break,
+                Err(error) => return Err(reading_error(&error)),
+            }
+        }
+        Ok(piece)
     }
 }
 

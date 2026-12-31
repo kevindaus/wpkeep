@@ -17,7 +17,8 @@ use wpkeep_core::{
         ConnectionStatus, CredentialKind, Environment, ErrorCode, ProfileState, UserAction,
     },
     operations::{
-        BackupSchedule, BackupScope, BackupSettings, PhpSource, Plugin, PluginsActivateInput,
+        BackupSchedule, BackupScope, BackupSettings, FileEntry, FileKind, FileLink, FileText,
+        FilesInfoOutput, FilesListOutput, LinkLeads, PhpSource, Plugin, PluginsActivateInput,
         PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput,
         SystemInfoOutput, Theme, ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
     },
@@ -64,6 +65,13 @@ fn generated_types_are_current() {
     check::<RestoreView>();
     check::<ErrorView>();
     check::<FoundFolderView>();
+    check::<FileEntry>();
+    check::<FileKind>();
+    check::<FileLink>();
+    check::<FileText>();
+    check::<FilesInfoOutput>();
+    check::<FilesListOutput>();
+    check::<LinkLeads>();
     check::<HostKeyView>();
     check::<LogLineView>();
     check::<OtherSiteView>();

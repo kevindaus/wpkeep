@@ -42,6 +42,7 @@
     "allow-operation-confirm",
     "allow-operation-run",
     "allow-operation-cancel",
+    "allow-file-download",
     "allow-software-list",
     "allow-uptime-list",
     "allow-uptime-check",

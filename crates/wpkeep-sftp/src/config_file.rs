@@ -22,8 +22,12 @@ pub fn database_hash(file: &[u8]) -> Option<String> {
         constant(&parts, "DB_NAME")?,
         table_prefix(&parts)?,
     ];
-    let digest = Sha256::digest(values.join("\0"));
-    Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    Some(hex(Sha256::digest(values.join("\0"))))
+}
+
+pub fn hex(digest: impl AsRef<[u8]>) -> String {
+    let digits = digest.as_ref().iter().map(|byte| format!("{byte:02x}"));
+    digits.collect()
 }
 
 /// The version in `wp-includes/version.php`.
