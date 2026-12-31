@@ -294,6 +294,10 @@
     @apply w-full resize-y rounded-control border border-line-field bg-card px-2.5 py-1.5 text-ink hov:border-ink-muted;
     @apply focus-visible:border-primary focus-visible:outline-1 focus-visible:outline-primary;
   }
+  .file-text {
+    font-family: ui-monospace, monospace;
+    tab-size: 4;
+  }
   .check {
     @apply size-4 cursor-pointer;
     accent-color: var(--primary);

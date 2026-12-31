@@ -13,6 +13,7 @@ import {
   operationCancel,
   sftpLikeSsh,
 } from "./core";
+import { Editor } from "./Editor";
 import { Field } from "./Field";
 import type { ChosenFileView } from "./generated/ChosenFileView";
 import type { FileEntry } from "./generated/FileEntry";
@@ -20,6 +21,7 @@ import type { FilesListOutput } from "./generated/FilesListOutput";
 import type { SiteView } from "./generated/SiteView";
 import { Icon, type IconName } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
+import { OldVersions } from "./OldVersions";
 import { Transfers } from "./Transfers";
 import { useAction } from "./useAction";
 import { useTransfers } from "./useTransfers";
@@ -57,6 +59,9 @@ type Question =
   | { about: "move"; name: string }
   | { about: "delete"; entry: FileEntry }
   | { about: "upload"; files: ChosenFileView[]; taken: string[] };
+
+/** What is in front of the folder. */
+type View = "files" | "old" | { file: string };
 
 interface Props {
   site: SiteView;
@@ -134,6 +139,7 @@ function Folder({ site, canChange, hidden }: Props & { canChange: boolean }) {
   const [listError, setListError] = useState<string>();
   const [rows, setRows] = useState(ROWS_AT_ONCE);
   const [question, setQuestion] = useState<Question>();
+  const [view, setView] = useState<View>("files");
   const [isAbove, setIsAbove] = useState(false);
   const { busy, error, run } = useAction();
   const isLive = site.environment === "production";
@@ -194,7 +200,7 @@ function Folder({ site, canChange, hidden }: Props & { canChange: boolean }) {
     }
   }
 
-  const canDrop = canChange && !hidden && list !== undefined;
+  const canDrop = canChange && !hidden && view === "files" && list !== undefined;
   const dropped = useEffectEvent((files: ChosenFileView[]) => {
     if (canDrop) offer(files);
     else if (!hidden) void filesForget(files.map(({ id }) => id));
@@ -215,6 +221,24 @@ function Folder({ site, canChange, hidden }: Props & { canChange: boolean }) {
 
   const entries = list ? [...list.entries].sort(inOrder) : [];
   const parts = path ? path.split("/") : [];
+
+  if (view !== "files") {
+    const shared = {
+      site,
+      onChanged: () => void read(path),
+      onClose: () => setView("files"),
+    };
+    return (
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
+        {view === "old" ? (
+          <OldVersions {...shared} />
+        ) : (
+          <Editor {...shared} path={view.file} canChange={canChange} />
+        )}
+        <Transfers all={transfers} />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -238,6 +262,16 @@ function Folder({ site, canChange, hidden }: Props & { canChange: boolean }) {
         <Tool icon="refresh" label="Read this folder again" onClick={() => void read(path)} />
         {canChange && (
           <>
+            <button
+              className="btn"
+              onClick={() => {
+                close();
+                setView("old");
+              }}
+            >
+              <Icon name="undo" />
+              Old versions
+            </button>
             <button
               className="btn"
               disabled={!list}
@@ -352,7 +386,12 @@ function Folder({ site, canChange, hidden }: Props & { canChange: boolean }) {
                   key={`${entry.name}/${at}`}
                   entry={entry}
                   canChange={canChange}
-                  onOpen={() => show(below(path, entry.name))}
+                  onOpen={() => {
+                    const place = below(path, entry.name);
+                    if (isFolder(entry)) return show(place);
+                    close();
+                    setView({ file: place });
+                  }}
                   onDownload={() =>
                     transfers.download(below(path, entry.name), entry.name, entry.size)
                   }
@@ -407,7 +446,7 @@ function Row({ entry, canChange, onOpen, onDownload, onAsk }: RowProps) {
   return (
     <tr>
       <td className="min-w-48">
-        {isFolder(entry) && is_exact_name ? (
+        {(isFolder(entry) || isFile(entry)) && is_exact_name ? (
           <button className="file-name" onClick={onOpen}>
             {label}
           </button>

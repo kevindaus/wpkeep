@@ -31,6 +31,9 @@ pub struct Pace {
     /// Before a site counts as down. An update of WordPress or a restart of
     /// the server is often over by then.
     pub again_after: Duration,
+    /// Before looking at a site whose code changed. PHP uses the old code for
+    /// about two seconds more.
+    pub after_change: Duration,
     /// Longer than most visitors wait.
     pub longest_answer: Duration,
     /// Answers whenever this computer is online. WPKeep already asks here for
@@ -43,6 +46,7 @@ impl Default for Pace {
         Self {
             every: Duration::from_secs(5 * 60),
             again_after: Duration::from_secs(20),
+            after_change: Duration::from_secs(3),
             longest_answer: Duration::from_secs(20),
             always_up: "https://github.com".to_owned(),
         }
@@ -114,6 +118,18 @@ impl Uptime {
 
     /// Checks one site at once, and believes the first answer.
     pub async fn check_now(&self, site: SiteId) -> Result<()> {
+        self.check_page(site, |address| address.to_owned()).await
+    }
+
+    /// Checks a site after its code changed. Answers what it found, or nothing
+    /// if the site is paused.
+    pub async fn check_change(&self, site: SiteId) -> Result<Option<UptimeView>> {
+        tokio::time::sleep(self.pace.after_change).await;
+        self.check_page(site, page::past_caches).await?;
+        Ok(self.list().into_iter().find(|view| view.site == site))
+    }
+
+    async fn check_page(&self, site: SiteId, page: impl FnOnce(&str) -> String) -> Result<()> {
         let snapshot = self.connections.site(site)?;
         let client = self.client.as_ref().ok_or_else(|| {
             WpKeepError::harmless(
@@ -121,7 +137,7 @@ impl Uptime {
                 "WPKeep can't check websites on this computer.",
             )
         })?;
-        let seen = page::look(client, &snapshot.site.url).await;
+        let seen = page::look(client, &page(&snapshot.site.url)).await;
         self.save(client, site, snapshot.site.url, seen).await;
         Ok(())
     }

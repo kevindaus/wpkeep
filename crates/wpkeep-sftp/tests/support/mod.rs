@@ -569,6 +569,24 @@ impl russh_sftp::server::Handler for Files {
         .await
     }
 
+    /// As OpenSSH reads it, with the target first.
+    async fn symlink(
+        &mut self,
+        id: u32,
+        target: SftpString,
+        link: SftpString,
+    ) -> Result<Status, StatusCode> {
+        self.change(id, |disk| {
+            let place = new_place(disk, &link)?;
+            if disk.nodes.contains_key(&place) {
+                return Err(StatusCode::Failure);
+            }
+            disk.nodes.insert(place, Node::Link(target.to_vec()));
+            Ok(())
+        })
+        .await
+    }
+
     async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
         self.change(id, |disk| {
             let place = old_place(disk, &path)?;

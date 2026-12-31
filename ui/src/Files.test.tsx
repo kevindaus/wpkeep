@@ -290,3 +290,208 @@ test("a site with SSH turns files on with the same login", async () => {
   press("Turn on files");
   await waitFor(() => expect(sent("sftp_like_ssh")).toEqual([{ site: "site-1" }]));
 });
+
+/** Answers reads and writes from `files`, as the core would. */
+function disk(files: Record<string, string>) {
+  const hash = (text: string) => `hash of ${text}`;
+  return ({ operation, input }: Run) => {
+    const path = input.path as string;
+    const now = files[path];
+    if (operation === "files.read" && path === "wp-config.php") {
+      fail("CONFIRMATION_REQUIRED", "This file can hold passwords or keys.");
+    }
+    if (operation.startsWith("files.read")) {
+      if (now === undefined) fail("FILESYSTEM_ERROR", "This file or folder isn't there.");
+      return { text: now, hash: hash(now ?? "") };
+    }
+    if (operation !== "files.write") return {};
+    if ((now === undefined ? null : hash(now)) !== input.opened) {
+      fail("FILE_CHANGED", "Someone else changed this file meanwhile.");
+    }
+    files[path] = input.text as string;
+    return { hash: hash(input.text as string), old: now === undefined ? null : "old-1" };
+  };
+}
+const old = (more: Args = {}) => ({
+  id: "old-1",
+  path: "index.php",
+  change: "replaced",
+  kept_at: "2026-12-30T10:00:00Z",
+  entries: 1,
+  size: 12,
+  ...more,
+});
+const looked = (state: string, problem: string | null = null) => ({
+  site: "site-1",
+  state,
+  problem,
+  since: "2026-12-31T10:00:00Z",
+  checked_at: "2026-12-31T10:00:00Z",
+});
+const field = (path: string) => screen.findByLabelText<HTMLTextAreaElement>(`Text of ${path}`);
+const type = (area: HTMLElement, value: string) => fireEvent.change(area, { target: { value } });
+
+test("a bad edit is noticed and put back", async () => {
+  const files = { "index.php": "<?php\r\n// old\r\n" };
+  const { ran } = await open(
+    top,
+    {
+      uptime_check_change: () =>
+        ran("files.put_back").length > 0
+          ? looked("up")
+          : looked("down", "Visitors see an error (error 500)."),
+      old_files_list: () => [old({ id: "other" }), old({ path: "real/index.php" })],
+    },
+    undefined,
+    disk(files),
+  );
+  press("Show files");
+  press((await find("index.php")).textContent ?? "");
+  const area = await field("index.php");
+  expect(area.value).toBe("<?php\n// old\n");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(true);
+  type(area, "<?php\n// new\n");
+  press("Save");
+  // The file keeps its line endings.
+  await waitFor(() => expect(files["index.php"]).toBe("<?php\r\n// new\r\n"));
+  expect(await screen.findByText(/doesn't work now. Visitors see an error/)).toBeTruthy();
+  press("Put the old version back");
+  expect(await screen.findByText(/WPKeep keeps the version that is there now/)).toBeTruthy();
+  press("Put back");
+  await waitFor(() =>
+    expect(ran("files.put_back")[0]?.input).toEqual({
+      old: "old-1",
+      path: "real/index.php",
+      replace: true,
+      without_copy: false,
+    }),
+  );
+  expect(await screen.findByText(/The old version is back. The home page still works/)).toBeTruthy();
+});
+
+test("newer work of someone else is replaced only when asked", async () => {
+  const files: Record<string, string> = { "index.php": "one" };
+  const { ran, sent } = await open(
+    { "": [entry("index.php"), entry("notes.txt")] },
+    { uptime_check_change: () => looked("up") },
+    undefined,
+    disk(files),
+  );
+  press("Show files");
+  press((await find("index.php")).textContent ?? "");
+  type(await field("index.php"), "mine");
+  files["index.php"] = "theirs";
+  press("Save");
+  expect(await screen.findByText(/Someone changed this file/)).toBeTruthy();
+  expect(files["index.php"]).toBe("theirs");
+  press("Replace it with my version");
+  await waitFor(() => expect(files["index.php"]).toBe("mine"));
+  expect(ran("files.write")[1]?.input).toMatchObject({ opened: "hash of theirs" });
+  expect(await screen.findByText(/The home page still works/)).toBeTruthy();
+
+  // The answer got lost, but the text had arrived.
+  type(await field("index.php"), "again");
+  files["index.php"] = "again";
+  press("Save");
+  expect(await screen.findByText(/Saved/)).toBeTruthy();
+  expect(screen.queryByText(/Someone changed this file/)).toBeNull();
+
+  delete files["index.php"];
+  type(await field("index.php"), "new");
+  await waitFor(() =>
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(false),
+  );
+  press("Save");
+  press((await find("Save it as a new file")).textContent ?? "");
+  await waitFor(() => expect(files["index.php"]).toBe("new"));
+
+  // A text that can't stop the site isn't followed by a check.
+  const checks = sent("uptime_check_change").length;
+  await waitFor(() => expect(checks).toBe(3));
+});
+
+test("a file with passwords and a live site each need a yes", async () => {
+  const files = { "wp-config.php": "secret" };
+  const { ran } = await open(
+    { "": [entry("wp-config.php")] },
+    { uptime_check_change: () => looked("up") },
+    siteWith("production", sftp),
+    disk(files),
+  );
+  press("Show files");
+  press((await find("wp-config.php")).textContent ?? "");
+  press((await find("Show it anyway")).textContent ?? "");
+  type(await field("wp-config.php"), "changed");
+  expect(ran("files.read_private")).toHaveLength(1);
+  press("Save");
+  expect(screen.getByText(/Bakery is a live site/)).toBeTruthy();
+  expect(ran("files.write")).toEqual([]);
+  press("Save to the live site");
+  await waitFor(() => expect(files["wp-config.php"]).toBe("changed"));
+});
+
+test("a text that isn't saved doesn't get lost with its tab", async () => {
+  await open(top, {}, undefined, disk({ "index.php": "one" }));
+  press("Show files");
+  press((await find("index.php")).textContent ?? "");
+  const area = await field("index.php");
+  type(area, "two");
+  press("Close Bakery");
+  expect(screen.getByText("Your changes to this file aren't saved.")).toBeTruthy();
+  press("Keep editing");
+  expect(area.value).toBe("two");
+  press("Close file");
+  press("Discard them");
+  await find("Download index.php");
+  press("Close Bakery");
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Files" })).toBeNull());
+});
+
+test("what was deleted comes back, and replaces nothing without a yes", async () => {
+  const { ran } = await open(
+    top,
+    {
+      old_files_list: () => [
+        old({ path: "wp-content/plugins/shop", change: "deleted", entries: 4 }),
+        old({ id: "old-2", path: "a.txt", change: "deleted" }),
+      ],
+      uptime_check_change: () => looked("unclear", "This computer seems to be offline."),
+    },
+    undefined,
+    ({ operation, input }) => {
+      if (operation === "files.put_back" && input.old === "old-2" && !input.replace) {
+        fail("FILE_CHANGED", "There is already something with this name.");
+      }
+      return { old: null };
+    },
+  );
+  press("Show files");
+  await find("wp-content");
+  press("Old versions");
+  expect(await screen.findByText("Folder with 3 items")).toBeTruthy();
+  press(/^Put back wp-content.plugins.shop/);
+  press("Put back");
+  expect(await screen.findByText(/shop is back. WPKeep couldn't tell/)).toBeTruthy();
+
+  press(/^Put back a.txt/);
+  expect(screen.getByText("Nothing on the site is replaced.")).toBeTruthy();
+  press("Put back");
+  press((await find("Replace what is there")).textContent ?? "");
+  expect(await screen.findByText("a.txt is back.")).toBeTruthy();
+  expect(ran("files.put_back").map(({ input }) => (input as Args).replace)).toEqual([
+    false,
+    false,
+    true,
+  ]);
+  press("Back to the files");
+  await find("Upload");
+});
+
+test("root can read a file but not change it", async () => {
+  const root = { ...sftp, settings: { ...sftp.settings, user: "root" } };
+  await open(top, {}, siteWith("staging", root), disk({ "index.php": "one" }));
+  press("Show files");
+  press((await find("index.php")).textContent ?? "");
+  expect((await field("index.php")).readOnly).toBe(true);
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+});

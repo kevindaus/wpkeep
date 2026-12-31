@@ -13,13 +13,17 @@ import type { ChosenFileView } from "./generated/ChosenFileView";
 import type { CredentialKind } from "./generated/CredentialKind";
 import type { ErrorView } from "./generated/ErrorView";
 import type { FileSaved } from "./generated/FileSaved";
+import type { FileText } from "./generated/FileText";
 import type { FilesDeleteInput } from "./generated/FilesDeleteInput";
 import type { FilesListOutput } from "./generated/FilesListOutput";
 import type { FilesMoveInput } from "./generated/FilesMoveInput";
+import type { FilesPutBackInput } from "./generated/FilesPutBackInput";
 import type { FilesUploadInput } from "./generated/FilesUploadInput";
+import type { FilesWriteInput } from "./generated/FilesWriteInput";
 import type { FoundFolderView } from "./generated/FoundFolderView";
 import type { HostKeyView } from "./generated/HostKeyView";
 import type { LogLineView } from "./generated/LogLineView";
+import type { OldFilesView } from "./generated/OldFilesView";
 import type { OtherSiteView } from "./generated/OtherSiteView";
 import type { Step } from "./changes";
 import type { ErrorCode } from "./generated/ErrorCode";
@@ -140,7 +144,9 @@ export const siteChange = (site: string, [operation, input]: Step) =>
 export type FileChange =
   | ["files.make_folder", { path: string }]
   | ["files.move", FilesMoveInput]
-  | ["files.delete", FilesDeleteInput];
+  | ["files.delete", FilesDeleteInput]
+  | ["files.write", FilesWriteInput]
+  | ["files.put_back", FilesPutBackInput];
 
 /** What is in one folder. Every path starts in the site's own folder. */
 export async function filesList(site: string, path: string): Promise<FilesListOutput> {
@@ -152,6 +158,18 @@ export async function filesList(site: string, path: string): Promise<FilesListOu
   });
   return run.result as FilesListOutput;
 }
+/** Shows a file as text. With `agreed`, the user wants to see it although it
+ * can hold passwords. */
+export async function fileRead(site: string, path: string, agreed: boolean): Promise<FileText> {
+  const input = { path };
+  const request = crypto.randomUUID();
+  if (agreed) return (await change(site, "files.read_private", input, request)) as FileText;
+  const operation = "files.read";
+  const run = await invoke<RunView>("operation_run", { request, site, operation, input });
+  return run.result as FileText;
+}
+/** What WPKeep replaced or deleted, the newest first. */
+export const oldFilesList = (site: string) => invoke<OldFilesView[]>("old_files_list", { site });
 /** Changes files. Only call this once the user has agreed to it. */
 export const filesChange = (site: string, [operation, input]: FileChange, request: string) =>
   change(site, operation, input, request);
@@ -192,6 +210,9 @@ export const operationCancel = (request: string) => invoke<void>("operation_canc
 export const uptimeList = () => invoke<UptimeView[]>("uptime_list");
 /** Answers once the website was checked. The list then has the result. */
 export const uptimeCheck = (site: string) => invoke<void>("uptime_check", { site });
+/** Checks a site a few seconds after its code changed. Nothing if it is paused. */
+export const uptimeCheckChange = (site: string) =>
+  invoke<UptimeView | null>("uptime_check_change", { site });
 
 /** The newest first. */
 export const backupList = (site: string) => invoke<BackupView[]>("backup_list", { site });

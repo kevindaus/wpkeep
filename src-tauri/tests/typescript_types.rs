@@ -9,7 +9,7 @@ use ts_rs::{Config, TS};
 use wpkeep::views::{
     AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
     BackupStage, BackupView, ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView,
-    OtherSiteView, ProfileView, RecoveryCodeView, RestoreStage, RestoreView, RunView,
+    OldFilesView, OtherSiteView, ProfileView, RecoveryCodeView, RestoreStage, RestoreView, RunView,
     SiteBackupView, SiteForm, SiteView, SoftwareView, TransferView, UpdateView, UptimeState,
     UptimeView, VaultView,
 };
@@ -21,10 +21,10 @@ use wpkeep_core::{
     operations::{
         BackupSchedule, BackupScope, BackupSettings, FileEntry, FileKind, FileLink, FileSaved,
         FileText, FilesDeleteInput, FilesDeleteOutput, FilesInfoOutput, FilesListOutput,
-        FilesMoveInput, FilesUploadInput, FilesWriteInput, LinkLeads, PhpSource, Plugin,
-        PluginsActivateInput, PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput,
-        SiteCheckOutput, SystemInfoOutput, Theme, ThemeState, ThemesActivateInput,
-        ThemesListOutput, UpdateInput,
+        FilesMoveInput, FilesPutBackInput, FilesPutBackOutput, FilesUploadInput, FilesWriteInput,
+        LinkLeads, PhpSource, Plugin, PluginsActivateInput, PluginsDeactivateInput,
+        PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput, SystemInfoOutput, Theme,
+        ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
     },
 };
 
@@ -69,6 +69,9 @@ fn generated_types_are_current() {
     check::<RestoreView>();
     check::<ChosenFileView>();
     check::<TransferView>();
+    check::<OldFilesView>();
+    check::<FilesPutBackInput>();
+    check::<FilesPutBackOutput>();
     check::<ErrorView>();
     check::<FoundFolderView>();
     check::<FileEntry>();

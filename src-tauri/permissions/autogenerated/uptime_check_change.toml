@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-uptime-check-change"
+description = "Enables the uptime_check_change command without any pre-configured scope."
+commands.allow = ["uptime_check_change"]
+
+[[permission]]
+identifier = "deny-uptime-check-change"
+description = "Denies the uptime_check_change command without any pre-configured scope."
+commands.deny = ["uptime_check_change"]

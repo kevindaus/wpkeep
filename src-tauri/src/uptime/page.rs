@@ -2,7 +2,8 @@
 
 use std::{error::Error, time::Duration};
 
-use reqwest::{Client, Response, StatusCode, header::HeaderMap};
+use reqwest::{Client, Response, StatusCode, Url, header::HeaderMap};
+use uuid::Uuid;
 
 /// Reading the whole page lets the site finish and cache it. No normal page
 /// is larger.
@@ -40,6 +41,17 @@ pub fn client(longest_answer: Duration) -> Option<Client> {
         .build()
         .inspect_err(|_| tracing::error!("websites can't be checked on this computer"))
         .ok()
+}
+
+/// The same page at an address that no cache knows, because a stored page
+/// would hide that the site is broken. WordPress ignores the addition.
+pub fn past_caches(address: &str) -> String {
+    let Ok(mut page) = Url::parse(address) else {
+        return address.to_owned();
+    };
+    let random = Uuid::new_v4().simple().to_string();
+    page.query_pairs_mut().append_pair("wpkeep-check", &random);
+    page.into()
 }
 
 /// Asks for a page without a login, a cookie or anything about the user.

@@ -20,6 +20,7 @@ import { everything, type Login, onlyChip } from "./search";
 import { SiteBrowser } from "./SiteBrowser";
 import { SitePage } from "./SitePage";
 import { TabBar } from "./TabBar";
+import { unsaved } from "./unsaved";
 import { Updates } from "./Updates";
 import { useAction } from "./useAction";
 import { useBySite } from "./useBySite";
@@ -91,9 +92,16 @@ export function App() {
     if (status === "registered" || status === "offline") void run(() => siteConnect(id));
   }
 
+  function close(id: string) {
+    const ask = unsaved.get(id);
+    if (!ask) return tabs.close(id);
+    tabs.show(id);
+    ask();
+  }
+
   return (
     <div className="flex h-dvh flex-col">
-      <TabBar sites={opened} active={active} onOpen={tabs.show} onClose={tabs.close} />
+      <TabBar sites={opened} active={active} onOpen={tabs.show} onClose={close} />
       {vault && <VaultGate vault={vault} onChange={readVault} />}
       {error && (
         <div className="px-4 pt-4">

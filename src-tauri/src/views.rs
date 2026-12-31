@@ -11,15 +11,15 @@ use wpkeep_agent::{AgentAbout, FoundSite, Removal};
 use wpkeep_core::{
     connections::{LogKind, LogLine, SiteDetails, SiteSnapshot},
     contracts::{
-        BackupId, ConnectionStatus, Environment, ErrorCode, Operation, Outcome, ProfileId,
-        ProfileState, SiteId, UserAction, WpKeepError,
+        BackupId, ConnectionStatus, Environment, ErrorCode, FileChange, OldFilesId, Operation,
+        Outcome, ProfileId, ProfileState, SiteId, UserAction, WpKeepError,
     },
     operations::{
         BackupScope, BackupSettings, Plugin, PluginsList, PluginsListOutput, SiteCheck,
         SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
     },
 };
-use wpkeep_infra::{BackupRecord, BackupState, SavedAnswer, StartedBy};
+use wpkeep_infra::{BackupRecord, BackupState, OldFilesRecord, SavedAnswer, StartedBy};
 use wpkeep_sftp::FoundFolder;
 
 #[derive(Debug, Serialize, TS)]
@@ -223,6 +223,35 @@ pub struct ChosenFileView {
     pub size: u64,
     /// Folders can't be uploaded.
     pub is_file: bool,
+}
+
+/// What WPKeep kept before it replaced or deleted something on a site.
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct OldFilesView {
+    #[ts(type = "string")]
+    pub id: OldFilesId,
+    pub path: String,
+    pub change: FileChange,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub kept_at: OffsetDateTime,
+    /// More than one for a folder with something in it.
+    pub entries: u32,
+    #[ts(type = "number")]
+    pub size: u64,
+}
+
+impl From<OldFilesRecord> for OldFilesView {
+    fn from(record: OldFilesRecord) -> Self {
+        Self {
+            id: record.id,
+            path: record.path,
+            change: record.change,
+            kept_at: record.kept_at,
+            entries: record.entries,
+            size: record.size,
+        }
+    }
 }
 
 /// How far an upload or a download is.

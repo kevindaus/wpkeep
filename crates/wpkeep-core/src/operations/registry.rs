@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    FilesDelete, FilesDownload, FilesInfo, FilesList, FilesMakeFolder, FilesMove, FilesRead,
-    FilesReadPrivate, FilesUpload, FilesWrite, SiteBackup, SiteRestore,
+    FilesDelete, FilesDownload, FilesInfo, FilesList, FilesMakeFolder, FilesMove, FilesPutBack,
+    FilesRead, FilesReadPrivate, FilesUpload, FilesWrite, SiteBackup, SiteRestore,
     catalog::{
         PluginsActivate, PluginsDeactivate, PluginsList, PluginsUpdate, SiteCheck, SystemInfo,
         ThemesActivate, ThemesList, ThemesUpdate,
@@ -56,6 +56,7 @@ impl Registry {
             .with::<FilesMakeFolder>()?
             .with::<FilesMove>()?
             .with::<FilesDelete>()?
+            .with::<FilesPutBack>()?
             .checked()
     }
 
