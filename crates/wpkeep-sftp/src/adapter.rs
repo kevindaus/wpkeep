@@ -187,7 +187,10 @@ impl SftpSession {
         let _turn = self.transfers.acquire().await;
         let file = self.files.open(path).await?;
         if file.is_private {
-            return Err(is_private_file());
+            return Err(WpKeepError::harmless(
+                ErrorCode::PermissionDenied,
+                "This file can hold passwords or keys, so WPKeep doesn't copy it to this computer.",
+            ));
         }
         sink.expect(file.size).await?;
         let mut hash = Sha256::new();

@@ -212,6 +212,30 @@ impl From<AgentAbout> for AgentView {
     }
 }
 
+/// A file of this computer that the user chose.
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct ChosenFileView {
+    /// Stands for its path, which the interface never gets.
+    #[ts(type = "string")]
+    pub id: Uuid,
+    pub name: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    /// Folders can't be uploaded.
+    pub is_file: bool,
+}
+
+/// How far an upload or a download is.
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct TransferView {
+    /// The name that the interface gave it.
+    pub request: String,
+    #[ts(type = "number")]
+    pub done: u64,
+    #[ts(type = "number | null")]
+    pub total: Option<u64>,
+}
+
 #[derive(Debug, Serialize, TS)]
 pub struct AgentRemovedView {
     pub folder: String,

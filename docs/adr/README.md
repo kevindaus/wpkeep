@@ -33,3 +33,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 29. [Ask before showing files with secrets](0029-reading-files.md)
 30. [Change files so that a cut connection does no harm](0030-changing-files.md)
 31. [Put the agent on a site over SFTP](0031-the-agent-over-sftp.md)
+32. [The file manager](0032-file-manager.md)

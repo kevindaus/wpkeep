@@ -3,6 +3,7 @@
 pub mod backend;
 mod backup_schedule;
 pub mod backups;
+mod chosen_files;
 pub mod command_names;
 pub mod commands;
 mod download;
@@ -16,10 +17,11 @@ pub mod views;
 
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager};
+use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use backend::Backend;
+use chosen_files::ChosenFiles;
 use commands::Started;
 use updates::Updates;
 
@@ -34,6 +36,9 @@ const BACKUPS_CHANGED: &str = "backups-changed";
 const BACKUP_ENDED: &str = "backup-ended";
 /// Tells the interface to read which websites are up again.
 const UPTIME_CHANGED: &str = "uptime-changed";
+
+/// The user dropped files on the window.
+const FILES_DROPPED: &str = "files-dropped";
 
 /// Opens the main window and runs until the user quits.
 ///
@@ -69,11 +74,22 @@ pub fn run() -> tauri::Result<()> {
                 tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
             }
             app.manage(Updates::default());
+            app.manage(ChosenFiles::default());
             app.manage(Started {
                 backend: started,
                 folder,
             });
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                let (app, paths) = (window.app_handle().clone(), paths.clone());
+                // Looking at a file on a slow disk must not hold up the window.
+                tauri::async_runtime::spawn_blocking(move || {
+                    let files = app.state::<ChosenFiles>().add(paths);
+                    let _ = app.emit(FILES_DROPPED, files);
+                });
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -111,6 +127,9 @@ pub fn run() -> tauri::Result<()> {
             commands::operation_run,
             commands::operation_cancel,
             commands::file_download,
+            commands::files_choose,
+            commands::files_forget,
+            commands::file_upload,
             commands::software_list,
             commands::uptime_list,
             commands::uptime_check,

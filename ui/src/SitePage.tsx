@@ -13,6 +13,7 @@ import {
 } from "./core";
 import type { AgentRemovedView } from "./generated/AgentRemovedView";
 import type { SiteView } from "./generated/SiteView";
+import { Files } from "./Files";
 import { Icon } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
 import { ProfileRow } from "./ProfileRow";
@@ -233,6 +234,8 @@ export function SitePage(props: Props) {
             </div>
           )
         )}
+
+        <Files site={site} hidden={hidden} />
 
         <Backups
           site={site.id}
