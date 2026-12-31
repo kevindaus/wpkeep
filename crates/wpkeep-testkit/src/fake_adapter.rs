@@ -48,6 +48,7 @@ struct State {
     open_delay: Duration,
     opens: u32,
     identifies: u32,
+    begun: Vec<OperationId>,
     runs: Vec<(OperationId, RunId)>,
     defect: Option<Defect>,
 }
@@ -87,6 +88,7 @@ impl FakeAdapter {
                 open_delay: Duration::ZERO,
                 opens: 0,
                 identifies: 0,
+                begun: Vec::new(),
                 runs: Vec::new(),
                 defect: None,
             })),
@@ -168,6 +170,13 @@ impl FakeAdapter {
     #[must_use]
     pub fn runs(&self) -> Vec<(OperationId, RunId)> {
         self.state().runs.clone()
+    }
+
+    /// Every operation that the site was asked for, also while it's still
+    /// waiting to be answered.
+    #[must_use]
+    pub fn begun(&self) -> Vec<OperationId> {
+        self.state().begun.clone()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -341,7 +350,11 @@ impl FakeSession {
     }
 
     async fn answer(&self, operation: &OperationId, context: &RunContext) -> Result<Value> {
-        let delay = self.adapter.state().delay;
+        let delay = {
+            let mut state = self.adapter.state();
+            state.begun.push(operation.clone());
+            state.delay
+        };
         tokio::time::sleep(delay).await;
 
         let mut state = self.adapter.state();

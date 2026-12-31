@@ -502,19 +502,15 @@ async fn a_change_is_refused_while_its_site_is_copied() {
     app.backups.recovery_code_was_saved().await.unwrap();
     computer.ssh.set_delay(Duration::from_secs(1));
     app.start_backup(site, StartedBy::Hand).await.unwrap();
-    // It reads the versions and the plugins first.
-    let has_read = || {
-        let runs = computer.ssh.runs();
-        runs.iter().any(|(id, _)| *id == PluginsList::ID)
-    };
-    for _ in 0..1000 {
-        if has_read() {
+    // It reads the versions and the plugins first, and makes the file.
+    let copies = || computer.ssh.begun().contains(&SiteBackup::ID);
+    for _ in 0..2000 {
+        if copies() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(has_read());
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(copies());
 
     let change = async || {
         let input = json!({ "files": ["a/a.php"], "all": false });
