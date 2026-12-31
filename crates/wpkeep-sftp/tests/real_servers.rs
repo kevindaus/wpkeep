@@ -17,8 +17,8 @@ use serde_json::json;
 use support::{Client, context, password};
 use wpkeep_core::{
     contracts::{
-        AdapterSession, ErrorCode, FileSink, FileSource, IdentityStrength, OldKind, Operation,
-        OperationId, Result, RunContext,
+        AdapterSession, AgentBundle, AgentId, ErrorCode, FileSink, FileSource, IdentityStrength,
+        OldKind, Operation, OperationId, Result, RunContext, Verification,
     },
     operations::{
         FileKind, FileSaved, FileText, FilesDelete, FilesDeleteOutput, FilesDownload,
@@ -290,4 +290,38 @@ async fn files_are_changed() {
     assert_eq!(history.left(), []);
     let top = list(session.as_ref(), "").await.unwrap().entries;
     assert!(!top.iter().any(|entry| entry.name.starts_with(".wpkeep-")));
+}
+
+#[tokio::test]
+#[ignore = "needs the test servers"]
+async fn an_agent_comes_and_goes() {
+    let session = client().await.open().await.unwrap();
+    let installer = session.installer().unwrap();
+    // Both servers have the same files.
+    let folder = format!("wpkeep-agent-{}", uuid::Uuid::new_v4().simple());
+    let files = [
+        ("agent.php", 10),
+        ("config.php", 20),
+        ("src/Agent.php", 100_000),
+    ];
+    let bundle = AgentBundle {
+        agent_id: AgentId::random(),
+        folder: folder.clone(),
+        files: files
+            .map(|(name, size)| (name.to_owned(), vec![b'x'; size]))
+            .into(),
+    };
+    let receipt = installer.install(&bundle, &context()).await.unwrap();
+    let Verification::Hashes(found) = installer.verify(&receipt, &context()).await.unwrap() else {
+        panic!("SFTP can look at the files");
+    };
+    let names: Vec<_> = found.keys().map(String::as_str).collect();
+    assert_eq!(names, files.map(|(name, _)| name));
+    for entry in list(session.as_ref(), &folder).await.unwrap().entries {
+        let wanted = if entry.name == "src" { 0o755 } else { 0o644 };
+        assert_eq!(entry.rights.unwrap() & 0o777, wanted, "{}", entry.name);
+    }
+    installer.uninstall(&receipt, &context()).await.unwrap();
+    let top = list(session.as_ref(), "").await.unwrap().entries;
+    assert!(!top.iter().any(|entry| entry.name == folder));
 }

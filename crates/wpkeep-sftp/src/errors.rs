@@ -1,5 +1,5 @@
 use russh_sftp::{client::error::Error, protocol::StatusCode};
-use wpkeep_core::contracts::{ErrorCode, WpKeepError};
+use wpkeep_core::contracts::{Effect, ErrorCode, WpKeepError};
 
 /// Translates an error from reading. The server's own text is never passed on,
 /// because it can contain anything.
@@ -52,6 +52,16 @@ pub fn changing_error(error: &Error) -> WpKeepError {
         _ => return reading_error(error),
     };
     WpKeepError::harmless(code, message)
+}
+
+/// For a request that changes the site. If its answer never came, nobody knows
+/// whether it was carried out.
+pub fn may_have_changed(error: &Error) -> WpKeepError {
+    let mut translated = changing_error(error);
+    if !is_answer(error) {
+        translated.effect = Effect::Unknown;
+    }
+    translated
 }
 
 pub fn changed(message: &str) -> WpKeepError {

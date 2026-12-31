@@ -91,6 +91,14 @@ export const hasSsh = ({ profiles }: Pick<SiteView, "profiles">) =>
     (profile) => profile.kind === "ssh" && profile.enabled && profile.has_credential,
   );
 
+/** WPKeep can put the agent there by itself. As root, SFTP only looks. */
+export const canUpload = (site: Pick<SiteView, "profiles">) =>
+  hasSsh(site) ||
+  site.profiles.some(
+    ({ kind, enabled, has_credential, settings }) =>
+      kind === "sftp" && enabled && has_credential && settings.path && settings.user !== "root",
+  );
+
 /** SFTP shows files, and no versions, plugins or themes. */
 export const canReadSoftware = ({ profiles }: Pick<SiteView, "profiles">) =>
   profiles.some(

@@ -6230,6 +6230,7 @@ dependencies = [
  "uuid",
  "wpkeep-core",
  "wpkeep-infra",
+ "wpkeep-sftp",
  "wpkeep-ssh",
  "wpkeep-testkit",
  "zip",

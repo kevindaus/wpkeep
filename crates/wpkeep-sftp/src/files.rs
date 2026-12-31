@@ -218,6 +218,26 @@ impl Files {
         Ok(if has_link { Err(outside()) } else { Ok(real) })
     }
 
+    /// What is in a place, without following a link.
+    pub(crate) async fn look(&self, place: &SftpString) -> Result<Option<FileAttributes>> {
+        match self.session.lstat(place.clone()).await {
+            Ok(about) => Ok(Some(about.attrs)),
+            Err(error) if is_missing(&error) => Ok(None),
+            Err(error) => Err(reading_error(&error)),
+        }
+    }
+
+    /// Whether a folder is still where it was, and no link by now.
+    pub(crate) async fn check_real(&self, folder: &SftpString) -> Result<()> {
+        let real = self.resolve(folder.clone()).await;
+        let real = real.map_err(|error| reading_error(&error))??;
+        if real == *folder {
+            Ok(())
+        } else {
+            Err(outside())
+        }
+    }
+
     /// The part of a path after the root, or nothing if it is elsewhere.
     pub(crate) fn below_root<'a>(&self, real: &'a [u8]) -> Option<&'a [u8]> {
         let rest = real.strip_prefix(self.root.as_bytes())?;
@@ -337,6 +357,18 @@ pub(crate) fn kind(about: &FileAttributes) -> FileKind {
         Some(bits) if bits == FileMode::LNK.bits() => FileKind::Link,
         _ => FileKind::Other,
     }
+}
+
+/// How many bytes a file has. Nothing else counts.
+pub(crate) fn size(about: &FileAttributes) -> u64 {
+    match kind(about) {
+        FileKind::File => about.size.unwrap_or(0),
+        _ => 0,
+    }
+}
+
+pub(crate) fn rights(about: &FileAttributes) -> Option<u32> {
+    about.permissions.map(|rights| rights & 0o7777)
 }
 
 pub struct OpenFile {
