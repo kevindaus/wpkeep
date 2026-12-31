@@ -91,6 +91,10 @@ export const hasSsh = ({ profiles }: Pick<SiteView, "profiles">) =>
     (profile) => profile.kind === "ssh" && profile.enabled && profile.has_credential,
   );
 
+/** A connection that works with the site's files. */
+export const sftpOf = ({ profiles }: Pick<SiteView, "profiles">) =>
+  profiles.find(({ kind, enabled, has_credential }) => kind === "sftp" && enabled && has_credential);
+
 /** WPKeep can put the agent there by itself. As root, SFTP only looks. */
 export const canUpload = (site: Pick<SiteView, "profiles">) =>
   hasSsh(site) ||

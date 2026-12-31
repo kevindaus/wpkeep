@@ -9,8 +9,14 @@ import type { AppInfo } from "./generated/AppInfo";
 import type { BackupSettings } from "./generated/BackupSettings";
 import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
+import type { ChosenFileView } from "./generated/ChosenFileView";
 import type { CredentialKind } from "./generated/CredentialKind";
 import type { ErrorView } from "./generated/ErrorView";
+import type { FileSaved } from "./generated/FileSaved";
+import type { FilesDeleteInput } from "./generated/FilesDeleteInput";
+import type { FilesListOutput } from "./generated/FilesListOutput";
+import type { FilesMoveInput } from "./generated/FilesMoveInput";
+import type { FilesUploadInput } from "./generated/FilesUploadInput";
 import type { FoundFolderView } from "./generated/FoundFolderView";
 import type { HostKeyView } from "./generated/HostKeyView";
 import type { LogLineView } from "./generated/LogLineView";
@@ -30,6 +36,7 @@ import type { SiteCheckOutput } from "./generated/SiteCheckOutput";
 import type { SoftwareView } from "./generated/SoftwareView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { ThemesListOutput } from "./generated/ThemesListOutput";
+import type { TransferView } from "./generated/TransferView";
 import type { UpdateView } from "./generated/UpdateView";
 import type { UptimeView } from "./generated/UptimeView";
 import type { VaultView } from "./generated/VaultView";
@@ -115,10 +122,8 @@ export async function softwareRead(site: string, request: string): Promise<Softw
   const { problem } = await read<SiteCheckOutput>("site.check", site, request);
   return { info, plugins, themes, problem, read_at: new Date().toISOString() };
 }
-/** Runs a change. Only call this once the user has agreed to it. */
-export async function siteChange(site: string, [operation, input]: Step) {
+async function change(site: string, operation: string, input: unknown, request: string) {
   const confirmation = await invoke<string>("operation_confirm", { site, operation, input });
-  const request = crypto.randomUUID();
   const run = await invoke<RunView>("operation_run", {
     request,
     site,
@@ -126,8 +131,59 @@ export async function siteChange(site: string, [operation, input]: Step) {
     input,
     confirmation,
   });
-  return run.result as Partial<PluginsSwitchOutput>;
+  return run.result;
 }
+/** Runs a change. Only call this once the user has agreed to it. */
+export const siteChange = (site: string, [operation, input]: Step) =>
+  change(site, operation, input, crypto.randomUUID()) as Promise<Partial<PluginsSwitchOutput>>;
+
+export type FileChange =
+  | ["files.make_folder", { path: string }]
+  | ["files.move", FilesMoveInput]
+  | ["files.delete", FilesDeleteInput];
+
+/** What is in one folder. Every path starts in the site's own folder. */
+export async function filesList(site: string, path: string): Promise<FilesListOutput> {
+  const run = await invoke<RunView>("operation_run", {
+    request: crypto.randomUUID(),
+    site,
+    operation: "files.list",
+    input: { path },
+  });
+  return run.result as FilesListOutput;
+}
+/** Changes files. Only call this once the user has agreed to it. */
+export const filesChange = (site: string, [operation, input]: FileChange, request: string) =>
+  change(site, operation, input, request);
+/** The core asks which ones. None if the user chose nothing. */
+export const filesChoose = () => invoke<ChosenFileView[]>("files_choose");
+export const filesForget = (files: string[]) => invoke<void>("files_forget", { files });
+/** Only call this once the user has agreed to it. */
+export async function fileUpload(
+  site: string,
+  file: string,
+  input: FilesUploadInput,
+  request: string,
+) {
+  const operation = "files.upload";
+  const confirmation = await invoke<string>("operation_confirm", { site, operation, input });
+  return invoke<FileSaved>("file_upload", { request, site, file, input, confirmation });
+}
+/** The core asks where to save it. Answers false if the user chose nothing. */
+export const fileDownload = (site: string, path: string, request: string) =>
+  invoke<boolean>("file_download", { request, site, path });
+export const onTransferProgress = (listener: (now: TransferView) => void) =>
+  listen<TransferView>("transfer-progress", ({ payload }) => listener(payload));
+export const onFilesDropped = (listener: (files: ChosenFileView[]) => void) =>
+  listen<ChosenFileView[]>("files-dropped", ({ payload }) => listener(payload));
+/** Files from another program are above the window, or have left it. */
+export const onFilesAbove = (listener: (above: boolean) => void) => {
+  const events = { "drag-enter": true, "drag-leave": false, "drag-drop": false };
+  const listening = Object.entries(events).map(([event, above]) =>
+    listen(`tauri://${event}`, () => listener(above)),
+  );
+  return Promise.all(listening).then((stops) => () => stops.forEach((stop) => stop()));
+};
 /** What every site last answered. Asks no server. */
 export const softwareList = () => invoke<SoftwareView[]>("software_list");
 export const operationCancel = (request: string) => invoke<void>("operation_cancel", { request });

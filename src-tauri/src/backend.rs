@@ -24,8 +24,8 @@ use wpkeep_core::{
     contracts::{
         Adapter, AdapterKind, BackupId, ConfirmationToken, Connection, ConnectionExt,
         CredentialKind, CredentialVault, ErrorCode, ExecuteOptions, Operation, OperationId,
-        Outcome, ProfileId, Result, RunContext, RunId, RunStore, SecretBytes, ServerAddress,
-        SiteId, VaultStatus, WpKeepError,
+        Outcome, ProfileId, ProgressListener, Result, RunContext, RunId, RunStore, SecretBytes,
+        ServerAddress, SiteId, VaultStatus, WpKeepError,
     },
     operations::{
         Dispatcher, FilePath, FileSaved, FilesDownload, FilesUpload, FilesUploadInput, PluginsList,
@@ -569,12 +569,14 @@ impl Backend {
         site: SiteId,
         path: String,
         target: &Path,
+        on_progress: ProgressListener,
     ) -> Result<()> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
         let connection = self.dispatcher.connection(site)?;
         let file = Arc::new(Download::to(target)?);
         let options = ExecuteOptions {
             download: Some(file.clone()),
+            on_progress: Some(on_progress),
             ..ExecuteOptions::default()
         };
         self.running()
@@ -596,11 +598,13 @@ impl Backend {
         input: FilesUploadInput,
         file: &Path,
         confirmation: Option<ConfirmationToken>,
+        on_progress: ProgressListener,
     ) -> Result<FileSaved> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
         let connection = self.dispatcher.connection(site)?;
         let options = ExecuteOptions {
             confirmation,
+            on_progress: Some(on_progress),
             upload: Some(Arc::new(Upload::from(file)?)),
             history: Some(self.old_files.of(site)),
             ..ExecuteOptions::default()

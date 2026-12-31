@@ -119,7 +119,7 @@ async fn secrets_are_only_shown_when_asked_for() {
         assert!(!format!("{error:?}").contains(&password()));
         let sink = Arc::default();
         let error = download(session.as_ref(), path, &sink, context()).await;
-        assert_eq!(error.unwrap_err().code, ErrorCode::ConfirmationRequired);
+        assert_eq!(error.unwrap_err().code, ErrorCode::PermissionDenied);
         assert!(sink.bytes.lock().unwrap().is_empty());
 
         let shown = read(session.as_ref(), FilesReadPrivate::ID, path)

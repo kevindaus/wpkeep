@@ -4,7 +4,7 @@ A desktop application for managing many WordPress installations across different
 
 WPKeep is in early development. It connects to WordPress sites over SSH and shows their versions, plugins and themes, and which of them have updates. It can update plugins and themes, switch plugins on and off, and change the theme, on several sites at once. Nothing else on a site can be changed yet.
 
-For that, a server needs WP-CLI 2.10 or newer and an account that can run commands. Where that isn't possible, the WPKeep Agent can read a site over HTTPS. WPKeep can put it there over SSH or SFTP. SFTP can also read and change files, which no part of the interface shows yet.
+For that, a server needs WP-CLI 2.10 or newer and an account that can run commands. Where that isn't possible, the WPKeep Agent can read a site over HTTPS. WPKeep can put it there over SSH or SFTP. Over SFTP, WPKeep also shows a site's files, and can upload, download, rename and delete them.
 
 ## Run it
 

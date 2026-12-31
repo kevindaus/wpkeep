@@ -4,16 +4,17 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use wpkeep_core::contracts::{
     AdapterKind, BackupId, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId,
-    SecretBytes, SiteId, WpKeepError,
+    ProgressListener, SecretBytes, SiteId, WpKeepError,
 };
-use wpkeep_core::operations::BackupSettings;
+use wpkeep_core::operations::{BackupSettings, FileSaved, FilesUploadInput};
 
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot::error::RecvError;
@@ -23,16 +24,21 @@ use wpkeep_infra::StartedBy;
 
 use crate::{
     backend::Backend,
+    chosen_files::ChosenFiles,
     download::usual_name,
     show::show_in_folder,
     updates::{self, Updates},
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
-        ErrorView, FoundFolderView, HostKeyView, LogLineView, OtherSiteView, RecoveryCodeView,
-        RestoreView, RunView, SiteBackupView, SiteForm, SiteView, SoftwareView, UpdateView,
-        UptimeView, VaultView,
+        ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView, OtherSiteView,
+        RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView, SoftwareView,
+        TransferView, UpdateView, UptimeView, VaultView,
     },
 };
+
+const TELL_PROGRESS_EVERY: Duration = Duration::from_millis(150);
+/// How far an upload or download is.
+const TRANSFER_PROGRESS: &str = "transfer-progress";
 
 pub struct Started {
     /// The backend, or why it could not start.
@@ -506,8 +512,79 @@ pub async fn file_download(
     let Some(target) = chosen_path(chosen.await) else {
         return Ok(false);
     };
-    backend.download_file(request, site, path, &target).await?;
+    let progress = tell_progress(window.app_handle(), request.clone());
+    backend
+        .download_file(request, site, path, &target, progress)
+        .await?;
     Ok(true)
+}
+
+/// Lets the user choose files to upload. None if the user chose nothing.
+#[tauri::command]
+pub async fn files_choose(
+    chosen: State<'_, ChosenFiles>,
+    window: tauri::WebviewWindow,
+) -> Answer<Vec<ChosenFileView>> {
+    let (send, picked) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Choose files to upload")
+        .pick_files(move |files| {
+            let _ = send.send(files);
+        });
+    let files = picked.await.ok().flatten().unwrap_or_default();
+    let paths = files.into_iter().filter_map(|file| file.into_path().ok());
+    Ok(chosen.add(paths.collect()))
+}
+
+/// The interface doesn't need these files any more.
+#[tauri::command]
+pub fn files_forget(chosen: State<'_, ChosenFiles>, files: Vec<Uuid>) {
+    chosen.forget(&files);
+}
+
+/// Copies a file to a site that the user chose or dropped before.
+#[tauri::command]
+pub async fn file_upload(
+    app: State<'_, Started>,
+    handle: AppHandle,
+    request: String,
+    site: SiteId,
+    file: Uuid,
+    input: FilesUploadInput,
+    confirmation: Option<ConfirmationToken>,
+) -> Answer<FileSaved> {
+    let chosen = handle.state::<ChosenFiles>();
+    let path = chosen.path(file)?;
+    let progress = tell_progress(&handle, request.clone());
+    let saved = app
+        .backend()?
+        .upload_file(request, site, input, &path, confirmation, progress)
+        .await?;
+    chosen.forget(&[file]);
+    Ok(saved)
+}
+
+/// Tells the interface how far a transfer is, a few times a second.
+fn tell_progress(app: &AppHandle, request: String) -> ProgressListener {
+    let app = app.clone();
+    let told = Mutex::new(None::<Instant>);
+    Arc::new(move |progress| {
+        let Some(done) = progress.done else { return };
+        let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+        if told.is_some_and(|told| told.elapsed() < TELL_PROGRESS_EVERY) {
+            return;
+        }
+        *told = Some(Instant::now());
+        let now = TransferView {
+            request: request.clone(),
+            done,
+            total: progress.total,
+        };
+        let _ = app.emit(TRANSFER_PROGRESS, now);
+    })
 }
 
 /// Saves a backup as a normal ZIP file where the user wants it. Answers
