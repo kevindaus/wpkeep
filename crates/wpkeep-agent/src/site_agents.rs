@@ -12,11 +12,11 @@ use tokio::{
     time::Instant,
 };
 use wpkeep_core::{
-    connections::{ConnectionManager, is_same_site},
+    connections::{ConnectionManager, Session, is_same_site},
     contracts::{
         AdapterKind, AgentBundle, Authentication, ConnectionProfile, CredentialKind, CredentialRef,
-        CredentialStore, Effect, ErrorCode, InstallReceipt, InstallationIdentity, ProfileId,
-        ProfileState, Purpose, Result, RunContext, RunId, Signer, SiteId, Verification,
+        CredentialStore, Effect, ErrorCode, InstallMethod, InstallReceipt, InstallationIdentity,
+        ProfileId, ProfileState, Purpose, Result, RunContext, RunId, Signer, SiteId, Verification,
         WpKeepError,
     },
 };
@@ -28,6 +28,9 @@ const LIMIT: Duration = Duration::from_secs(60);
 const INSTALL_LIMIT: Duration = Duration::from_secs(120);
 /// Such as for a site that is down.
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
+/// SSH comes first, because it also finds what the agent keeps outside the
+/// site's folder.
+const WITH_FILES: [AdapterKind; 2] = [AdapterKind::SSH, AdapterKind::SFTP];
 const NEW_KEY_AFTER: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
 pub struct SiteAgents {
@@ -71,6 +74,9 @@ pub struct Removal {
     pub folder: String,
     /// If not, the user has to delete the folder.
     pub is_gone: bool,
+    /// A folder beside the website that the agent may have kept its key in.
+    /// Without the agent it is worthless, and WPKeep couldn't look there.
+    pub may_be_left: Option<String>,
 }
 
 impl SiteAgents {
@@ -101,12 +107,9 @@ impl SiteAgents {
         self.prepare(site, address).await.map(|(_, bundle)| bundle)
     }
 
-    /// The same, and puts it there over the site's SSH connection.
+    /// The same, and puts it there over the site's SSH or SFTP connection.
     pub async fn install(&self, site: SiteId, address: &str) -> Result<()> {
-        let ssh = self
-            .profile_of(site, &AdapterKind::SSH)?
-            .ok_or_else(|| invalid("This site has no SSH connection."))?;
-        let session = self.connections.session(ssh.id, None).await?;
+        let session = self.session_for_files(site).await?;
         let installer = session
             .installer()
             .ok_or_else(|| invalid("This connection can't upload the agent."))?;
@@ -269,10 +272,11 @@ impl SiteAgents {
             Ok(false)
         };
         let deleted = match revoked {
-            Ok(true) => true,
-            _ => self.delete_over_ssh(&profile, &place, &context).await,
+            Ok(true) => None,
+            _ => self.delete_files(&profile, &place, &context).await,
         };
-        let is_gone = deleted
+        let is_gone = matches!(revoked, Ok(true))
+            || deleted.is_some()
             || self
                 .client
                 .is_gone(&place, &context)
@@ -286,6 +290,8 @@ impl SiteAgents {
         Ok(Removal {
             folder: place.folder().to_owned(),
             is_gone,
+            may_be_left: (deleted == Some(InstallMethod::Sftp))
+                .then(|| format!("{}-private", place.folder())),
         })
     }
 
@@ -462,27 +468,47 @@ impl SiteAgents {
             .await
     }
 
-    /// Answers whether the folder is gone now.
-    async fn delete_over_ssh(
+    /// Answers how, if the folder is gone now.
+    async fn delete_files(
         &self,
         profile: &ConnectionProfile,
         place: &AgentPlace,
         context: &RunContext,
-    ) -> bool {
-        let Ok(Some(ssh)) = self.profile_of(profile.site_id, &AdapterKind::SSH) else {
-            return false;
-        };
-        let Ok(session) = self.connections.session(ssh.id, None).await else {
-            return false;
-        };
-        let Some(installer) = session.installer() else {
-            return false;
-        };
+    ) -> Option<InstallMethod> {
         let receipt = InstallReceipt {
             agent_id: place.agent(),
             folder: place.folder().to_owned(),
         };
-        installer.uninstall(&receipt, context).await.is_ok()
+        for kind in WITH_FILES {
+            let Ok(Some(other)) = self.profile_of(profile.site_id, &kind) else {
+                continue;
+            };
+            let Ok(session) = self.connections.session(other.id, None).await else {
+                continue;
+            };
+            if let Some(installer) = session.installer()
+                && installer.uninstall(&receipt, context).await.is_ok()
+            {
+                return Some(installer.method());
+            }
+        }
+        None
+    }
+
+    /// Opens a connection that can put the agent on its site. If the first one
+    /// doesn't work, the other may.
+    async fn session_for_files(&self, site: SiteId) -> Result<Arc<Session>> {
+        let mut problem = None;
+        for kind in WITH_FILES {
+            let Some(profile) = self.profile_of(site, &kind)?.filter(|p| p.enabled) else {
+                continue;
+            };
+            match self.connections.session(profile.id, None).await {
+                Ok(session) => return Ok(session),
+                Err(error) => problem = problem.or(Some(error)),
+            }
+        }
+        Err(problem.unwrap_or_else(|| invalid("This site has no SSH or SFTP connection.")))
     }
 
     fn profile_of(&self, site: SiteId, kind: &AdapterKind) -> Result<Option<ConnectionProfile>> {

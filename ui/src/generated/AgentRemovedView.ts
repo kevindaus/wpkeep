@@ -4,4 +4,8 @@ export type AgentRemovedView = { folder: string,
 /**
  * If not, the user has to delete the folder.
  */
-is_gone: boolean, };
+is_gone: boolean, 
+/**
+ * A folder beside the website that WPKeep couldn't look for.
+ */
+may_be_left: string | null, };

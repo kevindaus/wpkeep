@@ -27,6 +27,7 @@ import { Uptime } from "./Uptime";
 import { useAction } from "./useAction";
 import {
   canReadSoftware,
+  canUpload,
   environments,
   hasSsh,
   kindName,
@@ -62,6 +63,8 @@ export function SitePage(props: Props) {
   const connection = useRef<HTMLHeadingElement>(null);
   const unused = kinds.filter((kind) => !site.profiles.some((profile) => profile.kind === kind));
   const linked = others.find((other) => other.id === site.linked_site);
+
+  const hasAgent = site.profiles.some((profile) => profile.kind === "agent");
 
   const problem = software?.problem;
   const canRead =
@@ -165,6 +168,18 @@ export function SitePage(props: Props) {
                   : "WPKeep hasn't read this site yet. It does so once the site is connected.")}
             {request && (software ? " Reading again…" : "Reading versions, plugins and themes…")}
           </p>
+          {site.status === "ready" && !canReadSoftware(site) && open !== "agent" && !hasAgent && (
+            <button
+              className="btn"
+              onClick={() => {
+                setOpen("agent");
+                // The form is there, and focus scrolls to it.
+                connection.current?.focus();
+              }}
+            >
+              Add the agent
+            </button>
+          )}
         </div>
         {!site.paused && (
           <section aria-label="Website" className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -254,6 +269,13 @@ export function SitePage(props: Props) {
                   ? "The agent is gone from the site."
                   : `WPKeep deleted its key, so nobody can use the agent, but its files may still be on the site. Delete the folder ${removedAgent.folder} next to wp-load.php.`}
               </p>
+              {removedAgent.may_be_left && (
+                <p>
+                  A folder named {removedAgent.may_be_left} may still be next to the website's
+                  folder, where WPKeep doesn't look over SFTP. Nobody can use what is in it, and you
+                  can delete it.
+                </p>
+              )}
               <button className="btn" onClick={() => setRemovedAgent(undefined)}>
                 Close
               </button>
@@ -261,7 +283,11 @@ export function SitePage(props: Props) {
           )}
 
           {open === "agent" && (
-            <AgentForm site={site} hasSsh={hasSsh(site)} onClose={() => setOpen(undefined)} />
+            <AgentForm
+              site={site}
+              canUpload={canUpload(site)}
+              onClose={() => setOpen(undefined)}
+            />
           )}
           {open === "ssh" && (
             <SshForm
@@ -279,7 +305,7 @@ export function SitePage(props: Props) {
                 itself doesn't change. Backup files stay on this computer, but WPKeep no longer
                 lists them.
               </p>
-              {site.profiles.some((profile) => profile.kind === "agent") && (
+              {hasAgent && (
                 <p>
                   The WPKeep agent stays on the website, where nobody can use it. To delete it too,
                   remove it under Connection first.

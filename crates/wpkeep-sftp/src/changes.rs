@@ -25,16 +25,16 @@ use wpkeep_core::{
 
 use crate::{
     config_file::hex,
-    errors::{changed, changing_error, is_answer, is_missing, outside, reading_error},
-    files::{Files, Open, kind},
+    deletion::{Doomed, remove_all, walk},
+    errors::{
+        changed, changing_error, is_answer, is_missing, may_have_changed, outside, reading_error,
+    },
+    files::{Files, Open, kind, rights, size},
 };
 
 /// Every server takes this much at once.
 const PIECE: usize = 32 * 1024;
 const PIECES_AT_ONCE: usize = 16;
-const DELETIONS_AT_ONCE: usize = 8;
-/// More than WordPress with many plugins has.
-const MOST_DELETED: usize = 100_000;
 /// Tidying up must not hold up the answer when the server is gone.
 const TIDY_LIMIT: Duration = Duration::from_secs(10);
 const START_OF_TEMPORARY: &str = ".wpkeep-";
@@ -97,14 +97,6 @@ pub enum Expected<'a> {
     Version(&'a str),
     /// Anything, because the user agreed to replace it.
     Any,
-}
-
-/// One thing in a folder that is about to go.
-struct Doomed {
-    place: SftpString,
-    path: Vec<u8>,
-    kind: FileKind,
-    rights: Option<u32>,
 }
 
 impl Changes {
@@ -182,7 +174,7 @@ impl Changes {
 
         // The upload can have taken hours.
         self.check_folder(&spot).await?;
-        let now = self.look(&spot.place).await?;
+        let now = self.files.look(&spot.place).await?;
         let is_same = match (&spot.about, &now) {
             (None, None) => true,
             (Some(then), Some(now)) => {
@@ -277,7 +269,11 @@ impl Changes {
         let opened = session.open(temporary.place.clone(), flags, private).await;
         let handle = opened.map_err(|error| changing_error(&error))?.handle;
         let open = Open::new(session.clone(), handle);
-        let created = self.look(&temporary.place).await?.ok_or_else(is_changed)?;
+        let created = self
+            .files
+            .look(&temporary.place)
+            .await?
+            .ok_or_else(is_changed)?;
         self.set_owner(spot, temporary, &created).await?;
 
         let (hash, bytes) = self.write(&open, source).await?;
@@ -287,7 +283,11 @@ impl Changes {
         }
         open.close().await.map_err(|error| changing_error(&error))?;
 
-        let written = self.look(&temporary.place).await?.ok_or_else(is_changed)?;
+        let written = self
+            .files
+            .look(&temporary.place)
+            .await?
+            .ok_or_else(is_changed)?;
         let is_whole = written.size == Some(bytes)
             && (bytes > LARGEST_TEXT as u64 || self.hash_of(&temporary.place).await? == hash);
         if !is_whole {
@@ -367,7 +367,11 @@ impl Changes {
             ..FileAttributes::empty()
         };
         self.set(temporary, owner).await?;
-        let now = self.look(&temporary.place).await?.ok_or_else(is_changed)?;
+        let now = self
+            .files
+            .look(&temporary.place)
+            .await?
+            .ok_or_else(is_changed)?;
         let rights = spot.rights().unwrap_or(0);
         // Another group is harmless if it may do the same as everybody.
         if differs(old.gid, now.gid) && (rights >> 3) & 7 != rights & 7 {
@@ -384,7 +388,7 @@ impl Changes {
         let wanted = match &spot.about {
             Some(_) => spot.rights(),
             None => {
-                let folder = self.look(&spot.folder).await?;
+                let folder = self.files.look(&spot.folder).await?;
                 let rights = folder.and_then(|about| about.permissions);
                 // Never open to changes by everybody.
                 rights.map(|rights| (rights & 0o664) | 0o600)
@@ -396,7 +400,11 @@ impl Changes {
             ..FileAttributes::empty()
         };
         self.set(temporary, rights).await?;
-        let now = self.look(&temporary.place).await?.ok_or_else(is_changed)?;
+        let now = self
+            .files
+            .look(&temporary.place)
+            .await?
+            .ok_or_else(is_changed)?;
         if now
             .permissions
             .is_some_and(|now| (now ^ wanted) & RIGHTS != 0)
@@ -467,7 +475,7 @@ impl Changes {
     /// Never replaces anything.
     async fn rename(&self, from: &SftpString, to: &SftpString) -> Result<()> {
         // Most servers refuse to replace a file here, but not all.
-        if self.look(to).await?.is_some() {
+        if self.files.look(to).await?.is_some() {
             return Err(is_taken());
         }
         let session = &self.files.session;
@@ -475,7 +483,7 @@ impl Changes {
             Ok(_) => Ok(()),
             Err(error) => {
                 let error = may_have_changed(&error);
-                if error.effect == Effect::None && self.look(to).await?.is_some() {
+                if error.effect == Effect::None && self.files.look(to).await?.is_some() {
                     return Err(is_taken());
                 }
                 Err(error)
@@ -533,7 +541,7 @@ impl Changes {
                 return Err(is_gone());
             }
             self.context.step("Looking at what will be deleted.");
-            let (doomed, bytes) = self.walk(&spot).await?;
+            let (doomed, bytes) = walk(&self.files, &spot.place, spot.about.as_ref()).await?;
             if !without_copy {
                 if bytes > LARGEST_COPY {
                     return Err(is_too_large_to_keep());
@@ -544,7 +552,7 @@ impl Changes {
             Ok(doomed)
         };
         let outcome = match self.context.limit(Effect::None, prepare).await {
-            Ok(doomed) => self.remove_all(doomed).await,
+            Ok(doomed) => remove_all(&self.files, &self.context, doomed).await,
             Err(error) => Err(error),
         };
         match outcome {
@@ -556,52 +564,6 @@ impl Changes {
                 Err(error)
             }
         }
-    }
-
-    /// Everything that has to go, with each folder before what is in it, and
-    /// how many bytes the files have. Links are never followed.
-    async fn walk(&self, spot: &Spot) -> Result<(Vec<Doomed>, u64)> {
-        let mut doomed = vec![Doomed {
-            place: spot.place.clone(),
-            path: Vec::new(),
-            kind: spot.kind().unwrap_or(FileKind::Other),
-            rights: spot.rights(),
-        }];
-        let mut bytes = spot.size();
-        let mut at = 0;
-        while let Some(folder) = doomed.get(at) {
-            at += 1;
-            if folder.kind != FileKind::Folder {
-                continue;
-            }
-            let (place, path) = (folder.place.clone(), folder.path.clone());
-            let (found, _) = self.files.read_folder(&place, MOST_DELETED).await?;
-            for (name, mut about) in found {
-                let place = place.join(&name);
-                if about.permissions.is_none() {
-                    // Without its kind, a link could look like a folder.
-                    about = self.look(&place).await?.unwrap_or(about);
-                }
-                let separator: &[u8] = if path.is_empty() { b"" } else { b"/" };
-                let kind = kind(&about);
-                if kind == FileKind::File {
-                    bytes += about.size.unwrap_or(0);
-                }
-                doomed.push(Doomed {
-                    place,
-                    path: [&path, separator, name.as_bytes()].concat(),
-                    kind,
-                    rights: about.permissions.map(|rights| rights & 0o7777),
-                });
-            }
-            if doomed.len() > MOST_DELETED {
-                return Err(WpKeepError::harmless(
-                    ErrorCode::InvalidInput,
-                    "This folder holds more than 100,000 files. Delete the folders in it one by one.",
-                ));
-            }
-        }
-        Ok((doomed, bytes))
     }
 
     async fn keep_deleted(&self, spot: &Spot, doomed: &[Doomed], bytes: u64) -> Result<OldFilesId> {
@@ -654,73 +616,6 @@ impl Changes {
         copy.keep().await
     }
 
-    /// Goes from the innermost folder outwards. Only links themselves are
-    /// removed.
-    async fn remove_all(&self, doomed: Vec<Doomed>) -> Result<()> {
-        self.context.step("Deleting.");
-        let mut removed = 0_usize;
-        let outcome = self.remove_each(&doomed, &mut removed).await;
-        outcome.map_err(|mut error| {
-            if removed > 0 && error.effect == Effect::None {
-                error.effect = Effect::Partial;
-                if error.code != ErrorCode::Cancelled {
-                    error.code = ErrorCode::PartialFailure;
-                }
-                "Only a part of it was deleted. The rest is still there."
-                    .clone_into(&mut error.message);
-            }
-            error
-        })
-    }
-
-    async fn remove_each(&self, doomed: &[Doomed], removed: &mut usize) -> Result<()> {
-        let mut rest = doomed;
-        while let Some(last) = rest.last() {
-            if self.context.cancel.is_cancelled() {
-                return Err(WpKeepError::harmless(
-                    ErrorCode::Cancelled,
-                    "This was cancelled.",
-                ));
-            }
-            if last.kind == FileKind::Folder {
-                gone(self.files.session.rmdir(last.place.clone()).await)?;
-                *removed += 1;
-                rest = &rest[..rest.len() - 1];
-                continue;
-            }
-            // Neighbours in the list are in the same folder, up to the next
-            // folder.
-            let folder = last.folder();
-            let start = rest
-                .iter()
-                .rposition(|one| one.kind == FileKind::Folder || one.folder() != folder)
-                .map_or(0, |at| at + 1);
-            let (before, files) = rest.split_at(start);
-            // Someone could have put a link in the place of the folder.
-            if let Some(folder) = folder {
-                self.check_real(&SftpString::from(folder)).await?;
-            }
-            let places: Vec<_> = files.iter().map(|file| file.place.clone()).collect();
-            let mut answers = stream::iter(places)
-                .map(|place| self.files.session.remove(place))
-                .buffer_unordered(DELETIONS_AT_ONCE);
-            let mut problem = Ok(());
-            while let Some(answer) = answers.next().await {
-                match gone(answer) {
-                    Ok(()) => *removed += 1,
-                    // The worst counts, because it says what is still certain.
-                    Err(error) if error.effect != Effect::None || problem.is_ok() => {
-                        problem = Err(error);
-                    }
-                    Err(_) => {}
-                }
-            }
-            problem?;
-            rest = before;
-        }
-        Ok(())
-    }
-
     /// Finds a place without following a link at its end.
     async fn spot(&self, path: &str) -> Result<Spot> {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -750,35 +645,16 @@ impl Changes {
             )
         })?;
         Ok(Spot {
-            about: self.look(&place).await?,
+            about: self.files.look(&place).await?,
             folder,
             place,
             path,
         })
     }
 
-    /// What is in a place, without following a link.
-    async fn look(&self, place: &SftpString) -> Result<Option<FileAttributes>> {
-        match self.files.session.lstat(place.clone()).await {
-            Ok(about) => Ok(Some(about.attrs)),
-            Err(error) if is_missing(&error) => Ok(None),
-            Err(error) => Err(reading_error(&error)),
-        }
-    }
-
     /// Whether the folder is still where it was, and no link by now.
     async fn check_folder(&self, spot: &Spot) -> Result<()> {
-        self.check_real(&spot.folder).await
-    }
-
-    async fn check_real(&self, folder: &SftpString) -> Result<()> {
-        let real = self.files.resolve(folder.clone()).await;
-        let real = real.map_err(|error| reading_error(&error))??;
-        if real == *folder {
-            Ok(())
-        } else {
-            Err(outside())
-        }
+        self.files.check_real(&spot.folder).await
     }
 
     /// Makes up a name next to `spot` and notes it, so that WPKeep can clean up
@@ -882,23 +758,11 @@ impl Spot {
     }
 
     fn size(&self) -> u64 {
-        match &self.about {
-            Some(about) if kind(about) == FileKind::File => about.size.unwrap_or(0),
-            _ => 0,
-        }
+        self.about.as_ref().map_or(0, size)
     }
 
     fn rights(&self) -> Option<u32> {
-        let rights = self.about.as_ref().and_then(|about| about.permissions);
-        rights.map(|rights| rights & 0o7777)
-    }
-}
-
-impl Doomed {
-    /// Nothing for the thing that the user chose.
-    fn folder(&self) -> Option<&[u8]> {
-        let at = self.place.iter().rposition(|byte| *byte == b'/')?;
-        (!self.path.is_empty()).then(|| &self.place[..at])
+        self.about.as_ref().and_then(rights)
     }
 }
 
@@ -915,24 +779,6 @@ fn temporary_name(path: &str) -> String {
             format!("{START_OF_TEMPORARY}{random}.{ending}")
         }
         _ => format!("{START_OF_TEMPORARY}{random}.part"),
-    }
-}
-
-/// For a request that changes the site. If its answer never came, nobody knows
-/// whether it was carried out.
-fn may_have_changed(error: &Error) -> WpKeepError {
-    let mut translated = changing_error(error);
-    if !is_answer(error) {
-        translated.effect = Effect::Unknown;
-    }
-    translated
-}
-
-/// Something that is gone already counts as removed.
-fn gone<T>(answer: Result<T, Error>) -> Result<()> {
-    match answer {
-        Err(error) if !is_missing(&error) => Err(may_have_changed(&error)),
-        _ => Ok(()),
     }
 }
 

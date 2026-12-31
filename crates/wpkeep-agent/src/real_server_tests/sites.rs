@@ -5,6 +5,7 @@ use wpkeep_core::{
     contracts::{AgentBundle, Environment},
 };
 use wpkeep_infra::{Database, EncryptedCredentials};
+use wpkeep_sftp::SftpAdapter;
 use wpkeep_testkit::FakeVault;
 
 use super::*;
@@ -38,6 +39,7 @@ impl App {
             authentication: credentials.clone(),
             adapters: vec![
                 Arc::new(SshAdapter::new(host_keys.clone())),
+                Arc::new(SftpAdapter::new(host_keys.clone())),
                 Arc::new(AgentAdapter::new(target.client.clone())),
             ],
         });
@@ -245,15 +247,8 @@ async fn new_keys(app: &App, name: &str) {
     app.read().await.unwrap();
 }
 
-#[tokio::test]
-#[ignore = "needs tests/server/run.sh"]
-async fn real_server_works_with_the_app_over_ssh() {
-    let targets = targets();
-    let target = targets.iter().find(|t| t.name == "apache/8.1").unwrap();
-    let app = App::new(target).await;
-    let without = app.agents.install(app.site, &target.site).await;
-    assert_eq!(without.unwrap_err().code, ErrorCode::InvalidInput);
-
+/// Logs in to the server with the files, as the user does.
+async fn log_in(app: &App, target: &Target, kind: AdapterKind) {
     let address: std::net::SocketAddr = env::var("WPKEEP_AGENT_SSH").unwrap().parse().unwrap();
     let settings = [
         ("host", address.ip().to_string()),
@@ -263,30 +258,49 @@ async fn real_server_works_with_the_app_over_ssh() {
     ];
     let settings = settings.map(|(name, value)| (name.to_owned(), value));
     let connections = &app.connections;
-    let ssh = connections
-        .add_profile(app.site, AdapterKind::SSH, settings.into())
+    let profile = connections
+        .add_profile(app.site, kind, settings.into())
         .await
         .unwrap()
         .id;
     let key = include_bytes!("../../../wpkeep-ssh/tests/keys/ed25519").to_vec();
     let key = wpkeep_ssh::unlock_key(&SecretBytes::new(key), None).unwrap();
     connections
-        .set_credential(ssh, CredentialKind::SshPrivateKey, key)
+        .set_credential(profile, CredentialKind::SshPrivateKey, key)
         .await
         .unwrap();
-    let first = connections.test_profile(ssh).await.unwrap_err();
+    let first = connections.test_profile(profile).await.unwrap_err();
     assert_eq!(first.code, ErrorCode::HostKeyUnknown);
     let server = ServerAddress::new(&address.ip().to_string(), address.port()).unwrap();
     let shown = app.host_keys.waiting(&server).unwrap().fingerprint;
     app.host_keys.accept(&server, &shown).await.unwrap();
-    connections.test_profile(ssh).await.unwrap();
+    connections.test_profile(profile).await.unwrap();
+}
 
-    // The site that SSH found, and the one that the agent finds, are the same.
+/// WPKeep puts the agent there itself, and pairs it.
+async fn install_and_pair(app: &App, target: &Target) -> std::path::PathBuf {
     app.agents.install(app.site, &target.site).await.unwrap();
     let found = app.agents.check(app.id()).await.unwrap();
     assert_eq!(found.instead_of, None);
     app.agents.confirm(app.id()).await.unwrap();
     assert!(!app.read().await.unwrap().plugins.is_empty());
+    let folder = app.agents.about(app.id()).await.unwrap().folder;
+    Path::new(&target.files).join(folder)
+}
+
+#[tokio::test]
+#[ignore = "needs tests/server/run.sh"]
+async fn real_server_works_with_the_app_over_ssh() {
+    let targets = targets();
+    let target = targets.iter().find(|t| t.name == "apache/8.1").unwrap();
+    let app = App::new(target).await;
+    let without = app.agents.install(app.site, &target.site).await;
+    assert_eq!(without.unwrap_err().code, ErrorCode::InvalidInput);
+
+    log_in(&app, target, AdapterKind::SSH).await;
+    // The site that SSH found, and the one that the agent finds, are the same.
+    let folder = install_and_pair(&app, target).await;
+    let connections = &app.connections;
     let known = connections.site(app.site).unwrap().site.identity.unwrap();
     app.agents.accept_site(app.id(), &known).await.unwrap();
     let other = wpkeep_core::contracts::InstallationIdentity {
@@ -297,10 +311,37 @@ async fn real_server_works_with_the_app_over_ssh() {
     assert_eq!(refused.unwrap_err().code, ErrorCode::IdentityMismatch);
 
     // The agent can't be reached over HTTPS and so can't delete itself. SSH can.
-    let folder = Path::new(&target.files).join(app.agents.about(app.id()).await.unwrap().folder);
     app.lose_reach(target).await;
     let removed = app.agents.remove(app.id(), false).await.unwrap();
     assert!(removed.is_gone && !folder.exists());
+    assert_eq!(removed.may_be_left, None);
+}
+
+/// From a login that only transfers files to a paired agent, and back.
+#[tokio::test]
+#[ignore = "needs tests/server/run.sh"]
+async fn real_server_works_with_the_app_over_sftp() {
+    let targets = targets();
+    for name in ["apache/8.3", "nginx/8.1"] {
+        let target = targets.iter().find(|t| t.name == name).unwrap();
+        let app = App::new(target).await;
+        log_in(&app, target, AdapterKind::SFTP).await;
+        let folder = install_and_pair(&app, target).await;
+        assert!(folder.join("config.php").exists());
+        let removed = app.agents.remove(app.id(), false).await.unwrap();
+        assert!(removed.is_gone && !folder.exists(), "{name}");
+        // The agent did it all by itself.
+        assert_eq!(removed.may_be_left, None, "{name}");
+
+        let folder = install_and_pair(&app, target).await;
+        app.lose_reach(target).await;
+        let removed = app.agents.remove(app.id(), false).await.unwrap();
+        assert!(removed.is_gone && !folder.exists(), "{name}");
+        // SFTP stays in the site's folder, and the user hears about the rest.
+        let beside = folder.with_file_name("").join("..");
+        let left = beside.join(removed.may_be_left.unwrap());
+        assert_eq!(left.exists(), name.starts_with("nginx"), "{name}");
+    }
 }
 
 #[tokio::test]

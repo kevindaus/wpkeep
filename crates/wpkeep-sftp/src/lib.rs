@@ -2,8 +2,10 @@
 //! command ever runs on the server.
 
 mod adapter;
+mod agent;
 mod changes;
 mod config_file;
+mod deletion;
 mod errors;
 mod files;
 mod finder;

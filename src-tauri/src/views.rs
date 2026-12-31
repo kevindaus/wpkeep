@@ -217,11 +217,17 @@ pub struct AgentRemovedView {
     pub folder: String,
     /// If not, the user has to delete the folder.
     pub is_gone: bool,
+    /// A folder beside the website that WPKeep couldn't look for.
+    pub may_be_left: Option<String>,
 }
 
 impl From<Removal> for AgentRemovedView {
-    fn from(Removal { folder, is_gone }: Removal) -> Self {
-        Self { folder, is_gone }
+    fn from(removal: Removal) -> Self {
+        Self {
+            folder: removal.folder,
+            is_gone: removal.is_gone,
+            may_be_left: removal.may_be_left,
+        }
     }
 }
 

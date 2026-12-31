@@ -14,10 +14,10 @@ use tokio::sync::Semaphore;
 use wpkeep_core::{
     connections::HostKeys,
     contracts::{
-        Adapter, AdapterKind, AdapterSession, Authentication, CapabilityId, CapabilityReport,
-        CapabilityState, ConnectionProfile, Effect, ErrorCode, FileSource, IdentityStrength,
-        InstallationIdentity, Operation, OperationId, Progress, Result, RunContext, Validate,
-        WpKeepError,
+        Adapter, AdapterKind, AdapterSession, AgentInstaller, Authentication, CapabilityId,
+        CapabilityReport, CapabilityState, ConnectionProfile, Effect, ErrorCode, FileSource,
+        IdentityStrength, InstallationIdentity, Operation, OperationId, Progress, Result,
+        RunContext, Validate, WpKeepError,
     },
     operations::{
         FilePath, FileText, FilesChangeOutput, FilesDelete, FilesDeleteInput, FilesDeleteOutput,
@@ -30,6 +30,7 @@ use wpkeep_ssh::SshConnection;
 
 use crate::{
     SftpSettings,
+    agent::SftpInstaller,
     changes::{Changes, Expected, InUse, is_root},
     config_file::{database_hash, hex},
     files::{Files, start},
@@ -114,12 +115,17 @@ impl Adapter for SftpAdapter {
                 };
                 context.step(format!("Opening {folder}."));
                 let files = Files::below(session, folder).await.map_err(as_a_setting)?;
+                let user_is_root = settings.to.user == "root";
                 Ok::<Box<dyn AdapterSession>, _>(Box::new(SftpSession {
+                    installer: SftpInstaller {
+                        files: files.clone(),
+                        refused: user_is_root.then_some(is_root),
+                    },
                     connection,
                     files,
                     handles: self.handles.clone(),
                     transfers: Semaphore::new(TRANSFERS_AT_ONCE),
-                    is_root: settings.to.user == "root",
+                    is_root: user_is_root,
                     in_use: self.in_use.clone(),
                 }))
             })
@@ -148,6 +154,7 @@ struct SftpSession {
     transfers: Semaphore,
     is_root: bool,
     in_use: InUse,
+    installer: SftpInstaller,
 }
 
 impl SftpSession {
@@ -399,6 +406,10 @@ impl AdapterSession for SftpSession {
             }
         };
         context.limit(Effect::None, run).await
+    }
+
+    fn installer(&self) -> Option<&dyn AgentInstaller> {
+        Some(&self.installer)
     }
 
     async fn close(&self) {
