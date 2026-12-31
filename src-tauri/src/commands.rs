@@ -120,7 +120,7 @@ pub async fn site_pause(app: State<'_, Started>, site: SiteId, paused: bool) -> 
 
 #[tauri::command]
 pub async fn site_remove(app: State<'_, Started>, site: SiteId) -> Answer {
-    Ok(app.backend()?.connections.remove_site(site).await?)
+    Ok(app.backend()?.remove_site(site).await?)
 }
 
 #[tauri::command]

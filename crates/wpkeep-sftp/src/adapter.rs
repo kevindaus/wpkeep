@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
@@ -15,19 +15,22 @@ use wpkeep_core::{
     connections::HostKeys,
     contracts::{
         Adapter, AdapterKind, AdapterSession, Authentication, CapabilityId, CapabilityReport,
-        CapabilityState, ConnectionProfile, Effect, ErrorCode, IdentityStrength,
+        CapabilityState, ConnectionProfile, Effect, ErrorCode, FileSource, IdentityStrength,
         InstallationIdentity, Operation, OperationId, Progress, Result, RunContext, Validate,
         WpKeepError,
     },
     operations::{
-        FilePath, FileText, FilesDownload, FilesDownloadOutput, FilesInfo, FilesInfoOutput,
-        FilesList, FilesListOutput, FilesRead, FilesReadPrivate, LARGEST_TEXT,
+        FilePath, FileText, FilesChangeOutput, FilesDelete, FilesDeleteInput, FilesDeleteOutput,
+        FilesDownload, FilesDownloadOutput, FilesInfo, FilesInfoOutput, FilesList, FilesListOutput,
+        FilesMakeFolder, FilesMove, FilesMoveInput, FilesRead, FilesReadPrivate, FilesUpload,
+        FilesUploadInput, FilesWrite, FilesWriteInput, LARGEST_TEXT,
     },
 };
 use wpkeep_ssh::SshConnection;
 
 use crate::{
     SftpSettings,
+    changes::{Changes, Expected, InUse, is_root},
     config_file::{database_hash, hex},
     files::{Files, start},
 };
@@ -37,10 +40,21 @@ const SETTINGS_FILE: &str = "wp-config.php";
 const TRANSFERS_AT_ONCE: usize = 2;
 const LARGEST_SETTINGS_FILE: usize = 256 * 1024;
 
+fn changes() -> [OperationId; 5] {
+    [
+        FilesWrite::ID,
+        FilesUpload::ID,
+        FilesMakeFolder::ID,
+        FilesMove::ID,
+        FilesDelete::ID,
+    ]
+}
+
 /// Works with the files of a site over SFTP.
 pub struct SftpAdapter {
     host_keys: Arc<HostKeys>,
     handles: BTreeSet<OperationId>,
+    in_use: InUse,
 }
 
 impl SftpAdapter {
@@ -54,7 +68,11 @@ impl SftpAdapter {
                 FilesRead::ID,
                 FilesReadPrivate::ID,
                 FilesDownload::ID,
-            ]),
+            ])
+            .into_iter()
+            .chain(changes())
+            .collect(),
+            in_use: InUse::default(),
         }
     }
 }
@@ -101,6 +119,8 @@ impl Adapter for SftpAdapter {
                     files,
                     handles: self.handles.clone(),
                     transfers: Semaphore::new(TRANSFERS_AT_ONCE),
+                    is_root: settings.to.user == "root",
+                    in_use: self.in_use.clone(),
                 }))
             })
             .await
@@ -126,6 +146,8 @@ struct SftpSession {
     handles: BTreeSet<OperationId>,
     /// Hosts limit how much one account may transfer at once.
     transfers: Semaphore,
+    is_root: bool,
+    in_use: InUse,
 }
 
 impl SftpSession {
@@ -185,6 +207,82 @@ impl SftpSession {
             bytes,
             hash: hex(hash.finalize()),
         })
+    }
+}
+
+/// A text from the interface, sent like a file.
+struct Text(Mutex<Option<Vec<u8>>>, u64);
+
+impl Text {
+    fn new(text: String) -> Self {
+        let size = text.len() as u64;
+        Self(Mutex::new(Some(text.into_bytes())), size)
+    }
+}
+
+#[async_trait]
+impl FileSource for Text {
+    fn size(&self) -> u64 {
+        self.1
+    }
+
+    async fn read(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.0.lock().ok().and_then(|mut text| text.take()))
+    }
+}
+
+impl SftpSession {
+    /// Stops by itself when the user cancels, so that nothing stays behind.
+    async fn change(
+        &self,
+        operation: &OperationId,
+        input: Value,
+        context: &RunContext,
+    ) -> Result<Value> {
+        if self.is_root {
+            return Err(is_root());
+        }
+        let changes = Changes {
+            files: self.files.clone(),
+            history: context.history.clone().ok_or_else(not_valid)?,
+            context: context.clone(),
+            in_use: self.in_use.clone(),
+        };
+        if *operation == FilesWrite::ID {
+            let FilesWriteInput { path, text, opened } = checked(input)?;
+            let expected = opened
+                .as_deref()
+                .map_or(Expected::Nothing, Expected::Version);
+            let text = Text::new(text);
+            answer(changes.put(&path, &text, expected, false).await?)
+        } else if *operation == FilesUpload::ID {
+            let wanted: FilesUploadInput = checked(input)?;
+            let source = context.upload.as_deref().ok_or_else(not_valid)?;
+            let turn = async { Ok(self.transfers.acquire().await) };
+            let _turn = context.limit(Effect::None, turn).await?;
+            let expected = if wanted.replace {
+                Expected::Any
+            } else {
+                Expected::Nothing
+            };
+            let put = changes.put(&wanted.path, source, expected, wanted.without_copy);
+            answer(put.await?)
+        } else if *operation == FilesMakeFolder::ID {
+            let FilePath { path } = checked(input)?;
+            if path.is_empty() {
+                return Err(not_valid());
+            }
+            changes.make_folder(&path).await?;
+            answer(FilesChangeOutput {})
+        } else if *operation == FilesMove::ID {
+            let FilesMoveInput { from, to } = checked(input)?;
+            changes.move_to(&from, &to).await?;
+            answer(FilesChangeOutput {})
+        } else {
+            let FilesDeleteInput { path, without_copy } = checked(input)?;
+            let old = changes.delete(&path, without_copy).await?;
+            answer(FilesDeleteOutput { old })
+        }
     }
 }
 
@@ -255,7 +353,9 @@ impl AdapterSession for SftpSession {
         operations
             .iter()
             .map(|operation| {
-                let (state, reason) = if self.handles.contains(operation) {
+                let (state, reason) = if self.is_root && changes().contains(operation) {
+                    (CapabilityState::Denied, Some(is_root().message))
+                } else if self.handles.contains(operation) {
                     (state, reason.clone())
                 } else {
                     (CapabilityState::Unsupported, Some(NOT_POSSIBLE.to_owned()))
@@ -278,6 +378,9 @@ impl AdapterSession for SftpSession {
         input: Value,
         context: &RunContext,
     ) -> Result<Value> {
+        if changes().contains(operation) {
+            return self.change(operation, input, context).await;
+        }
         let run = async {
             if *operation == FilesList::ID {
                 let (entries, has_more) = self.files.list(&path(input)?).await?;
@@ -326,13 +429,13 @@ fn not_valid() -> WpKeepError {
 
 /// Checked here again, because everything depends on it.
 fn path(input: Value) -> Result<String> {
-    let wanted: FilePath = question(input)?;
-    wanted.validate().map_err(|_| not_valid())?;
-    Ok(wanted.path)
+    checked::<FilePath>(input).map(|wanted| wanted.path)
 }
 
-fn question<T: DeserializeOwned>(input: Value) -> Result<T> {
-    serde_json::from_value(input).map_err(|_| not_valid())
+fn checked<T: DeserializeOwned + Validate>(input: Value) -> Result<T> {
+    let wanted: T = serde_json::from_value(input).map_err(|_| not_valid())?;
+    wanted.validate().map_err(|_| not_valid())?;
+    Ok(wanted)
 }
 
 fn answer(output: impl Serialize) -> Result<Value> {

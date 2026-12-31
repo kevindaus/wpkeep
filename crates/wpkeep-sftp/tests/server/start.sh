@@ -20,6 +20,8 @@ User proftpd
 Group nogroup
 Port 23
 RequireValidShell off
+# ProFTPD 1.3.8 runs out of memory when it reads them in some containers.
+FSOptions IgnoreExtendedAttributes
 DefaultRoot /srv/jail
 SFTPEngine on
 SFTPHostKey /etc/ssh/ssh_host_ed25519_key

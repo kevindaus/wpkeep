@@ -77,6 +77,7 @@ const problems: Partial<Record<ErrorCode, string>> = {
   AGENT_INCOMPATIBLE: "The agent and this version of WPKeep don't fit together. Update both.",
   RATE_LIMITED: "The site gets too many requests. Try again in a minute.",
   FILESYSTEM_ERROR: "The server couldn't read or write the site's files.",
+  FILE_CHANGED: "Someone else changed the files meanwhile.",
   NO_ADAPTER: "This version of WPKeep can't use this kind of connection.",
 };
 

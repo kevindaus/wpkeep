@@ -26,12 +26,22 @@ ln -s ../../outside "$site/out"
 ln -s ../../outside/secret.txt "$site/secret"
 ln -s wp-content/uploads "$site/media"
 ln -s nowhere "$site/gone"
+# One for each server, because the test deletes it.
+ln -s nowhere "$site/wp-content/spare1"
+ln -s nowhere "$site/wp-content/spare2"
 : >"$site/wp-content/uploads/$(printf 'caf\351').txt"
 : >"$site/wp-content/uploads/it's \"é\" 日本.txt"
 touch "$site"/wp-content/cache/{1..3000}
 head -c 100000000 /dev/urandom >"$site/wp-content/uploads/video.mp4"
 (cd "$site/wp-content/uploads" && sha256sum video.mp4 | head -c 64 >../video.hash)
 chown -R -h site: "$jail/www"
+# The web server reads one file through its group, and owns another.
+groupadd web
+usermod --append --groups web site
+echo '<?php // old' | tee "$site/index.php" >"$site/foreign.php"
+chown site:web "$site/index.php"
+chmod 640 "$site/index.php"
+chown www-data: "$site/foreign.php"
 mkdir "$site/wp-content/private"
 chmod 700 "$site/wp-content/private"
 chmod 640 "$site/wp-config.php"

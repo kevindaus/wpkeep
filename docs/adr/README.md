@@ -31,3 +31,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 27. [The agent in the app](0027-agent-in-the-app.md)
 28. [Work with files over SFTP, inside the site's folder only](0028-sftp.md)
 29. [Ask before showing files with secrets](0029-reading-files.md)
+30. [Change files so that a cut connection does no harm](0030-changing-files.md)

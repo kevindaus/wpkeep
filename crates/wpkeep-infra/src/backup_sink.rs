@@ -20,7 +20,7 @@ use crate::{
 
 /// WPKeep never fills the disk up to here, because the computer needs some
 /// room for itself.
-const LEAVE_FREE: u64 = 512 * 1024 * 1024;
+pub(crate) const LEAVE_FREE: u64 = 512 * 1024 * 1024;
 const LOOK_AGAIN_AFTER: u64 = 64 * 1024 * 1024;
 /// Enough to keep the disk busy, and little enough for memory.
 const WAITING_PIECES: usize = 32;

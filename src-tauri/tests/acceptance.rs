@@ -14,7 +14,7 @@ use wpkeep_core::{
     connections::SiteDetails,
     contracts::{
         Adapter, AdapterKind, BackupPart, ConnectionStatus, CredentialKind, Environment, ErrorCode,
-        Operation, ProfileId, SecretBytes, SiteId, VaultStatus,
+        FileChange, OldFiles, Operation, ProfileId, SecretBytes, SiteId, VaultStatus,
     },
     operations::{
         BackupSchedule, BackupScope, BackupSettings, PluginsDeactivate, PluginsList, SiteBackup,
@@ -152,7 +152,26 @@ async fn two_sites_survive_a_restart_and_removing_one_leaves_the_other() {
     assert_eq!(php_version(&app, a).await.as_deref(), Ok("ssh"));
     assert_eq!(php_version(&app, b).await.as_deref(), Ok("agent"));
 
-    app.connections.remove_site(a).await.unwrap();
+    let mut old_files = Vec::new();
+    for site in [a, b] {
+        let about = OldFiles {
+            path: "index.php".to_owned(),
+            change: FileChange::Replaced,
+        };
+        let copy = app.old_files.of(site).begin(about, 1).await.unwrap();
+        let id = copy.keep().await.unwrap();
+        old_files.push(
+            computer
+                .folder
+                .path()
+                .join("old-files")
+                .join(id.to_string()),
+        );
+    }
+
+    app.remove_site(a).await.unwrap();
+    assert!(!old_files[0].exists());
+    assert!(old_files[1].exists());
     assert!(!computer.vault.contains(a));
     assert!(computer.vault.contains(b));
     assert_eq!(php_version(&app, b).await.as_deref(), Ok("agent"));

@@ -28,12 +28,12 @@ use wpkeep_core::{
         SiteId, VaultStatus, WpKeepError,
     },
     operations::{
-        Dispatcher, FilePath, FilesDownload, PluginsList, Registry, SiteCheck, SystemInfo,
-        ThemesList,
+        Dispatcher, FilePath, FileSaved, FilesDownload, FilesUpload, FilesUploadInput, PluginsList,
+        Registry, SiteCheck, SystemInfo, ThemesList,
     },
 };
 use wpkeep_infra::{
-    Database, EncryptedCredentials, OsVault, PassphraseVault, SavedAnswer, StartedBy,
+    Database, EncryptedCredentials, OldFilesStore, OsVault, PassphraseVault, SavedAnswer, StartedBy,
 };
 
 use wpkeep_sftp::{FoundFolder, find_sites};
@@ -42,11 +42,13 @@ use wpkeep_ssh::{Destination, unlock_key};
 use crate::{
     backups::Backups,
     download::Download,
+    upload::Upload,
     uptime::{Pace, Uptime},
     views::{HostKeyView, OtherSiteView, SoftwareView, VaultView},
 };
 
 const LOOK_AT_SCHEDULE_EVERY: Duration = Duration::from_secs(60);
+const TIDY_OLD_FILES_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Includes logging in.
 const LOOK_FOR_SITES: Duration = Duration::from_secs(60);
 /// Larger than any private key.
@@ -63,6 +65,7 @@ pub struct Backend {
     credentials: Arc<EncryptedCredentials>,
     dispatcher: Arc<Dispatcher>,
     database: Database,
+    pub old_files: OldFilesStore,
     vault: Arc<dyn CredentialVault>,
     /// Set when the passphrase vault is in use.
     passphrase: Option<Arc<PassphraseVault>>,
@@ -235,8 +238,14 @@ impl Backend {
             database.clone(),
             credentials.clone(),
         );
+        let old_files = OldFilesStore::open(
+            folder.join("old-files"),
+            database.clone(),
+            credentials.clone(),
+        );
         Ok(Self {
             credentials,
+            old_files: old_files.await,
             backups: Arc::new(backups.await?),
             uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
             dispatcher,
@@ -455,6 +464,7 @@ impl Backend {
         let connection = self.dispatcher.connection(site)?;
         let options = ExecuteOptions {
             confirmation,
+            history: Some(self.old_files.of(site)),
             ..ExecuteOptions::default()
         };
         self.running()
@@ -515,12 +525,17 @@ impl Backend {
     /// missed, because it didn't run, starts now.
     pub async fn keep_to_the_schedule(self: Arc<Self>) {
         let mut ended = self.backups.outcomes();
+        let mut tidied = Instant::now();
         loop {
             // An app update waits for nothing new to start.
             if let Ok(_active) = self.activity.try_read()
                 && let Err(error) = self.backups.start_due(&ZonedDateTime::now()).await
             {
                 tracing::warn!(code = ?error.code, "scheduled backups could not start");
+            }
+            if tidied.elapsed() >= TIDY_OLD_FILES_EVERY {
+                self.old_files.remove_old().await;
+                tidied = Instant::now();
             }
             tokio::select! {
                 () = tokio::time::sleep(LOOK_AT_SCHEDULE_EVERY) => {}
@@ -570,6 +585,38 @@ impl Backend {
         self.running().remove(&request);
         outcome.result?;
         file.finish()
+    }
+
+    /// Copies one file of this computer to a site. `request` is for
+    /// [`Self::cancel`].
+    pub async fn upload_file(
+        &self,
+        request: String,
+        site: SiteId,
+        input: FilesUploadInput,
+        file: &Path,
+        confirmation: Option<ConfirmationToken>,
+    ) -> Result<FileSaved> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        let connection = self.dispatcher.connection(site)?;
+        let options = ExecuteOptions {
+            confirmation,
+            upload: Some(Arc::new(Upload::from(file)?)),
+            history: Some(self.old_files.of(site)),
+            ..ExecuteOptions::default()
+        };
+        self.running()
+            .insert(request.clone(), options.cancel.clone());
+        let outcome = connection.execute::<FilesUpload>(input, options).await;
+        self.running().remove(&request);
+        outcome.result
+    }
+
+    /// Removes a site from WPKeep. The site itself stays as it is.
+    pub async fn remove_site(&self, site: SiteId) -> Result<()> {
+        self.connections.remove_site(site).await?;
+        self.old_files.remove_old().await;
+        Ok(())
     }
 
     /// Does nothing when the operation has already finished.

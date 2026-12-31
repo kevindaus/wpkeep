@@ -1,8 +1,9 @@
-use std::{pin::pin, sync::Arc};
+use std::{ops::Deref, pin::pin, sync::Arc};
 
 use futures_util::{Stream, StreamExt, future::try_join_all, stream};
 use russh_sftp::{
     client::{Config, RawSftpSession, error::Error},
+    extensions::{FSYNC, POSIX_RENAME},
     protocol::{FileAttributes, FileMode, OpenFlags, SftpHandle, SftpString, StatusCode},
 };
 use wpkeep_core::{
@@ -22,24 +23,41 @@ const MOST_LINKS: usize = 500;
 const PIECE: u64 = 32 * 1024;
 const PIECES_AT_ONCE: usize = 16;
 
+/// SFTP on one connection, and what this server can do beyond the basics.
+pub struct Server {
+    session: RawSftpSession,
+    /// Puts one file in the place of another in a single step.
+    pub can_switch: bool,
+    /// Writes a file to the disk before it goes on.
+    pub can_sync: bool,
+}
+
+impl Deref for Server {
+    type Target = RawSftpSession;
+
+    fn deref(&self) -> &RawSftpSession {
+        &self.session
+    }
+}
+
 /// The files below one folder of a server. Nothing outside it can be reached,
 /// also not through links.
 #[derive(Clone)]
 pub struct Files {
-    session: Arc<RawSftpSession>,
+    pub(crate) session: Arc<Server>,
     /// Without links in it, as the server itself gave it.
-    root: SftpString,
+    pub(crate) root: SftpString,
 }
 
 /// Starts SFTP on a connection that has logged in.
-pub async fn start(connection: &SshConnection) -> Result<Arc<RawSftpSession>> {
+pub async fn start(connection: &SshConnection) -> Result<Arc<Server>> {
     let stream = connection.open_sftp().await?;
     let config = Config {
         request_timeout_secs: ANSWER_LIMIT_SECONDS,
         ..Config::default()
     };
     let session = RawSftpSession::new_with_config(stream, config);
-    session.init().await.map_err(|error| {
+    let version = session.init().await.map_err(|error| {
         if connection.is_closed() {
             return lost();
         }
@@ -49,12 +67,17 @@ pub async fn start(connection: &SshConnection) -> Result<Arc<RawSftpSession>> {
             "The login works, but the server's SFTP doesn't. A login file that prints text can cause this. Ask your host.",
         )
     })?;
-    Ok(Arc::new(session))
+    let offers = |name| version.extensions.contains_key(name);
+    Ok(Arc::new(Server {
+        session,
+        can_switch: offers(POSIX_RENAME),
+        can_sync: offers(FSYNC),
+    }))
 }
 
 impl Files {
     /// `folder` may be a link itself, because hosts often move sites that way.
-    pub async fn below(session: Arc<RawSftpSession>, folder: &str) -> Result<Self> {
+    pub async fn below(session: Arc<Server>, folder: &str) -> Result<Self> {
         let root = real_path(&session, SftpString::from(folder))
             .await
             .map_err(|error| reading_error(&error))?;
@@ -77,7 +100,7 @@ impl Files {
     /// What is in a folder, and whether there is more than that.
     pub async fn list(&self, path: &str) -> Result<(Vec<FileEntry>, bool)> {
         let folder = self.follow(path).await?;
-        let (found, has_more) = self.read_folder(&folder).await?;
+        let (found, has_more) = self.read_folder(&folder, MOST_ENTRIES).await?;
         let mut links = 0;
         let questions = found.into_iter().map(|(name, about)| {
             links += usize::from(kind(&about) == FileKind::Link);
@@ -121,7 +144,12 @@ impl Files {
 
     /// Finds a file and opens it. A link is followed inside the site's folder.
     pub async fn open(&self, path: &str) -> Result<OpenFile> {
-        let place = self.follow(path).await?;
+        self.open_at(self.follow(path).await?).await
+    }
+
+    /// `place` must have come from [`Self::follow`] or from inside a folder
+    /// that did.
+    pub(crate) async fn open_at(&self, place: SftpString) -> Result<OpenFile> {
         let about = self.session.stat(place.clone()).await;
         let about = about.map_err(|error| reading_error(&error))?.attrs;
         // Opening a pipe would wait forever.
@@ -151,21 +179,21 @@ impl Files {
     }
 
     /// Where a path really is, once every link is followed.
-    async fn follow(&self, path: &str) -> Result<SftpString> {
+    pub(crate) async fn follow(&self, path: &str) -> Result<SftpString> {
         self.locate(path)
             .await
             .map_err(|error| reading_error(&error))?
     }
 
     /// The outer error comes from the server, and the inner one from WPKeep.
-    async fn locate(&self, path: &str) -> Result<Result<SftpString>, Error> {
+    pub(crate) async fn locate(&self, path: &str) -> Result<Result<SftpString>, Error> {
         if path.is_empty() {
             return Ok(Ok(self.root.clone()));
         }
         self.resolve(self.root.join(path)).await
     }
 
-    async fn resolve(&self, place: SftpString) -> Result<Result<SftpString>, Error> {
+    pub(crate) async fn resolve(&self, place: SftpString) -> Result<Result<SftpString>, Error> {
         let real = real_path(&self.session, place).await?;
         let Some(below) = self.below_root(&real) else {
             return Ok(Err(outside()));
@@ -191,7 +219,7 @@ impl Files {
     }
 
     /// The part of a path after the root, or nothing if it is elsewhere.
-    fn below_root<'a>(&self, real: &'a [u8]) -> Option<&'a [u8]> {
+    pub(crate) fn below_root<'a>(&self, real: &'a [u8]) -> Option<&'a [u8]> {
         let rest = real.strip_prefix(self.root.as_bytes())?;
         let at_a_border = rest.is_empty() || rest[0] == b'/' || self.root.ends_with(b"/");
         at_a_border.then_some(rest)
@@ -202,9 +230,11 @@ impl Files {
         Ok(kind(&about.map_err(|error| reading_error(&error))?.attrs))
     }
 
-    async fn read_folder(
+    /// At most `most` names, and whether there are more.
+    pub(crate) async fn read_folder(
         &self,
         folder: &SftpString,
+        most: usize,
     ) -> Result<(Vec<(SftpString, FileAttributes)>, bool)> {
         let handle = self
             .session
@@ -227,8 +257,8 @@ impl Files {
                 }
                 Err(error) => return Err(reading_error(&error)),
             }
-            if found.len() > MOST_ENTRIES {
-                found.truncate(MOST_ENTRIES);
+            if found.len() > most {
+                found.truncate(most);
                 return Ok((found, true));
             }
         }
@@ -299,7 +329,7 @@ async fn real_path(session: &RawSftpSession, place: SftpString) -> Result<SftpSt
         .ok_or(Error::UnexpectedPacket)
 }
 
-fn kind(about: &FileAttributes) -> FileKind {
+pub(crate) fn kind(about: &FileAttributes) -> FileKind {
     // The type is a number in the upper bits, not a set of flags.
     match about.permissions.map(|bits| bits & 0o170_000) {
         Some(bits) if bits == FileMode::REG.bits() => FileKind::File,
@@ -348,7 +378,9 @@ impl OpenFile {
     }
 
     async fn piece(&self, from: u64, size: u64) -> Result<Vec<u8>> {
-        let Open { session, handle } = &self.open;
+        let Open {
+            session, handle, ..
+        } = &self.open;
         let mut piece = Vec::new();
         while (piece.len() as u64) < size {
             let have = piece.len() as u64;
@@ -371,19 +403,35 @@ impl OpenFile {
 
 /// Something open on the server. It is closed when dropped, also when the user
 /// cancels, because a server allows only so many.
-struct Open {
-    session: Arc<RawSftpSession>,
-    handle: SftpHandle,
+pub(crate) struct Open {
+    pub session: Arc<Server>,
+    pub handle: SftpHandle,
+    is_closed: bool,
 }
 
 impl Open {
-    fn new(session: Arc<RawSftpSession>, handle: SftpHandle) -> Self {
-        Self { session, handle }
+    pub fn new(session: Arc<Server>, handle: SftpHandle) -> Self {
+        Self {
+            session,
+            handle,
+            is_closed: false,
+        }
+    }
+
+    /// Waits until it is closed. For a new file, only this shows that all of
+    /// it was written.
+    pub async fn close(mut self) -> Result<(), Error> {
+        self.is_closed = true;
+        let handle = self.handle.clone();
+        self.session.close(handle).await.map(|_| ())
     }
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
+        if self.is_closed {
+            return;
+        }
         let (session, handle) = (self.session.clone(), self.handle.clone());
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {

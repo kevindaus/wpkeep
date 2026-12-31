@@ -55,6 +55,7 @@ impl Operation for SiteRestore {
         max_attempts: 1,
         safe_to_repeat: true,
     };
+    const STOPS_ITSELF: bool = true;
 
     fn requires() -> Vec<CapabilityId> {
         vec![CapabilityId::from_static("site.restore")]

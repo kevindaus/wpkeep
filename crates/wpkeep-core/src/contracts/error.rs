@@ -43,6 +43,8 @@ pub enum ErrorCode {
     WordpressError,
     WpCliFailed,
     FilesystemError,
+    /// The file isn't the one that the user saw, or its name is taken.
+    FileChanged,
     InvalidResponse,
     RateLimited,
 
@@ -101,6 +103,7 @@ impl ErrorCode {
             Self::WordpressError
             | Self::WpCliFailed
             | Self::FilesystemError
+            | Self::FileChanged
             | Self::InvalidResponse
             | Self::RateLimited => ErrorCategory::Remote,
             Self::PartialFailure | Self::OutcomeUnknown | Self::Cancelled => ErrorCategory::Outcome,
