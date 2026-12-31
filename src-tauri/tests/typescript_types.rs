@@ -14,13 +14,16 @@ use wpkeep::views::{
 };
 use wpkeep_core::{
     contracts::{
-        ConnectionStatus, CredentialKind, Environment, ErrorCode, ProfileState, UserAction,
+        ConnectionStatus, CredentialKind, Environment, ErrorCode, FileChange, ProfileState,
+        UserAction,
     },
     operations::{
-        BackupSchedule, BackupScope, BackupSettings, FileEntry, FileKind, FileLink, FileText,
-        FilesInfoOutput, FilesListOutput, LinkLeads, PhpSource, Plugin, PluginsActivateInput,
-        PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput,
-        SystemInfoOutput, Theme, ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
+        BackupSchedule, BackupScope, BackupSettings, FileEntry, FileKind, FileLink, FileSaved,
+        FileText, FilesDeleteInput, FilesDeleteOutput, FilesInfoOutput, FilesListOutput,
+        FilesMoveInput, FilesUploadInput, FilesWriteInput, LinkLeads, PhpSource, Plugin,
+        PluginsActivateInput, PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput,
+        SiteCheckOutput, SystemInfoOutput, Theme, ThemeState, ThemesActivateInput,
+        ThemesListOutput, UpdateInput,
     },
 };
 
@@ -69,6 +72,13 @@ fn generated_types_are_current() {
     check::<FileKind>();
     check::<FileLink>();
     check::<FileText>();
+    check::<FileChange>();
+    check::<FileSaved>();
+    check::<FilesDeleteInput>();
+    check::<FilesDeleteOutput>();
+    check::<FilesMoveInput>();
+    check::<FilesUploadInput>();
+    check::<FilesWriteInput>();
     check::<FilesInfoOutput>();
     check::<FilesListOutput>();
     check::<LinkLeads>();

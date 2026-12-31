@@ -13,8 +13,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     AdapterKind, AgentInstaller, Authentication, BackupSink, BackupSource, CapabilityReport,
-    ConnectionProfile, Effect, ErrorCode, FileSink, InstallationIdentity, OperationId, Result,
-    Risk, RunId, SecretBytes, WpKeepError,
+    ConnectionProfile, Effect, ErrorCode, FileHistory, FileSink, FileSource, InstallationIdentity,
+    OperationId, Result, Risk, RunId, SecretBytes, WpKeepError,
 };
 
 /// Speaks one protocol. Adapters never call each other and never ask the user
@@ -125,6 +125,11 @@ pub struct RunContext {
     pub restore: Option<Arc<dyn BackupSource>>,
     /// Where a downloaded file goes. Nothing for every other operation.
     pub download: Option<Arc<dyn FileSink>>,
+    /// The file to upload. Nothing for every other operation.
+    pub upload: Option<Arc<dyn FileSource>>,
+    /// Where old files go before a change. An adapter that finds none here
+    /// changes no file.
+    pub history: Option<Arc<dyn FileHistory>>,
 }
 
 impl RunContext {
@@ -138,6 +143,8 @@ impl RunContext {
             backup: None,
             restore: None,
             download: None,
+            upload: None,
+            history: None,
         }
     }
 

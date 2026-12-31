@@ -14,7 +14,6 @@ use super::{
     capabilities::{probe, readiness},
     confirmations::Confirmations,
     registry::Registry,
-    restore::SiteRestore,
 };
 use crate::{
     connections::{ConnectionManager, Session, SiteSnapshot},
@@ -188,6 +187,8 @@ impl Dispatcher {
             backup: options.backup,
             restore: options.restore,
             download: options.download,
+            upload: options.upload,
+            history: options.history,
         };
 
         let _backup = if definition.id == SiteBackup::ID {
@@ -207,7 +208,14 @@ impl Dispatcher {
 
         let turn = self.turn(site);
         let (_reading, _changing);
-        if definition.risk.changes_site() {
+        if definition.lets_others_pass {
+            context
+                .limit(Effect::None, async {
+                    drop(turn.read().await);
+                    Ok(())
+                })
+                .await?;
+        } else if definition.risk.changes_site() {
             _changing = context
                 .limit(Effect::None, async { Ok(turn.write().await) })
                 .await?;
@@ -341,9 +349,7 @@ impl Dispatcher {
             trail.adapter = Some(profile.kind.clone());
             trail.attempts += 1;
             let work = session.run(&definition.id, input.clone(), context);
-            let value = if definition.id == SiteRestore::ID {
-                // It cleans up when it is cancelled, and knows whether it had
-                // begun to change the site.
+            let value = if definition.stops_itself {
                 work.await?
             } else {
                 context

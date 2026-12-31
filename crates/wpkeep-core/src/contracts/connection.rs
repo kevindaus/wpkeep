@@ -6,8 +6,9 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AdapterKind, BackupSink, BackupSource, CapabilitySet, ErrorCode, FileSink, Operation,
-    OperationId, ProgressListener, Result, RunId, SiteId, WpKeepError, interrupted_effect,
+    AdapterKind, BackupSink, BackupSource, CapabilitySet, ErrorCode, FileHistory, FileSink,
+    FileSource, Operation, OperationId, ProgressListener, Result, RunId, SiteId, WpKeepError,
+    interrupted_effect,
 };
 
 /// Where a site stands, taking all of its adapters together.
@@ -64,6 +65,10 @@ pub struct ExecuteOptions {
     pub restore: Option<Arc<dyn BackupSource>>,
     /// Where a downloaded file goes. Nothing for every other operation.
     pub download: Option<Arc<dyn FileSink>>,
+    /// The file to upload. Nothing for every other operation.
+    pub upload: Option<Arc<dyn FileSource>>,
+    /// Where old files go before a change.
+    pub history: Option<Arc<dyn FileHistory>>,
 }
 
 /// One registered site. Features receive this and nothing below it.

@@ -14,8 +14,8 @@ use russh::{
     server::{self, Auth},
 };
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status,
-    StatusCode,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, SftpString,
+    Status, StatusCode, Version,
 };
 use tokio::{net::TcpListener, task::JoinHandle, time::Instant};
 use wpkeep_core::{
@@ -57,7 +57,21 @@ pub enum Habit {
     NoSftp,
     /// Ends the connection at the first listing.
     HangsUp,
+    /// Can't put a file in the place of another in one step.
+    NoSwitch,
 }
+
+/// When the connection ends, counted in requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// The request never arrives.
+    Before(usize),
+    /// It is carried out, but the answer never arrives.
+    After(usize),
+}
+
+/// The account that every login has.
+pub const ACCOUNT: u32 = 1000;
 
 #[derive(Default)]
 pub struct Disk {
@@ -65,6 +79,13 @@ pub struct Disk {
     /// May not be read.
     pub closed: Vec<Vec<u8>>,
     pub open: usize,
+    /// Owner, group and rights, where they aren't the usual ones.
+    pub about: BTreeMap<Vec<u8>, (u32, u32, u32)>,
+    pub cut: Option<Cut>,
+    /// Accepts files, but not what is in them.
+    pub is_full: bool,
+    /// Folders in which nothing can be changed.
+    pub locked: Vec<Vec<u8>>,
 }
 
 impl Disk {
@@ -94,6 +115,56 @@ impl Disk {
             Node::File(version),
         );
         self.put(format!("{folder}/wp-content/uploads"), Node::Folder);
+    }
+
+    pub fn content(&self, path: &str) -> Option<Vec<u8>> {
+        match self.nodes.get(path.as_bytes())? {
+            Node::File(bytes) => Some(bytes.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        let names = self.nodes.keys();
+        names
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect()
+    }
+
+    fn rights(&self, place: &[u8]) -> (u32, u32, u32) {
+        let usual = match &self.nodes[place] {
+            Node::File(_) => 0o640,
+            Node::Folder => 0o755,
+            Node::Link(_) => 0o777,
+            Node::Pipe => 0o600,
+        };
+        let about = self.about.get(place);
+        about.copied().unwrap_or((ACCOUNT, ACCOUNT, usual))
+    }
+
+    /// Moves a file or a folder with everything in it.
+    fn carry(&mut self, from: &[u8], to: &[u8]) {
+        let inside = [from, b"/"].concat();
+        let moved: Vec<_> = self
+            .nodes
+            .keys()
+            .filter(|place| *place == from || place.starts_with(&inside))
+            .cloned()
+            .collect();
+        for old in moved {
+            let new = [to, &old[from.len()..]].concat();
+            let node = self.nodes.remove(&old).unwrap();
+            self.nodes.insert(new.clone(), node);
+            self.about.remove(&new);
+            if let Some(about) = self.about.remove(&old) {
+                self.about.insert(new, about);
+            }
+        }
+    }
+
+    fn has_inside(&self, folder: &[u8]) -> bool {
+        let inside = [folder, b"/"].concat();
+        self.nodes.keys().any(|place| place.starts_with(&inside))
     }
 
     /// The real place of a path. `last` says whether a link at the end counts.
@@ -272,15 +343,19 @@ struct Files {
 
 impl Files {
     fn about(&self, place: &[u8]) -> FileAttributes {
-        let (mode, size) = match &self.disk.lock().unwrap().nodes[place] {
-            Node::File(bytes) => (0o100_640, bytes.len() as u64),
-            Node::Folder => (0o040_755, 4096),
-            Node::Link(target) => (0o120_777, target.len() as u64),
-            Node::Pipe => (0o010_600, 0),
+        let disk = self.disk.lock().unwrap();
+        let (kind, size) = match &disk.nodes[place] {
+            Node::File(bytes) => (0o100_000, bytes.len() as u64),
+            Node::Folder => (0o040_000, 4096),
+            Node::Link(target) => (0o120_000, target.len() as u64),
+            Node::Pipe => (0o010_000, 0),
         };
+        let (uid, gid, rights) = disk.rights(place);
         FileAttributes {
             size: Some(size),
-            permissions: Some(mode),
+            uid: Some(uid),
+            gid: Some(gid),
+            permissions: Some(kind | rights),
             mtime: Some(1_700_000_000),
             ..FileAttributes::empty()
         }
@@ -292,6 +367,54 @@ impl Files {
             .ok_or(StatusCode::NoSuchFile)
     }
 
+    /// Counts a request. Never returns if the connection ends before it.
+    async fn arrives(&self) -> bool {
+        let cut = {
+            let mut disk = self.disk.lock().unwrap();
+            match &mut disk.cut {
+                Some(Cut::Before(0)) => Some(true),
+                Some(Cut::After(0)) => Some(false),
+                Some(Cut::Before(left) | Cut::After(left)) => {
+                    *left -= 1;
+                    None
+                }
+                None => None,
+            }
+        };
+        if cut == Some(true) {
+            self.hang_up().await;
+        }
+        cut.is_some()
+    }
+
+    async fn hang_up(&self) {
+        let reason = russh::Disconnect::ByApplication;
+        let _ = self
+            .session
+            .disconnect(reason, String::new(), String::new())
+            .await;
+        std::future::pending::<()>().await;
+    }
+
+    /// Carries out a request that changes something.
+    async fn change(
+        &self,
+        id: u32,
+        work: impl FnOnce(&mut Disk) -> Result<(), StatusCode> + Send,
+    ) -> Result<Status, StatusCode> {
+        let is_last = self.arrives().await;
+        let done = work(&mut self.disk.lock().unwrap());
+        if is_last {
+            self.hang_up().await;
+        }
+        done.map(|()| Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: String::new(),
+            language_tag: String::new(),
+        })
+    }
+
     fn may_read(&self, place: &[u8]) -> Result<(), StatusCode> {
         let mut disk = self.disk.lock().unwrap();
         if disk.closed.iter().any(|closed| closed == place) {
@@ -299,6 +422,28 @@ impl Files {
         }
         disk.open += 1;
         Ok(())
+    }
+}
+
+/// A place for something new, in a folder that is there.
+fn new_place(disk: &Disk, path: &[u8]) -> Result<Vec<u8>, StatusCode> {
+    let path = complete(path);
+    let at = path.iter().rposition(|byte| *byte == b'/').unwrap();
+    let folder = disk
+        .find(&path[..at.max(1)], true, 0)
+        .ok_or(StatusCode::NoSuchFile)?;
+    if disk.locked.contains(&folder) {
+        return Err(StatusCode::PermissionDenied);
+    }
+    Ok([&folder, &path[at..]].concat())
+}
+
+fn old_place(disk: &Disk, path: &[u8]) -> Result<Vec<u8>, StatusCode> {
+    let place = new_place(disk, path)?;
+    if disk.nodes.contains_key(&place) {
+        Ok(place)
+    } else {
+        Err(StatusCode::NoSuchFile)
     }
 }
 
@@ -317,7 +462,140 @@ impl russh_sftp::server::Handler for Files {
         StatusCode::OpUnsupported
     }
 
+    async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, StatusCode> {
+        let mut version = Version::new();
+        if self.habit != Habit::NoSwitch {
+            let name = "posix-rename@openssh.com".to_owned();
+            version.extensions.insert(name, "1".to_owned());
+        }
+        Ok(version)
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, StatusCode> {
+        self.change(id, |disk| {
+            if disk.is_full {
+                return Err(StatusCode::Failure);
+            }
+            let Some(Node::File(bytes)) = disk.nodes.get_mut(handle.as_bytes()) else {
+                return Err(StatusCode::Failure);
+            };
+            let at = usize::try_from(offset).unwrap();
+            bytes.resize(bytes.len().max(at + data.len()), 0);
+            bytes[at..at + data.len()].copy_from_slice(&data);
+            Ok(())
+        })
+        .await
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        attrs: FileAttributes,
+    ) -> Result<Status, StatusCode> {
+        self.change(id, |disk| {
+            let place = old_place(disk, &path)?;
+            let (uid, gid, rights) = disk.rights(&place);
+            // As if the account were only in its own group.
+            if attrs.gid.is_some_and(|wanted| wanted != gid) {
+                return Err(StatusCode::PermissionDenied);
+            }
+            let rights = attrs.permissions.map_or(rights, |wanted| wanted & 0o7777);
+            disk.about.insert(place, (uid, gid, rights));
+            Ok(())
+        })
+        .await
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        from: SftpString,
+        to: SftpString,
+    ) -> Result<Status, StatusCode> {
+        self.change(id, |disk| {
+            let from = old_place(disk, &from)?;
+            let to = new_place(disk, &to)?;
+            if disk.nodes.contains_key(&to) {
+                return Err(StatusCode::Failure);
+            }
+            disk.carry(&from, &to);
+            Ok(())
+        })
+        .await
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        data: Vec<u8>,
+    ) -> Result<Packet, StatusCode> {
+        assert_eq!(request, "posix-rename@openssh.com");
+        assert!(self.habit != Habit::NoSwitch, "only when offered");
+        let length = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        let second = 4 + length(0);
+        let (from, to) = (&data[4..second], &data[second + 4..]);
+        assert_eq!(to.len(), length(second));
+        let done = self.change(id, |disk| {
+            let from = old_place(disk, from)?;
+            let to = new_place(disk, to)?;
+            disk.carry(&from, &to);
+            Ok(())
+        });
+        done.await.map(Into::into)
+    }
+
+    async fn mkdir(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        _: FileAttributes,
+    ) -> Result<Status, StatusCode> {
+        self.change(id, |disk| {
+            let place = new_place(disk, &path)?;
+            if disk.nodes.contains_key(&place) {
+                return Err(StatusCode::Failure);
+            }
+            disk.nodes.insert(place, Node::Folder);
+            Ok(())
+        })
+        .await
+    }
+
+    async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
+        self.change(id, |disk| {
+            let place = old_place(disk, &path)?;
+            if matches!(disk.nodes[&place], Node::Folder) {
+                return Err(StatusCode::Failure);
+            }
+            disk.nodes.remove(&place);
+            disk.about.remove(&place);
+            Ok(())
+        })
+        .await
+    }
+
+    async fn rmdir(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
+        self.change(id, |disk| {
+            let place = old_place(disk, &path)?;
+            if !matches!(disk.nodes[&place], Node::Folder) || disk.has_inside(&place) {
+                return Err(StatusCode::Failure);
+            }
+            disk.nodes.remove(&place);
+            Ok(())
+        })
+        .await
+    }
+
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
+        self.arrives().await;
         let place = if self.habit == Habit::KeepsLinks {
             complete(&path)
         } else {
@@ -330,16 +608,19 @@ impl russh_sftp::server::Handler for Files {
     }
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
+        self.arrives().await;
         let attrs = self.about(&self.find(&path, true)?);
         Ok(Attrs { id, attrs })
     }
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
+        self.arrives().await;
         let attrs = self.about(&self.find(&path, false)?);
         Ok(Attrs { id, attrs })
     }
 
     async fn readlink(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
+        self.arrives().await;
         let place = self.find(&path, false)?;
         match &self.disk.lock().unwrap().nodes[&place] {
             Node::Link(target) => Ok(Name {
@@ -351,15 +632,9 @@ impl russh_sftp::server::Handler for Files {
     }
 
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusCode> {
+        self.arrives().await;
         if self.habit == Habit::HangsUp {
-            let _ = self
-                .session
-                .disconnect(
-                    russh::Disconnect::ByApplication,
-                    String::new(),
-                    String::new(),
-                )
-                .await;
+            self.hang_up().await;
         }
         let place = self.find(&path, true)?;
         self.may_read(&place)?;
@@ -370,6 +645,7 @@ impl russh_sftp::server::Handler for Files {
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusCode> {
+        self.arrives().await;
         let folder = handle.as_bytes().to_vec();
         let told = self.told.entry(folder.clone()).or_default();
         let skipped = *told;
@@ -405,9 +681,29 @@ impl russh_sftp::server::Handler for Files {
         id: u32,
         path: SftpString,
         flags: OpenFlags,
-        _: FileAttributes,
+        attrs: FileAttributes,
     ) -> Result<Handle, StatusCode> {
-        assert_eq!(flags.bits(), OpenFlags::READ.bits(), "only reads");
+        if flags.bits() != OpenFlags::READ.bits() {
+            // A file that is there is never opened for writing.
+            let new = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+            assert_eq!(flags.bits(), new.bits());
+            let rights = attrs.permissions.unwrap() & 0o7777;
+            let mut place = Vec::new();
+            self.change(id, |disk| {
+                place = new_place(disk, &path)?;
+                if disk.nodes.contains_key(&place) {
+                    return Err(StatusCode::Failure);
+                }
+                disk.nodes.insert(place.clone(), Node::File(Vec::new()));
+                disk.about.insert(place.clone(), (ACCOUNT, ACCOUNT, rights));
+                disk.open += 1;
+                Ok(())
+            })
+            .await?;
+            let handle = place.into();
+            return Ok(Handle { id, handle });
+        }
+        self.arrives().await;
         let place = self.find(&path, true)?;
         self.may_read(&place)?;
         Ok(Handle {
@@ -423,6 +719,7 @@ impl russh_sftp::server::Handler for Files {
         offset: u64,
         len: u32,
     ) -> Result<Data, StatusCode> {
+        self.arrives().await;
         let disk = self.disk.lock().unwrap();
         let Node::File(bytes) = &disk.nodes[handle.as_bytes()] else {
             return Err(StatusCode::Failure);

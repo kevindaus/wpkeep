@@ -34,6 +34,30 @@ pub fn reading_error(error: &Error) -> WpKeepError {
     WpKeepError::harmless(code, message)
 }
 
+/// Translates an error from a request that would have changed something. The
+/// caller says what is still certain in that case.
+pub fn changing_error(error: &Error) -> WpKeepError {
+    let (code, message) = match error {
+        Error::Status(status) => match status.status_code {
+            StatusCode::PermissionDenied => (
+                ErrorCode::PermissionDenied,
+                "This account may not change this file or folder.",
+            ),
+            StatusCode::Failure => (
+                ErrorCode::FilesystemError,
+                "The server couldn't do this. Its disk may be full.",
+            ),
+            _ => return reading_error(error),
+        },
+        _ => return reading_error(error),
+    };
+    WpKeepError::harmless(code, message)
+}
+
+pub fn changed(message: &str) -> WpKeepError {
+    WpKeepError::harmless(ErrorCode::FileChanged, message)
+}
+
 pub fn lost() -> WpKeepError {
     WpKeepError::harmless(ErrorCode::ConnectionLost, "The connection was lost.")
 }

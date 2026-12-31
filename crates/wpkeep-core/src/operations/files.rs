@@ -14,7 +14,7 @@ pub const MOST_ENTRIES: usize = 10_000;
 pub const LARGEST_TEXT: usize = 1024 * 1024;
 /// A large file over a slow line takes hours. An adapter gives up much sooner
 /// when nothing arrives any more.
-const TRANSFER_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
+pub(super) const TRANSFER_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// What is in one folder of a site.
 pub struct FilesList;
@@ -192,7 +192,7 @@ pub struct FilesDownloadOutput {
     pub hash: String,
 }
 
-fn hash(value: &str) -> Result<(), String> {
+pub(super) fn hash(value: &str) -> Result<(), String> {
     let usual = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     if value.len() == 64 && value.bytes().all(usual) {
         Ok(())
@@ -330,6 +330,7 @@ impl Operation for FilesDownload {
         safe_to_repeat: true,
     };
     const REFUSED_ONE_BY_ONE: bool = true;
+    const LETS_OTHERS_PASS: bool = true;
 
     fn requires() -> Vec<CapabilityId> {
         vec![CapabilityId::from_static("files.download")]

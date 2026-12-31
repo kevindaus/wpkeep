@@ -2,6 +2,7 @@
 //! command ever runs on the server.
 
 mod adapter;
+mod changes;
 mod config_file;
 mod errors;
 mod files;

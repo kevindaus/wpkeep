@@ -17,15 +17,18 @@ use serde_json::json;
 use support::{Client, context, password};
 use wpkeep_core::{
     contracts::{
-        AdapterSession, ErrorCode, FileSink, IdentityStrength, Operation, OperationId, Result,
+        AdapterSession, ErrorCode, FileSink, FileSource, IdentityStrength, OldKind, Operation,
+        OperationId, Result, RunContext,
     },
     operations::{
-        FileKind, FileText, FilesDownload, FilesDownloadOutput, FilesInfo, FilesInfoOutput,
-        FilesList, FilesListOutput, FilesRead, FilesReadPrivate, LinkLeads,
+        FileKind, FileSaved, FileText, FilesDelete, FilesDeleteOutput, FilesDownload,
+        FilesDownloadOutput, FilesInfo, FilesInfoOutput, FilesList, FilesListOutput,
+        FilesMakeFolder, FilesMove, FilesRead, FilesReadPrivate, FilesUpload, FilesWrite,
+        LinkLeads,
     },
 };
 use wpkeep_sftp::find_sites;
-use wpkeep_testkit::{AdapterUnderTest, broken_adapter_rules};
+use wpkeep_testkit::{AdapterUnderTest, FakeHistory, broken_adapter_rules};
 
 const SITE: &str = "/www/public_html";
 
@@ -179,4 +182,112 @@ async fn files_are_read_and_downloaded() {
     );
     let hash = read(FilesRead::ID, "wp-content/video.hash").await.unwrap();
     assert_eq!(hash.text.unwrap(), done.hash);
+}
+
+/// Gives this many bytes.
+struct Zeros(u64, AtomicU64);
+
+#[async_trait]
+impl FileSource for Zeros {
+    fn size(&self) -> u64 {
+        self.0
+    }
+
+    async fn read(&self) -> Result<Option<Vec<u8>>> {
+        let sent = self.1.fetch_add(100_000, Ordering::Relaxed);
+        let now = usize::try_from(self.0.saturating_sub(sent).min(100_000)).unwrap();
+        Ok((now > 0).then(|| vec![0; now]))
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the test servers"]
+async fn files_are_changed() {
+    let client = client().await;
+    let session = client.open().await.unwrap();
+    let history = FakeHistory::default();
+    let changing = || -> RunContext {
+        let mut context = context();
+        context.history = Some(Arc::new(history.clone()));
+        context
+    };
+    let run = async |operation: OperationId, input| {
+        let context = changing();
+        session.run(&operation, input, &context).await
+    };
+    let rights = async |path: &str| {
+        let info = run(FilesInfo::ID, json!({ "path": path })).await.unwrap();
+        let info: FilesInfoOutput = serde_json::from_value(info).unwrap();
+        info.entry.and_then(|entry| entry.rights)
+    };
+    let text = async |path: &str| -> FileText {
+        let text = run(FilesRead::ID, json!({ "path": path })).await.unwrap();
+        serde_json::from_value(text).unwrap()
+    };
+
+    // The group that the web server reads through stays. The group itself is
+    // checked by WPKeep, because it is refused otherwise.
+    for new in ["<?php // new\n", "<?php // old\n"] {
+        let opened = text("index.php").await;
+        let input = json!({ "path": "index.php", "text": new, "opened": opened.hash });
+        let saved = run(FilesWrite::ID, input.clone()).await.unwrap();
+        let saved: FileSaved = serde_json::from_value(saved).unwrap();
+        let old = history.copy(saved.old.unwrap()).unwrap();
+        assert_eq!(old.entries[0].1, opened.text.unwrap().into_bytes());
+        assert_eq!(text("index.php").await.text.unwrap(), new);
+        assert_eq!(rights("index.php").await, Some(0o640));
+        let again = run(FilesWrite::ID, input).await.unwrap_err();
+        assert_eq!(again.code, ErrorCode::FileChanged);
+    }
+    let foreign = text("foreign.php").await.hash;
+    let input = json!({ "path": "foreign.php", "text": "x", "opened": foreign });
+    let refused = run(FilesWrite::ID, input).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::PermissionDenied);
+
+    let folder = json!({ "path": "wp-content/new ü" });
+    run(FilesMakeFolder::ID, folder.clone()).await.unwrap();
+    let again = run(FilesMakeFolder::ID, folder).await.unwrap_err();
+    assert_eq!(again.code, ErrorCode::FileChanged);
+    let mut context = changing();
+    context.upload = Some(Arc::new(Zeros(20_000_001, AtomicU64::new(0))));
+    let input =
+        json!({ "path": "wp-content/new ü/a.zip", "replace": false, "without_copy": false });
+    session
+        .run(&FilesUpload::ID, input, &context)
+        .await
+        .unwrap();
+    // As its folder has them, which each server decides.
+    let folder = rights("wp-content/new ü").await.unwrap();
+    let file = rights("wp-content/new ü/a.zip").await.unwrap();
+    assert_eq!(file, folder & 0o664);
+
+    let moved = |from: &str, to: &str| run(FilesMove::ID, json!({ "from": from, "to": to }));
+    moved("wp-content/new ü", "wp-content/moved").await.unwrap();
+    // The other server has used the first one.
+    let link = "wp-content/moved/link";
+    if moved("wp-content/spare1", link).await.is_err() {
+        moved("wp-content/spare2", link).await.unwrap();
+    }
+    let taken = moved("wp-content/moved/a.zip", "index.php").await;
+    assert_eq!(taken.unwrap_err().code, ErrorCode::FileChanged);
+
+    let input = json!({ "path": "wp-content/moved", "without_copy": false });
+    let done = run(FilesDelete::ID, input).await.unwrap();
+    let done: FilesDeleteOutput = serde_json::from_value(done).unwrap();
+    let old = history.copy(done.old.unwrap()).unwrap();
+    let sizes: Vec<_> = old
+        .entries
+        .iter()
+        .map(|(entry, content)| (entry.kind.clone(), content.len()))
+        .collect();
+    assert_eq!(sizes.len(), 3);
+    assert!(sizes.contains(&(OldKind::File, 20_000_001)));
+    // ProFTPD gives the complete path instead of what the link says.
+    let is_link =
+        |kind: &OldKind| matches!(kind, OldKind::Link { target } if target.ends_with(b"nowhere"));
+    assert!(sizes.iter().any(|(kind, _)| is_link(kind)));
+    assert_eq!(rights("wp-content/moved").await, None);
+    assert_eq!(history.left(), []);
+    let top = list(session.as_ref(), "").await.unwrap().entries;
+    assert!(!top.iter().any(|entry| entry.name.starts_with(".wpkeep-")));
 }

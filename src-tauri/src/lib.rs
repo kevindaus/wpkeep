@@ -10,6 +10,7 @@ mod show;
 #[cfg(feature = "smoke-test")]
 mod smoke_test;
 pub mod updates;
+mod upload;
 pub mod uptime;
 pub mod views;
 

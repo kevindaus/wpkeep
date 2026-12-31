@@ -55,6 +55,10 @@ uuid_id!(
     BackupId
 );
 uuid_id!(
+    /// What one change of a site's files replaced or deleted.
+    OldFilesId
+);
+uuid_id!(
     /// The agent installed on a site.
     AgentId
 );
