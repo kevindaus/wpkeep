@@ -40,4 +40,5 @@ Each record is dated the day Kevin Florenz Daus approved it.
 36. [Judge a site's health by WPKeep's own short list](0036-site-health.md)
 37. [Put an old plugin or theme back by itself](0037-put-an-old-version-back.md)
 38. [Automatic updates on a schedule](0038-automatic-updates.md)
+40. [Let Claude read the sites that the user shares](0040-claude-reads-sites.md)
 41. [Update everything on a site](0041-update-everything.md)

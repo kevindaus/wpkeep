@@ -4,6 +4,7 @@ pub mod backend;
 mod backup_schedule;
 pub mod backups;
 mod chosen_files;
+pub mod claude;
 pub mod command_names;
 pub mod commands;
 pub mod cron;
@@ -17,13 +18,14 @@ mod upload;
 pub mod uptime;
 pub mod views;
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use backend::Backend;
 use chosen_files::ChosenFiles;
+use claude::Claude;
 use commands::Started;
 use updates::Updates;
 
@@ -86,6 +88,7 @@ pub fn run() -> tauri::Result<()> {
                 tauri::async_runtime::spawn(backend.uptime.clone().keep_checking());
                 tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
                 tauri::async_runtime::spawn(backend.clone().keep_running_tasks());
+                tauri::async_runtime::spawn(answer_claude(backend.clone(), folder.clone()));
             }
             app.manage(Updates::default());
             app.manage(ChosenFiles::default());
@@ -190,6 +193,14 @@ pub fn run() -> tauri::Result<()> {
             commands::update_install,
         ])
         .run(tauri::generate_context!())
+}
+
+/// Does nothing until the user switches the connection on.
+async fn answer_claude(backend: Arc<Backend>, folder: PathBuf) {
+    match Claude::new(backend).await {
+        Ok(claude) => Arc::new(claude).keep_answering(&folder).await,
+        Err(error) => tracing::error!(code = ?error.code, "Claude can't be connected"),
+    }
 }
 
 fn announce<T: Clone + Send + 'static>(
