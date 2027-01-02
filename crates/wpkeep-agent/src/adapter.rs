@@ -17,8 +17,9 @@ use wpkeep_core::{
         OperationId, Purpose, Result, RunContext, Signer, UserAction, WpKeepError,
     },
     operations::{
-        PluginsList, PluginsListOutput, SiteCheck, SiteCheckOutput, SystemInfo, SystemInfoOutput,
-        ThemesList, ThemesListOutput,
+        CronStatus, CronStatusOutput, PluginsList, PluginsListOutput, Registration, SiteCheck,
+        SiteCheckOutput, SiteHealth, SiteHealthOutput, SystemInfo, SystemInfoOutput, ThemesList,
+        ThemesListOutput,
     },
 };
 
@@ -49,6 +50,8 @@ impl AgentAdapter {
                 PluginsList::ID,
                 ThemesList::ID,
                 SiteCheck::ID,
+                SiteHealth::ID,
+                CronStatus::ID,
             ]),
         }
     }
@@ -269,6 +272,26 @@ impl AdapterSession for AgentSession {
             serde_json::to_value(SiteCheckOutput {
                 problem: check.problem.map(|problem| problem.explain()),
             })
+        } else if *operation == SiteHealth::ID {
+            let mut health: SiteHealthOutput = self
+                .ask(SiteHealth::ID, SiteHealth::VERSION, context)
+                .await?;
+            if let Some(Registration::Open { role }) = &mut health.registration {
+                *role = tidy(role);
+            }
+            health.home = health.home.as_deref().and_then(address);
+            health.address = health.address.as_deref().and_then(address);
+            serde_json::to_value(health)
+        } else if *operation == CronStatus::ID {
+            let mut status: CronStatusOutput = self
+                .ask(CronStatus::ID, CronStatus::VERSION, context)
+                .await?;
+            for task in &mut status.overdue_tasks {
+                task.hook = tidy(&task.hook);
+            }
+            status.overdue_tasks.retain(|task| !task.hook.is_empty());
+            status.address = status.address.as_deref().and_then(address);
+            serde_json::to_value(status)
         } else {
             return Err(WpKeepError::harmless(ErrorCode::Unsupported, NOT_POSSIBLE));
         };
@@ -278,6 +301,11 @@ impl AdapterSession for AgentSession {
     async fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
     }
+}
+
+/// A site can set anything as its address.
+fn address(text: &str) -> Option<String> {
+    Some(tidy(text)).filter(|text| text.starts_with("http://") || text.starts_with("https://"))
 }
 
 pub(crate) fn unreadable() -> WpKeepError {

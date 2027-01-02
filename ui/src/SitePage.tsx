@@ -233,7 +233,7 @@ export function SitePage(props: Props) {
           site={site.id}
           health={site.health}
           isPaused={site.paused}
-          canRead={canReadSoftware(site)}
+          reader={hasSsh(site) ? "ssh" : canReadSoftware(site) ? "agent" : undefined}
           busy={request !== undefined}
           onShowTasks={() => {
             tasks.current?.scrollIntoView();
@@ -275,7 +275,7 @@ export function SitePage(props: Props) {
           name={site.name}
           isLive={site.environment === "production"}
           isPaused={site.paused}
-          canRead={canRead && hasSsh(site)}
+          canRead={canRead}
           reads={reads}
           hidden={hidden}
           heading={tasks}

@@ -115,8 +115,11 @@ function Row({ view, children }: { view: FindingView; children: ReactNode }) {
   );
 }
 
+/** What can read WordPress on this site. */
+type Reader = "ssh" | "agent" | undefined;
+
 /** Why there is no answer to some checks. */
-function reason(check: Check, health: HealthView, canRead: boolean): string {
+function reason(check: Check, health: HealthView, reader: Reader): string {
   if (fromOutside.includes(check)) {
     if (!health.has_outside) return "the website didn't answer WPKeep";
     return check === "public_log" && !health.has_settings
@@ -125,22 +128,24 @@ function reason(check: Check, health: HealthView, canRead: boolean): string {
   }
   if (health.problem) return health.problem;
   if (health.has_settings) return "the site didn't say";
-  return canRead ? "this connection can't read it" : "it needs SSH";
+  if (reader === "ssh") return "this connection can't read it";
+  return reader === "agent"
+    ? "the agent isn't allowed to read it. Remove the agent and add it again to allow that"
+    : "it needs SSH or the agent";
 }
 
 interface Props {
   site: string;
   health: HealthView | undefined;
   isPaused: boolean;
-  /** The site has a connection that reads WordPress. */
-  canRead: boolean;
+  reader: Reader;
   /** The rest of the site is being read, and its health after that. */
   busy: boolean;
   onShowTasks: () => void;
 }
 
 /** What is wrong with the site, and what to do about it. */
-export function Health({ site, health, isPaused, canRead, busy, onShowTasks }: Props) {
+export function Health({ site, health, isPaused, reader, busy, onShowTasks }: Props) {
   const checking = useAction();
   const [request, setRequest] = useState("");
   const ignoring = useAction();
@@ -220,7 +225,7 @@ export function Health({ site, health, isPaused, canRead, busy, onShowTasks }: P
             {health.unknown.map((check) => (
               <li key={check}>
                 <strong className="font-semibold">{checks[check]}:</strong>{" "}
-                {reason(check, health, canRead)}
+                {reason(check, health, reader)}
               </li>
             ))}
           </ul>

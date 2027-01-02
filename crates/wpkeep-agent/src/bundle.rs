@@ -10,7 +10,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 use wpkeep_core::{
     contracts::{AgentBundle, AgentId, ErrorCode, Operation, Result, SecretBytes, WpKeepError},
-    operations::{PluginsList, SiteCheck, SystemInfo, ThemesList},
+    operations::{CronStatus, PluginsList, SiteCheck, SiteHealth, SystemInfo, ThemesList},
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -79,7 +79,7 @@ pub fn new_agent(now: OffsetDateTime) -> Result<NewAgent> {
     let config = json!({
         "agent": agent_id,
         "appKey": encode(&key.public),
-        "grants": [SystemInfo::ID, PluginsList::ID, ThemesList::ID, SiteCheck::ID],
+        "grants": [SystemInfo::ID, PluginsList::ID, ThemesList::ID, SiteCheck::ID, SiteHealth::ID, CronStatus::ID],
         "made": now.unix_timestamp(),
     });
     let mut files: BTreeMap<_, _> = CODE

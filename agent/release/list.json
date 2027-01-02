@@ -1,12 +1,12 @@
 {
   "product": "wpkeep-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minPhp": "7.4",
-  "expires": "2027-12-30",
+  "expires": "2028-01-02",
   "files": {
     "agent.php": "adbdf607d28202fb16899801e397d9cc95d03dcff181d139c09826a518a34d7e",
     "src/Agent.php": "9aa5fd497bb9f755d23df2b554b2e0c892b7f994edfa69918978996ad5753c07",
-    "src/Operations.php": "7b6d6899cc92d35d8939422787ba310f6ea12b3df610be73d51666baeef28633",
+    "src/Operations.php": "697a070faa1eacc13a2dd2d044b2e7b45dce806a6de8d88da06d46714a8612f3",
     "src/Pairing.php": "ba4b08b9f98a3f0bb6d0c924e846b5ba32a604268c3291bc0b278591c7aeb18b",
     "src/PrivateFile.php": "476d5b499b681ff05c68f72f447ffee462be10e6e35bf9bda0ed4cb3153f27dd",
     "src/Refused.php": "8d3f990ed06166b057603d5382d8d585b79ebe5977a4cf72056697e5c69a5570",
@@ -19,6 +19,6 @@
     "src/State.php": "1331ca472f535e78acd334f65f6470d835ad2ecc2a36096db0a6b77cd4d11a83",
     "src/Update.php": "b6b45ca7e8733321a06ac9321c02542a753fbe8334e2b69c1c192b20cd3cf31f",
     "src/WordPress.php": "c9f4af418afa3d28e2edb7f6c674ea6dbc02da5e4e0fa3235c89595f2685cc25",
-    "src/start.php": "a3bebf85d301e51fe37e47de8d741c7f7378b3027ee791bb658ff6641f526a4b"
+    "src/start.php": "0aa5bb64d678591a1bfd0817956e7da6e09283b3fb7f7464fb602a2e1242c30e"
   }
 }

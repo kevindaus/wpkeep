@@ -68,6 +68,10 @@ PHP
   wp plugin activate noisy --path="/files/$1" >/dev/null
   wp theme activate child --path="/files/$1" >/dev/null
   wp eval-file /server/notes.php --path="/files/$1" >/dev/null
+  wp option update users_can_register 1 --path="/files/$1" >/dev/null
+  wp option update default_role editor --path="/files/$1" >/dev/null
+  wp option update blog_public 0 --path="/files/$1" >/dev/null
+  wp cron event schedule wpkeep_late '2026-01-01 00:00:00' --path="/files/$1" >/dev/null
   # What WP-CLI says about the same site.
   mkdir -p "/files/expected/$1"
   local expected=/files/expected/$1
@@ -76,6 +80,7 @@ PHP
     --path="/files/$1" | unprinted >"$expected/plugins.json"
   wp theme list --skip-update-check --fields=name,title,version,status,update,update_version --format=json \
     --path="/files/$1" | unprinted >"$expected/themes.json"
+  wp cron event list --fields=hook,time --format=json --path="/files/$1" | unprinted >"$expected/tasks.json"
 }
 
 states() { # folder version
@@ -96,6 +101,12 @@ states() { # folder version
   sed -i "2i define('WP_CACHE', true);" "/files/$1/cached/wp-config.php"
   echo '<?php echo "a cached page"; exit;' >"/files/$1/cached/wp-content/advanced-cache.php"
   echo '<?php $upgrading = time();' >"/files/$1/cached/.maintenance"
+
+  site "$1/debug" "$2"
+  install "$1/debug"
+  sed -i "2i define('WP_DEBUG', true); define('WP_DEBUG_LOG', true); define('DISABLE_WP_CRON', true);" \
+    "/files/$1/debug/wp-config.php"
+  sed -i "/define( 'WP_DEBUG', false )/d" "/files/$1/debug/wp-config.php"
 
   site "$1/always" "$2"
   install "$1/always"

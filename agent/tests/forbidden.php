@@ -11,7 +11,7 @@ const ALLOWED = [
     'file_get_contents', 'file_put_contents', 'filemtime', 'fileperms', 'filesize', 'flock', 'fopen', 'ftruncate', 'function_exists', 'fwrite',
     'gmdate', 'hash', 'hash_equals', 'header', 'header_remove', 'headers_list', 'http_response_code', 'implode',
     'in_array', 'ini_set', 'intdiv', 'is_array', 'is_dir', 'is_file', 'is_int', 'is_object', 'is_string',
-    'json_decode', 'json_encode', 'mkdir', 'ob_end_clean', 'ob_get_level', 'ob_start', 'opcache_invalidate', 'pack', 'preg_match',
+    'json_decode', 'json_encode', 'ksort', 'mkdir', 'ob_end_clean', 'ob_get_level', 'ob_start', 'opcache_invalidate', 'pack', 'preg_match',
     'random_bytes', 'realpath', 'register_shutdown_function', 'rename', 'rewind', 'rmdir', 'rtrim', 'scandir',
     'sodium_crypto_sign_detached', 'sodium_crypto_sign_keypair', 'sodium_crypto_sign_secretkey',
     'sodium_crypto_sign_verify_detached', 'str_repeat', 'stream_get_contents', 'stripos', 'strlen', 'strncmp',

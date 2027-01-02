@@ -25,8 +25,9 @@ use wpkeep_core::{
         Verification,
     },
     operations::{
-        PhpSource, PluginsList, PluginsListOutput, PluginsUpdate, SiteCheck, SiteCheckOutput,
-        SystemInfo, SystemInfoOutput, ThemeState, ThemesList, ThemesListOutput,
+        CronStatus, ErrorLog, PhpSource, PluginsList, PluginsListOutput, PluginsUpdate,
+        Registration, SiteCheck, SiteCheckOutput, SiteHealth, SiteHealthOutput, SystemInfo,
+        SystemInfoOutput, ThemeState, ThemesList, ThemesListOutput,
     },
 };
 use wpkeep_ssh::SshAdapter;
@@ -520,6 +521,40 @@ async fn compare(target: &Target) {
     assert_eq!(found, wp_cli, "{name}");
     assert!(found.len() >= 3, "{name}");
 
+    let health = read_as::<SiteHealth>(session).await.unwrap();
+    let address = Some(home.trim().to_owned());
+    assert_eq!(
+        health,
+        SiteHealthOutput {
+            errors_shown: Some(false),
+            error_log: Some(ErrorLog::Off),
+            registration: Some(Registration::Open {
+                role: "editor".to_owned()
+            }),
+            home: address.clone(),
+            address: address.clone(),
+            hidden_from_search: Some(true),
+        },
+        "{name}"
+    );
+
+    let tasks = expected("tasks");
+    // More can become late while the agent looks.
+    let late = || {
+        let due = tasks.iter().map(|row| row["time"].as_i64().unwrap());
+        due.filter(|due| now() - due > 60).count()
+    };
+    let before = late();
+    let status = read_as::<CronStatus>(session).await.unwrap();
+    assert!((before..=late()).contains(&(status.overdue as usize)));
+    assert_eq!(status.scheduled as usize, tasks.len(), "{name}");
+    assert_eq!(status.overdue_tasks.len(), status.overdue as usize);
+    let first = &status.overdue_tasks[0];
+    assert_eq!(first.hook, "wpkeep_late", "{name}");
+    assert_eq!(first.due_at.unix_timestamp(), 1_767_225_600);
+    assert_eq!(status.disabled, Some(false));
+    assert_eq!(status.address, address);
+
     let check = read_as::<SiteCheck>(session).await.unwrap();
     assert_eq!(check.problem, None, "{name}");
 }
@@ -639,6 +674,15 @@ async fn problems(target: &Target) {
         .unwrap();
     assert!(plain.active, "{}", target.name);
     let _: ThemesListOutput = read_as::<ThemesList>(session.as_ref()).await.unwrap();
+    let health = read_as::<SiteHealth>(session.as_ref()).await.unwrap();
+    assert_eq!(health.registration, Some(Registration::Closed));
+
+    let session = Reader::new(target, "/debug").open().await;
+    let health = read_as::<SiteHealth>(session.as_ref()).await.unwrap();
+    assert_eq!(health.errors_shown, Some(true), "{}", target.name);
+    assert_eq!(health.error_log, Some(ErrorLog::Usual), "{}", target.name);
+    let status = read_as::<CronStatus>(session.as_ref()).await.unwrap();
+    assert_eq!(status.disabled, Some(true), "{}", target.name);
 }
 
 fn seed(agent: &NewAgent) -> SigningKey {
