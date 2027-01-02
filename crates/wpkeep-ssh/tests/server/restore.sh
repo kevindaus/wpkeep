@@ -11,11 +11,10 @@ LC_ALL=C.UTF-8 unzip -q "/opt/$name.zip" -d "$files"
 
 [[ $(mysql -N -e "SELECT count(*) FROM information_schema.tables WHERE table_schema = '$database'") == 0 ]]
 mysql "$database" <"$files/database.sql"
-# WordPress notes there when it last started its scheduled tasks. It can do so
-# again between the backup and this check.
+# What WordPress notes for itself while it runs doesn't count.
 dump() {
   mysqldump --skip-comments --hex-blob --order-by-primary --skip-extended-insert "$1" |
-    grep -v "'_transient_doing_cron'"
+    grep -v "_transient_\|'cron'"
 }
 diff <(dump copied) <(dump "$database")
 

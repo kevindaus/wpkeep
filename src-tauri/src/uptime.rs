@@ -129,6 +129,19 @@ impl Uptime {
         Ok(self.list().into_iter().find(|view| view.site == site))
     }
 
+    /// Like [`Self::check_change`], but asks again before it calls a site down.
+    pub async fn check_twice(&self, site: SiteId) -> Result<Option<UptimeView>> {
+        let first = self.check_change(site).await?;
+        if !first
+            .as_ref()
+            .is_some_and(|page| page.state == UptimeState::Down)
+        {
+            return Ok(first);
+        }
+        tokio::time::sleep(self.pace.again_after).await;
+        self.check_change(site).await
+    }
+
     async fn check_page(&self, site: SiteId, page: impl FnOnce(&str) -> String) -> Result<()> {
         let snapshot = self.connections.site(site)?;
         let client = self.client.as_ref().ok_or_else(|| {

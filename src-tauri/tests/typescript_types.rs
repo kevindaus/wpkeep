@@ -10,8 +10,10 @@ use wpkeep::views::{
     AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
     BackupStage, BackupView, ChosenFileView, CronSettingsView, CronState, CronView, ErrorView,
     FoundFolderView, HostKeyView, LogLineView, OldFilesView, OtherSiteView, ProfileView,
-    RecoveryCodeView, RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
-    SoftwareView, TransferView, UpdateView, UptimeState, UptimeView, VaultView,
+    RecoveryCodeView, RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm,
+    SiteUpdatesView, SiteView, SoftwareView, TransferView, UpdateItem, UpdateRunStage,
+    UpdateRunView, UpdateSettingsView, UpdateState, UpdateView, UpdatedBy, UptimeState, UptimeView,
+    VaultView,
 };
 use wpkeep_core::{
     contracts::{
@@ -22,9 +24,11 @@ use wpkeep_core::{
         BackupSchedule, BackupScope, BackupSettings, CronSettings, CronStatusOutput, CronTask,
         FileEntry, FileKind, FileLink, FileSaved, FileText, FilesDeleteInput, FilesDeleteOutput,
         FilesInfoOutput, FilesListOutput, FilesMoveInput, FilesPutBackInput, FilesPutBackOutput,
-        FilesUploadInput, FilesWriteInput, LinkLeads, PhpSource, Plugin, PluginsActivateInput,
-        PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput,
-        SystemInfoOutput, Theme, ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
+        FilesUploadInput, FilesWriteInput, LeftOut, LinkLeads, PhpSource, Plugin,
+        PluginsActivateInput, PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput,
+        SiteCheckOutput, SystemInfoOutput, Theme, ThemeState, ThemesActivateInput,
+        ThemesListOutput, UpdateInput, UpdateKind, UpdateSettings, WordpressReleases,
+        WordpressUpdateInput,
     },
 };
 
@@ -98,6 +102,17 @@ fn generated_types_are_current() {
     check::<SiteView>();
     check::<SoftwareView>();
     check::<UpdateView>();
+    check::<UpdateItem>();
+    check::<UpdateKind>();
+    check::<UpdateState>();
+    check::<UpdateRunStage>();
+    check::<UpdateRunView>();
+    check::<UpdatedBy>();
+    check::<UpdateSettings>();
+    check::<UpdateSettingsView>();
+    check::<SiteUpdatesView>();
+    check::<LeftOut>();
+    check::<WordpressReleases>();
     check::<UptimeState>();
     check::<CronState>();
     check::<CronView>();
@@ -126,4 +141,5 @@ fn generated_types_are_current() {
     check::<SiteCheckOutput>();
     check::<ThemesActivateInput>();
     check::<UpdateInput>();
+    check::<WordpressUpdateInput>();
 }

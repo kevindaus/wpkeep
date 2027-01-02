@@ -11,10 +11,10 @@ use wpkeep_core::{
     contracts::{
         Adapter, AdapterKind, AdapterSession, Authentication, BackupPart, BackupSink, BackupSource,
         CapabilityId, CapabilityReport, CapabilityState, ConnectionProfile, Effect, ErrorCode,
-        IdentityStrength, InstallationIdentity, KeySetup, OperationId, Purpose, Result, RunContext,
-        RunId, SecretBytes, UserAction, WpKeepError,
+        IdentityStrength, InstallationIdentity, KeySetup, Operation, OperationId, Purpose, Result,
+        RunContext, RunId, SecretBytes, UserAction, WpKeepError,
     },
-    operations::RESTORE_BEGINS,
+    operations::{RESTORE_BEGINS, SiteRestore},
 };
 
 use crate::SECRET_MARKER;
@@ -41,6 +41,8 @@ struct State {
     identity: InstallationIdentity,
     found_settings: BTreeMap<String, String>,
     answers: BTreeMap<OperationId, Value>,
+    /// Answers that change once another operation has run.
+    later: BTreeMap<OperationId, (OperationId, Value)>,
     backup: Vec<(BackupPart, Vec<u8>)>,
     capabilities: HashMap<OperationId, CapabilityState>,
     open_failures: VecDeque<WpKeepError>,
@@ -82,6 +84,7 @@ impl FakeAdapter {
                 },
                 found_settings: BTreeMap::new(),
                 answers,
+                later: BTreeMap::new(),
                 backup: Vec::new(),
                 capabilities: HashMap::new(),
                 open_failures: VecDeque::new(),
@@ -131,6 +134,11 @@ impl FakeAdapter {
 
     pub fn set_answer(&self, operation: OperationId, answer: Value) {
         self.state().answers.insert(operation, answer);
+    }
+
+    /// From the next run of `after` on, `operation` is answered like this.
+    pub fn set_answer_after(&self, after: OperationId, operation: OperationId, answer: Value) {
+        self.state().later.insert(after, (operation, answer));
     }
 
     pub fn set_capability(&self, operation: OperationId, state: CapabilityState) {
@@ -337,7 +345,12 @@ impl FakeSession {
         Ok(())
     }
 
-    async fn put_back(&self, source: &dyn BackupSource, context: &RunContext) -> Result<()> {
+    async fn put_back(
+        &self,
+        source: &dyn BackupSource,
+        is_whole: bool,
+        context: &RunContext,
+    ) -> Result<()> {
         let parts = context.limit(Effect::None, async {
             let mut parts = Vec::new();
             while let Some(part) = source.next().await? {
@@ -350,6 +363,9 @@ impl FakeSession {
             Ok(parts)
         });
         let parts = parts.await?;
+        if !is_whole {
+            return Ok(());
+        }
         context.step(RESTORE_BEGINS);
         context.limit(Effect::None, async { Ok(()) }).await?;
         self.adapter.state().backup = parts;
@@ -368,6 +384,9 @@ impl FakeSession {
         state.runs.push((operation.clone(), context.run_id));
         if let Some(error) = state.run_failures.pop_front() {
             return Err(error);
+        }
+        if let Some((other, answer)) = state.later.remove(operation) {
+            state.answers.insert(other, answer);
         }
         Ok(state.answers.get(operation).cloned().unwrap_or(Value::Null))
     }
@@ -463,7 +482,8 @@ impl AdapterSession for FakeSession {
             context.deadline += Duration::from_secs(3600);
         }
         if let Some(source) = &context.restore {
-            self.put_back(source.as_ref(), &context).await?;
+            self.put_back(source.as_ref(), *operation == SiteRestore::ID, &context)
+                .await?;
         }
         context
             .limit(Effect::Unknown, async {

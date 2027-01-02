@@ -33,7 +33,7 @@ const LEAVE_FREE: u64 = 256 * 1024 * 1024;
 
 /// Makes the restore's own folder in each of the others, and removes what
 /// earlier restores left behind before they began. Nobody else may look in.
-const PREPARE: &str = r#"umask 077
+pub(crate) const PREPARE: &str = r#"umask 077
 name=$1
 shift
 for folder; do
@@ -250,16 +250,7 @@ impl Site {
                     let root = plan.roots.iter().find(|root| root.name == *folder);
                     let root = root.filter(|_| missing.remove(folder.as_str()));
                     let root = root.ok_or_else(moved)?;
-                    Command::tool("env")
-                        .option("LC_ALL=C")
-                        .option("tar")
-                        .option("-x")
-                        .option("--same-permissions")
-                        .option("-f")
-                        .option("-")
-                        .option("-C")
-                        .value("", &format!("{}/new", plan.own(&root.path)))?
-                        .owned_by(self.owner.clone())
+                    self.unpack(&format!("{}/new", plan.own(&root.path)))?
                 }
             };
             let command = command.receives();
@@ -310,9 +301,20 @@ impl Site {
 
     /// Removes what was sent. If the connection is gone, the next restore does.
     async fn tidy(&self, plan: &Plan, connection: &SshConnection, context: &RunContext) {
+        self.tidy_up(&plan.name, plan.folders(), connection, context)
+            .await;
+    }
+
+    pub(crate) async fn tidy_up(
+        &self,
+        name: &str,
+        folders: BTreeSet<&str>,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) {
         let tidy = async {
-            let mut command = self.shell(TIDY).value("", &plan.name)?;
-            for folder in plan.folders() {
+            let mut command = self.shell(TIDY).value("", name)?;
+            for folder in folders {
                 command = command.value("", folder)?;
             }
             let context = RunContext {
@@ -328,7 +330,21 @@ impl Site {
         }
     }
 
-    fn shell(&self, script: &'static str) -> Command {
+    /// Unpacks an archive into `folder`.
+    pub(crate) fn unpack(&self, folder: &str) -> Result<Command> {
+        Ok(Command::tool("env")
+            .option("LC_ALL=C")
+            .option("tar")
+            .option("-x")
+            .option("--same-permissions")
+            .option("-f")
+            .option("-")
+            .option("-C")
+            .value("", folder)?
+            .owned_by(self.owner.clone()))
+    }
+
+    pub(crate) fn shell(&self, script: &'static str) -> Command {
         Command::tool("sh")
             .option("-c")
             .option(script)
@@ -338,7 +354,7 @@ impl Site {
 }
 
 /// Before the site changes, any failure is harmless.
-fn done(output: &Output) -> Result<()> {
+pub(crate) fn done(output: &Output) -> Result<()> {
     if output.exit_code == Some(0) {
         return Ok(());
     }
@@ -567,7 +583,7 @@ mod tests {
 
         const WP: &str = r#"#!/bin/sh
 site=${1#--path=}
-shift 4
+shift 5
 case "$1 $2" in
   "db export") { cat "$site/../db"; echo "-- Dump completed"; } >"$3" ;;
   "db import")

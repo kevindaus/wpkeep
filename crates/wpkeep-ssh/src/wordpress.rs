@@ -9,7 +9,8 @@ use wpkeep_core::{
         WpKeepError,
     },
     operations::{
-        PhpSource, Plugin, PluginsListOutput, SystemInfoOutput, Theme, ThemeState, ThemesListOutput,
+        PhpSource, Plugin, PluginsListOutput, SystemInfoOutput, Theme, ThemeState,
+        ThemesListOutput, WordpressReleases, is_small_release,
     },
 };
 
@@ -19,6 +20,10 @@ use crate::{
     find::Place,
     run::Output,
 };
+
+/// Each start of WordPress looks for overdue tasks, as a visit does. It would
+/// run them or leave its lock set, when WPKeep only wants to read.
+pub const NO_CRON: &str = r#"--exec=WP_CLI::add_wp_hook("muplugins_loaded", function () { remove_action("init", "wp_cron"); });"#;
 
 /// Older versions were not tested.
 const OLDEST_WP_CLI: (u32, u32) = (2, 10);
@@ -30,12 +35,30 @@ const MOST_SEARCHED: usize = 64 * 1024;
 /// What starting an attempt costs, compared with reading a byte.
 const ATTEMPT: usize = 64;
 
+/// Follows `WP_Automatic_Updater` and `Core_Upgrader::should_update_to_version`.
+const UPDATES_ITSELF: &str = r#"
+$is = function ($name) { return defined($name) && constant($name); };
+$all = get_site_option('auto_update_core_major', 'unset') === 'enabled';
+$small = get_site_option('auto_update_core_minor', 'enabled') === 'enabled';
+if (defined('WP_AUTO_UPDATE_CORE')) {
+    $chosen = constant('WP_AUTO_UPDATE_CORE');
+    $all = $chosen === true || in_array($chosen, ['beta', 'rc', 'development', 'branch-development'], true);
+    $small = $all || $chosen === 'minor';
+}
+if ($is('AUTOMATIC_UPDATER_DISABLED') || $is('DISALLOW_FILE_MODS')) {
+    $all = $small = false;
+}
+echo json_encode(['wordpress_updates_itself' => $all ? 'all' : ($small ? 'small' : 'none')]);
+"#;
+
 /// A WordPress folder that was found on the server, and how to run WP-CLI for
 /// it.
 pub struct Site {
     pub(crate) folder: String,
     pub(crate) wp_cli: String,
     pub(crate) owner: Option<Owner>,
+    /// The first two numbers.
+    pub wp_cli_version: (u32, u32),
 }
 
 #[derive(Deserialize)]
@@ -100,7 +123,8 @@ impl Site {
     ) -> Result<Self> {
         let folder = place.folder(connection, context).await?;
         context.step(format!("Opening WordPress in {folder}."));
-        let site = Self {
+        let mut site = Self {
+            wp_cli_version: (0, 0),
             folder: folder.to_owned(),
             owner: connection.owner_to_use(folder, context).await?,
             wp_cli: place.wp_cli(connection, context).await?.to_owned(),
@@ -126,6 +150,7 @@ impl Site {
                 format!("WP-CLI on this server is too old. WPKeep needs {major}.{minor} or newer."),
             ));
         }
+        site.wp_cli_version = numbers(&info.wp_cli_version).unwrap_or_default();
         Ok(site)
     }
 
@@ -175,16 +200,17 @@ impl Site {
         connection: &SshConnection,
         context: &RunContext,
     ) -> Result<SystemInfoOutput> {
-        let version = self.wp(&["core", "version"])?;
-        let (version, updates, info, multisite) = tokio::try_join!(
-            succeed(connection, &version, context),
+        let (version, updates, info, multisite, updates_itself) = tokio::try_join!(
+            self.wordpress_version(connection, context),
             self.core_updates(connection, context),
             self.cli_info(connection, context),
             self.is_multisite(connection, context),
+            self.updates_itself(connection, context),
         )?;
-        let version = find_version(&version.stdout).ok_or_else(unreadable)?;
         Ok(SystemInfoOutput {
             wordpress_update: core_update(&updates, &version),
+            wordpress_small_update: small_core_update(&updates, &version),
+            wordpress_updates_itself: updates_itself,
             wordpress_version: version,
             php_version: info.php_version,
             php_source: PhpSource::CommandLine,
@@ -233,6 +259,28 @@ impl Site {
             .ok_or_else(unreadable)
     }
 
+    /// Reads it from a file, so it works even if WordPress doesn't start.
+    pub async fn wordpress_version(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<String> {
+        let output = succeed(connection, &self.wp(&["core", "version"])?, context).await?;
+        find_version(&output.stdout).ok_or_else(unreadable)
+    }
+
+    /// Runs a script as the site's owner, from the same folder as WP-CLI. It
+    /// gets the program and the site's folder first.
+    pub fn script(&self, script: &'static str) -> Result<Command> {
+        Ok(Command::site_code("sh", &self.folder)?
+            .option("-c")
+            .option(script)
+            .option("sh")
+            .value("", &self.wp_cli)?
+            .value("--path=", &self.folder)?
+            .owned_by(self.owner.clone()))
+    }
+
     /// Reads WordPress's own note. Asking for updates would change the site.
     async fn core_updates(
         &self,
@@ -255,6 +303,31 @@ impl Site {
             Err(error) => {
                 tracing::info!(code = ?error.code, "the note about updates can't be read");
                 Ok(Vec::new())
+            }
+        }
+    }
+
+    /// What WordPress would install by itself. A plugin can still change that.
+    async fn updates_itself(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<Option<WordpressReleases>> {
+        #[derive(Deserialize)]
+        struct Answer {
+            wordpress_updates_itself: WordpressReleases,
+        }
+        match succeed(connection, &self.wp(&["eval", UPDATES_ITSELF])?, context).await {
+            Ok(output) => Ok(find_json::<Answer>(&output.stdout)
+                .pop()
+                .map(|answer| answer.wordpress_updates_itself)),
+            Err(error) if error.code.is_transient() || error.code == ErrorCode::Cancelled => {
+                Err(error)
+            }
+            // The versions still count without it.
+            Err(error) => {
+                tracing::info!(code = ?error.code, "how WordPress updates itself can't be read");
+                Ok(None)
             }
         }
     }
@@ -296,7 +369,8 @@ impl Site {
     pub fn wp_with_plugins(&self, words: &[&'static str]) -> Result<Command> {
         let mut command = Command::site_code(&self.wp_cli, &self.folder)?
             .value("--path=", &self.folder)?
-            .option("--skip-packages");
+            .option("--skip-packages")
+            .option(NO_CRON);
         for word in words {
             command = command.option(word);
         }
@@ -557,12 +631,34 @@ fn database_hash(output: &[u8]) -> Option<String> {
 /// The newer version that WordPress would offer. A note from before the last
 /// update of WordPress is out of date.
 fn core_update(output: &[u8], installed: &str) -> Option<String> {
+    offers(output, installed)
+        .find(|update| update.response == "upgrade")
+        .map(|update| update.current)
+}
+
+/// WordPress names the newest release first, and the small ones only as what it
+/// could install by itself.
+fn small_core_update(output: &[u8], installed: &str) -> Option<String> {
+    offers(output, installed)
+        .filter(|update| matches!(update.response.as_str(), "upgrade" | "autoupdate"))
+        .map(|update| update.current)
+        .filter(|version| is_small_release(installed, version))
+        .max_by_key(|version| all_numbers(version))
+}
+
+fn offers(output: &[u8], installed: &str) -> impl Iterator<Item = CoreUpdate> {
     find_json::<CoreUpdates>(output)
         .into_iter()
-        .filter(|note| note.version_checked == installed)
+        .filter(move |note| note.version_checked == installed)
         .flat_map(|note| note.updates)
-        .find(|update| update.response == "upgrade" && update.current != installed)
-        .map(|update| update.current)
+        .filter(move |update| update.current != installed)
+}
+
+fn all_numbers(version: &str) -> Vec<u32> {
+    version
+        .split(['.', '-'])
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
 }
 
 fn plugin(row: PluginRow) -> Option<Plugin> {
@@ -791,6 +887,15 @@ bye []"#;
         assert_eq!(found(&note("upgrade", "6.9")), None);
         assert_eq!(found("false"), None);
         assert_eq!(found(""), None);
+
+        // A repair is known even if a big release comes first.
+        let small = |note: &str, installed| small_core_update(note.as_bytes(), installed);
+        let big_first = note("upgrade", "7.0");
+        assert_eq!(small(&big_first, "7.0").as_deref(), Some("7.0.2"));
+        assert_eq!(small(&note("upgrade", "7.0.2"), "7.0.2"), None);
+        assert_eq!(small(&note("upgrade", "7.1"), "7.1"), None);
+        let two = r#"{"updates":[{"response":"autoupdate","current":"7.0.9"},{"response":"autoupdate","current":"7.0.10"}],"version_checked":"7.0"}"#;
+        assert_eq!(small(two, "7.0").as_deref(), Some("7.0.10"));
     }
 
     #[test]
