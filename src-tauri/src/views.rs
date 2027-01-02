@@ -23,7 +23,7 @@ use wpkeep_core::{
 use wpkeep_infra::{
     BackupRecord, BackupState, ClaudeAccess, ClaudeAsked, OldFilesRecord, SavedAnswer, StartedBy,
 };
-use wpkeep_sftp::FoundFolder;
+use wpkeep_ssh::FoundFolder;
 
 use crate::claude::RequestState;
 

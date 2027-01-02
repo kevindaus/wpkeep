@@ -34,6 +34,7 @@ use wpkeep_testkit::{AdapterUnderTest, FakeAuthentication, FakeStore, broken_ada
 use crate::{
     SshAdapter, SshConnection, SshSettings,
     command::Command,
+    find_sites,
     support::{Client, context, key_file, password},
     unlock_key,
 };
@@ -163,6 +164,47 @@ async fn real_server_shows_a_site_as_it_is() {
         .option(")");
     // The empty folder shows that the search itself works.
     assert_eq!(as_root(traces).await, "/home/site/empty\n");
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_finds_the_site_and_wp_cli() {
+    // This account has one site, so nobody has to choose.
+    let only = client("other", "").await;
+    let session = open(&only).await.unwrap();
+    let identity = session.identify(&context(LIMIT)).await.unwrap();
+    assert_eq!(identity.home_url, "https://network.test");
+    let found = BTreeMap::from([("path".to_owned(), NETWORK.to_owned())]);
+    assert_eq!(session.found_settings(), found);
+
+    // A folder that was entered is not looked for, and stays as it is.
+    let session = open(&client("site", TRICKY).await).await.unwrap();
+    session.identify(&context(LIMIT)).await.unwrap();
+    assert!(session.found_settings().is_empty());
+
+    for user in ["site", "root"] {
+        let several = client(user, "").await;
+        let error = identify_error(&several).await;
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{user}");
+        let found = find_sites(
+            &several.profile,
+            several.logins.as_ref(),
+            &several.host_keys,
+            &context(LIMIT),
+        )
+        .await
+        .unwrap();
+        let has = |folder: &str| found.iter().any(|site| site.folder == folder);
+        assert!(has(TRICKY) && has(SLOW), "{user}: {found:?}");
+        // Only root can look into another account.
+        assert_eq!(has(NETWORK), user == "root");
+        assert!(!has("/home/site/empty"));
+        assert!(
+            found
+                .iter()
+                .all(|site| site.wordpress_version.as_deref() == Some("7.0"))
+        );
+    }
 }
 
 #[tokio::test]

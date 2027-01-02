@@ -94,6 +94,12 @@ pub trait AdapterSession: Send + Sync {
         context: &RunContext,
     ) -> Result<Value>;
 
+    /// Settings that the user left empty and the session found by itself. They
+    /// are saved once the connection works.
+    fn found_settings(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
     /// For a session that can put the agent on its site.
     fn installer(&self) -> Option<&dyn AgentInstaller> {
         None

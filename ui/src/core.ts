@@ -93,9 +93,9 @@ export const credentialImportKey = (profile: string, passphrase: string) =>
 export const credentialDelete = (profile: string) =>
   invoke<void>("credential_delete", { profile });
 
-/** Folders with WordPress that an SFTP login can see. */
-export const sftpFindSites = (profile: string) =>
-  invoke<FoundFolderView[]>("sftp_find_sites", { profile });
+/** Folders with WordPress that an SSH or SFTP login can see. */
+export const profileFindSites = (profile: string) =>
+  invoke<FoundFolderView[]>("profile_find_sites", { profile });
 /** Adds SFTP with the server and login of the site's SSH connection. */
 export const sftpLikeSsh = (site: string) => invoke<string>("sftp_like_ssh", { site });
 

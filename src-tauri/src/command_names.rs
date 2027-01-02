@@ -19,7 +19,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "credential_set_up_key",
     "credential_import_key",
     "credential_delete",
-    "sftp_find_sites",
+    "profile_find_sites",
     "sftp_like_ssh",
     "host_key_offered",
     "host_key_accept",
