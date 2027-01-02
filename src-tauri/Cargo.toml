@@ -45,6 +45,7 @@ wpkeep-infra.workspace = true
 wpkeep-sftp.workspace = true
 wpkeep-ssh.workspace = true
 wpkeep-testkit = { workspace = true, optional = true }
+x509-parser = "0.18"
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]

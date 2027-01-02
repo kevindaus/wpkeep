@@ -267,28 +267,10 @@ impl Cron {
     }
 }
 
-/// Only the folder is taken from what WordPress says. A site isn't trusted,
-/// and must not send WPKeep to another server.
 fn cron_address(home: &str, wordpress: Option<&str>) -> Option<Url> {
-    let mut address = Url::parse(home).ok()?;
-    if !matches!(address.scheme(), "http" | "https") {
-        return None;
-    }
-    let bare = |url: &Url| {
-        url.host_str()
-            .map(|host| host.trim_start_matches("www.").to_owned())
-    };
-    let folder = wordpress
-        .and_then(|other| Url::parse(other).ok())
-        .filter(|other| bare(other) == bare(&address))
-        .map_or_else(
-            || address.path().to_owned(),
-            |other| other.path().to_owned(),
-        );
-    address.set_path(&format!("{}/wp-cron.php", folder.trim_end_matches('/')));
+    let mut address = page::wordpress_file(&Url::parse(home).ok()?, wordpress, "wp-cron.php")?;
     // Without a value, WordPress sets its own lock.
     address.set_query(Some("doing_wp_cron"));
-    address.set_fragment(None);
     Some(address)
 }
 

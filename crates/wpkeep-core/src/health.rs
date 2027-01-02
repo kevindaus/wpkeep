@@ -32,6 +32,24 @@ pub struct Known<'a> {
     /// The scheduled tasks, and when they were read. A task that was on time
     /// then isn't late because the answer is old.
     pub tasks: Option<(&'a CronStatusOutput, OffsetDateTime)>,
+    pub outside: Option<&'a Outside>,
+}
+
+/// What any visitor can find out about a website. Nothing stands for what
+/// WPKeep can't tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outside {
+    pub certificate: Option<Certificate>,
+    pub leads_to_https: Option<bool>,
+    pub log_is_public: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Certificate {
+    #[serde(with = "time::serde::rfc3339")]
+    pub from: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub until: OffsetDateTime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,6 +62,10 @@ pub enum Check {
     PhpSupport,
     LateTasks,
     HiddenFromSearch,
+    /// Whether anyone can open WordPress's error log.
+    PublicLog,
+    Certificate,
+    HttpsRedirect,
 }
 
 /// The order is the one in which findings are shown.
@@ -77,6 +99,17 @@ pub enum Finding {
     },
     /// A live site asks search engines to stay away.
     HiddenFromSearch,
+    /// Anyone can open `wp-content/debug.log`.
+    PublicLog,
+    /// Renewal is normally over by now.
+    Certificate {
+        #[serde(with = "time::serde::rfc3339")]
+        #[cfg_attr(feature = "typescript", ts(type = "string"))]
+        until: OffsetDateTime,
+    },
+    /// The address without encryption shows the site instead of leading to
+    /// the secure one.
+    HttpsRedirect,
 }
 
 impl Finding {
@@ -89,18 +122,24 @@ impl Finding {
             Self::PhpSupport { .. } => Check::PhpSupport,
             Self::LateTasks { .. } => Check::LateTasks,
             Self::HiddenFromSearch => Check::HiddenFromSearch,
+            Self::PublicLog => Check::PublicLog,
+            Self::Certificate { .. } => Check::Certificate,
+            Self::HttpsRedirect => Check::HttpsRedirect,
         }
     }
 
     #[must_use]
     pub const fn level(&self) -> Level {
         match self {
-            Self::ErrorsShown | Self::OpenRegistration { .. } | Self::Https { .. } => {
-                Level::Problem
-            }
-            Self::PhpSupport { .. } | Self::LateTasks { .. } | Self::HiddenFromSearch => {
-                Level::Advice
-            }
+            Self::ErrorsShown
+            | Self::PublicLog
+            | Self::OpenRegistration { .. }
+            | Self::Https { .. }
+            | Self::Certificate { .. } => Level::Problem,
+            Self::HttpsRedirect
+            | Self::PhpSupport { .. }
+            | Self::LateTasks { .. }
+            | Self::HiddenFromSearch => Level::Advice,
         }
     }
 }
@@ -119,7 +158,13 @@ type Verdict = Option<Result<(), Finding>>;
 #[must_use]
 pub fn examine(known: Known<'_>, now: OffsetDateTime) -> Report {
     let settings = known.settings;
-    let verdicts: [(Check, Verdict); 6] = [
+    let https = settings.and_then(https);
+    // A site without HTTPS has that finding, and needs no second one.
+    let secured = |verdict: Verdict| match https {
+        Some(Err(_)) => Some(Ok(())),
+        _ => verdict,
+    };
+    let verdicts: [(Check, Verdict); 9] = [
         (
             Check::ErrorsShown,
             settings
@@ -132,7 +177,31 @@ pub fn examine(known: Known<'_>, now: OffsetDateTime) -> Report {
                 .and_then(|s| s.registration.as_ref())
                 .map(registration),
         ),
-        (Check::Https, settings.and_then(https)),
+        (
+            Check::PublicLog,
+            known
+                .outside
+                .and_then(|outside| outside.log_is_public)
+                .map(|public| fine_unless(public, Finding::PublicLog)),
+        ),
+        (
+            Check::Certificate,
+            known
+                .outside
+                .and_then(|outside| outside.certificate)
+                .map(|dates| certificate(dates, now))
+                .or_else(|| secured(None)),
+        ),
+        (
+            Check::HttpsRedirect,
+            secured(
+                known
+                    .outside
+                    .and_then(|outside| outside.leads_to_https)
+                    .map(|leads| fine_unless(!leads, Finding::HttpsRedirect)),
+            ),
+        ),
+        (Check::Https, https.clone()),
         (
             Check::PhpSupport,
             known.info.and_then(|info| php_support(info, now)),
@@ -185,6 +254,17 @@ fn https(settings: &SiteHealthOutput) -> Verdict {
         None if addresses.iter().all(|address| address.is_some()) => Some(Ok(())),
         None => None,
     }
+}
+
+/// Certificates are renewed well before they end, and the short ones of today
+/// can't wait for a fixed number of days.
+fn certificate(dates: Certificate, now: OffsetDateTime) -> Result<(), Finding> {
+    let lifetime: Duration = dates.until - dates.from;
+    let soon = Duration::days(14).min(lifetime / 5);
+    fine_unless(
+        dates.until - now < soon,
+        Finding::Certificate { until: dates.until },
+    )
 }
 
 fn php_support(info: &SystemInfoOutput, now: OffsetDateTime) -> Verdict {
@@ -299,12 +379,28 @@ mod tests {
             info: Some(&info("8.4.2")),
             settings: Some(settings),
             tasks: Some((&tasks(&[]), now())),
+            outside: Some(&good_outside()),
         };
         examine(known, now())
     }
 
     fn live(settings: &SiteHealthOutput) -> Report {
         with(settings, Environment::Production)
+    }
+
+    fn days(from: i64, until: i64) -> Certificate {
+        Certificate {
+            from: now() + Duration::days(from),
+            until: now() + Duration::days(until),
+        }
+    }
+
+    fn good_outside() -> Outside {
+        Outside {
+            certificate: Some(days(-30, 60)),
+            leads_to_https: Some(true),
+            log_is_public: Some(false),
+        }
     }
 
     #[test]
@@ -357,15 +453,74 @@ mod tests {
             info: None,
             settings: None,
             tasks: None,
+            outside: None,
         };
         let report = examine(nothing, now());
         assert!(report.findings.is_empty());
-        assert_eq!(report.unknown.len(), 6);
+        assert_eq!(report.unknown.len(), 9);
 
         // One secure address says nothing about the other.
         let mut settings = healthy();
         settings.home = None;
         assert_eq!(live(&settings).unknown, [Check::Https]);
+    }
+
+    #[test]
+    fn what_visitors_see_is_judged() {
+        let bad = Outside {
+            certificate: Some(days(-80, 10)),
+            leads_to_https: Some(false),
+            log_is_public: Some(true),
+        };
+        let report = |settings: &SiteHealthOutput, outside| {
+            let known = Known {
+                environment: Environment::Production,
+                info: Some(&info("8.4.2")),
+                settings: Some(settings),
+                tasks: Some((&tasks(&[]), now())),
+                outside,
+            };
+            examine(known, now())
+        };
+        let until = now() + Duration::days(10);
+        assert_eq!(
+            report(&healthy(), Some(&bad)).findings,
+            [
+                Finding::PublicLog,
+                Finding::Certificate { until },
+                Finding::HttpsRedirect
+            ]
+        );
+        // Without HTTPS, that is the only finding about it.
+        let mut plain = healthy();
+        plain.home = Some("http://a.test".to_owned());
+        let nothing = Outside {
+            certificate: None,
+            leads_to_https: None,
+            log_is_public: Some(false),
+        };
+        let without = report(&plain, Some(&nothing));
+        assert_eq!(without.findings.len(), 1);
+        assert!(without.unknown.is_empty());
+        // It has a certificate, and only its settings are behind.
+        let found = report(&plain, Some(&bad)).findings;
+        assert!(found.contains(&Finding::Certificate { until }));
+        assert!(!found.contains(&Finding::HttpsRedirect));
+    }
+
+    #[test]
+    fn a_certificate_ends_soon_for_its_length() {
+        let ends_soon = |from, until| certificate(days(from, until), now()).is_err();
+        // A year, 90 days and 45 days.
+        assert!(!ends_soon(-350, 15));
+        assert!(ends_soon(-352, 13));
+        assert!(!ends_soon(-75, 15));
+        assert!(!ends_soon(-35, 10));
+        assert!(ends_soon(-37, 8));
+        assert!(ends_soon(-90, -1));
+        // Six days.
+        assert!(!ends_soon(-4, 2));
+        assert!(ends_soon(-5, 1));
     }
 
     #[test]

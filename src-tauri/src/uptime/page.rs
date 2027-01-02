@@ -2,7 +2,7 @@
 
 use std::{error::Error, time::Duration};
 
-use reqwest::{Client, Response, StatusCode, Url, header::HeaderMap};
+use reqwest::{Client, ClientBuilder, Response, StatusCode, Url, header::HeaderMap};
 use uuid::Uuid;
 
 /// Reading the whole page lets the site finish and cache it. No normal page
@@ -24,6 +24,14 @@ pub enum Seen {
 /// Nothing if this computer can't check certificates.
 /// `purpose` tells the site's owner why WPKeep comes.
 pub fn client(purpose: &str, longest_answer: Duration) -> Option<Client> {
+    builder(purpose, longest_answer)
+        .build()
+        .inspect_err(|_| tracing::error!("websites can't be checked on this computer"))
+        .ok()
+}
+
+/// What every request to a public page has in common.
+pub fn builder(purpose: &str, longest_answer: Duration) -> ClientBuilder {
     // It lacks post-quantum encryption, which protects secrets for the future.
     // These requests hold none.
     #[allow(deprecated)]
@@ -35,9 +43,33 @@ pub fn client(purpose: &str, longest_answer: Duration) -> Option<Client> {
         .timeout(longest_answer)
         // An open connection could hide that the server's name is gone.
         .pool_max_idle_per_host(0)
-        .build()
-        .inspect_err(|_| tracing::error!("websites can't be checked on this computer"))
-        .ok()
+}
+
+/// Whether both are the same website, with or without `www`.
+pub fn is_same_site(one: &Url, other: &Url) -> bool {
+    let bare = |url: &Url| {
+        url.host_str()
+            .map(|host| host.trim_start_matches("www.").to_owned())
+    };
+    bare(one) == bare(other)
+}
+
+/// Where a file of WordPress is on the website. Only the folder is taken from
+/// what WordPress says. A site isn't trusted, and must not send WPKeep to
+/// another server.
+pub fn wordpress_file(home: &Url, wordpress: Option<&str>, file: &str) -> Option<Url> {
+    let mut address = home.clone();
+    if !matches!(address.scheme(), "http" | "https") {
+        return None;
+    }
+    let folder = wordpress
+        .and_then(|other| Url::parse(other).ok())
+        .filter(|other| is_same_site(other, home))
+        .map_or_else(|| home.path().to_owned(), |other| other.path().to_owned());
+    address.set_path(&format!("{}/{file}", folder.trim_end_matches('/')));
+    address.set_query(None);
+    address.set_fragment(None);
+    Some(address)
 }
 
 /// The same page at an address that no cache knows, because a stored page
