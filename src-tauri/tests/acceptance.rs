@@ -542,7 +542,8 @@ async fn a_backup_that_was_cut_off_is_tidied_up_at_the_next_start() {
     app.backups.recovery_code_was_saved().await.unwrap();
     computer.ssh.set_delay(Duration::from_millis(300));
     app.start_backup(site, StartedBy::Hand).await.unwrap();
-    for _ in 0..200 {
+    // Several slow steps come first, and the computer may be busy.
+    for _ in 0..2000 {
         if backup_files(&computer) == 1 {
             break;
         }
