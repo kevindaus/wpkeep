@@ -1,9 +1,16 @@
 use std::collections::HashSet;
 
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
+use time::OffsetDateTime;
 use wpkeep_core::contracts::{Result, SiteId};
 
-use crate::{Database, values::from_word};
+use crate::{
+    Database,
+    database::StorageError,
+    values::{from_time, from_word, time},
+};
+
+const ASKED_KEPT: u32 = 200;
 
 /// What the user lets Claude see. Off at first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,7 +27,62 @@ impl ClaudeAccess {
     }
 }
 
+/// One question from Claude, for the user to look back at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaudeAsked {
+    pub at: OffsetDateTime,
+    pub tool: String,
+    /// The sites it was about. Empty when it was about all shared sites.
+    pub site_names: Vec<String>,
+    pub was_answered: bool,
+}
+
 impl Database {
+    /// Keeps the newest ones only.
+    pub async fn save_claude_asked(&self, asked: ClaudeAsked) -> Result<()> {
+        self.with(move |sql| {
+            sql.execute(
+                "INSERT INTO claude_asked (at, tool, site_names, was_answered)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    time(asked.at)?,
+                    asked.tool,
+                    serde_json::to_string(&asked.site_names).map_err(|_| StorageError::Format)?,
+                    asked.was_answered
+                ],
+            )?;
+            sql.execute(
+                "DELETE FROM claude_asked WHERE id NOT IN
+                     (SELECT id FROM claude_asked ORDER BY id DESC LIMIT ?1)",
+                [ASKED_KEPT],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// The newest first.
+    pub async fn claude_asked(&self) -> Result<Vec<ClaudeAsked>> {
+        self.with(|sql| {
+            let mut statement = sql.prepare(
+                "SELECT at, tool, site_names, was_answered FROM claude_asked ORDER BY id DESC",
+            )?;
+            let mut rows = statement.query([])?;
+            let mut all = Vec::new();
+            while let Some(row) = rows.next()? {
+                all.push(ClaudeAsked {
+                    at: from_time(row.get(0)?)?,
+                    tool: row.get(1)?,
+                    site_names: serde_json::from_str(&row.get::<_, String>(2)?)
+                        .map_err(|_| StorageError::Format)?,
+                    was_answered: row.get(3)?,
+                });
+            }
+            Ok(all)
+        })
+        .await
+    }
+
     pub async fn claude_access(&self) -> Result<ClaudeAccess> {
         self.with(|sql| {
             let is_on = sql

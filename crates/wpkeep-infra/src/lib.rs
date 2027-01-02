@@ -34,7 +34,7 @@ pub use backup_key::{SavedCode, not_a_code};
 pub use backup_settings::SavedBackupSettings;
 pub use backup_sink::{BackupFile, free_space, remove_backup_file};
 pub use backup_source::BackupContent;
-pub use claude_access::ClaudeAccess;
+pub use claude_access::{ClaudeAccess, ClaudeAsked};
 pub use credentials::EncryptedCredentials;
 pub use database::Database;
 pub use old_files::{OldFilesContent, OldFilesRecord, OldFilesStore};

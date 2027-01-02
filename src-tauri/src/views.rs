@@ -20,7 +20,9 @@ use wpkeep_core::{
         ThemesList, ThemesListOutput, UpdateKind, UpdateSettings,
     },
 };
-use wpkeep_infra::{BackupRecord, BackupState, OldFilesRecord, SavedAnswer, StartedBy};
+use wpkeep_infra::{
+    BackupRecord, BackupState, ClaudeAccess, ClaudeAsked, OldFilesRecord, SavedAnswer, StartedBy,
+};
 use wpkeep_sftp::FoundFolder;
 
 #[derive(Debug, Serialize, TS)]
@@ -640,6 +642,49 @@ pub enum UptimeState {
     Down,
     /// Such as when a firewall stops WPKeep but lets visitors in.
     Unclear,
+}
+
+/// The connection to Claude.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ClaudeView {
+    pub is_on: bool,
+    #[ts(type = "string[]")]
+    pub sites: Vec<SiteId>,
+    /// The Claude app takes extensions on this kind of computer.
+    pub can_connect: bool,
+    /// The newest first.
+    pub asked: Vec<ClaudeAskedView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ClaudeAskedView {
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub at: OffsetDateTime,
+    pub tool: String,
+    /// Empty when it was about all shared sites.
+    pub site_names: Vec<String>,
+    pub was_answered: bool,
+}
+
+impl ClaudeView {
+    #[must_use]
+    pub fn new(access: ClaudeAccess, asked: Vec<ClaudeAsked>) -> Self {
+        Self {
+            is_on: access.is_on,
+            sites: access.sites.into_iter().collect(),
+            can_connect: crate::claude::CAN_CONNECT,
+            asked: asked
+                .into_iter()
+                .map(|one| ClaudeAskedView {
+                    at: one.at,
+                    tool: one.tool,
+                    site_names: one.site_names,
+                    was_answered: one.was_answered,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// How one site, or every site without its own settings, is backed up.

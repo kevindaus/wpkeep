@@ -2,6 +2,7 @@ import { type KeyboardEvent, type MouseEvent, type ReactNode, useRef, useState }
 
 import { AutoUpdateSettings } from "./AutoUpdateSettings";
 import { BackupSettings } from "./BackupSettings";
+import { ClaudeAccess } from "./ClaudeAccess";
 import { ChangeSites } from "./ChangeSites";
 import { type Change, plan, type SoftwareChip } from "./changes";
 import { siteAdd, siteUpdate } from "./core";
@@ -68,6 +69,7 @@ type Panel =
   | { group: string }
   | { label: Search }
   | { backups: true }
+  | { claude: true }
   | { updates: true }
   | { tasks: true }
   | { act: Change; sites: ListedSite[] };
@@ -297,6 +299,13 @@ export function SiteBrowser({
         content: <CronSettings onClose={close} />,
       };
     }
+    if (panel && "claude" in panel) {
+      return {
+        name: "Claude",
+        key: "claude",
+        content: <ClaudeAccess sites={sites} onClose={close} />,
+      };
+    }
     if (labelling && panel.label === search && marked) {
       return {
         name: "Tags and group",
@@ -431,6 +440,17 @@ export function SiteBrowser({
           >
             <Icon name="clock" />
             <span className="truncate">Scheduled tasks</span>
+          </button>
+          <button
+            className="nav-item"
+            disabled={changing}
+            onClick={() => {
+              setDrawer(false);
+              setPanel({ claude: true });
+            }}
+          >
+            <Icon name="chat" />
+            <span className="truncate">Claude</span>
           </button>
           {children}
         </div>
