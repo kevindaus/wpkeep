@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cron-settings-save"
+description = "Enables the cron_settings_save command without any pre-configured scope."
+commands.allow = ["cron_settings_save"]
+
+[[permission]]
+identifier = "deny-cron-settings-save"
+description = "Denies the cron_settings_save command without any pre-configured scope."
+commands.deny = ["cron_settings_save"]
