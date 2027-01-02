@@ -19,10 +19,11 @@ use wpkeep_core::{
     health::{Check, Finding, Known, examine},
     operations::{
         BackupScope, CronStatus, CronStatusOutput, Dispatcher, ErrorLog, NoInput, PhpSource,
-        PluginsActivate, PluginsDeactivate, PluginsList, PluginsListOutput, PluginsUpdate,
-        RESTORE_BEGINS, Registration, Registry, SiteBackup, SiteBackupInput, SiteCheck, SiteHealth,
-        SiteHealthOutput, SiteRestore, SiteRestoreInput, SystemInfo, SystemInfoOutput, ThemeState,
-        ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate,
+        PluginsActivate, PluginsDeactivate, PluginsList, PluginsListOutput, PluginsPutBack,
+        PluginsUpdate, RESTORE_BEGINS, Registration, Registry, SiteBackup, SiteBackupInput,
+        SiteCheck, SiteHealth, SiteHealthOutput, SiteRestore, SiteRestoreInput, SystemInfo,
+        SystemInfoOutput, ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesPutBack,
+        ThemesUpdate, WordpressUpdate,
     },
 };
 use wpkeep_infra::{
@@ -174,6 +175,8 @@ async fn real_server_recognizes_a_network() {
     assert_eq!(info["multisite"], true);
     // A new site has not looked for updates yet.
     assert_eq!(info["wordpress_update"], json!(null));
+    assert_eq!(info["wordpress_small_update"], json!(null));
+    assert_eq!(info["wordpress_updates_itself"], "small");
 }
 
 #[tokio::test]
@@ -634,7 +637,11 @@ async fn real_server_updates_plugins_and_themes() {
             .0
             .run(&SystemInfo::ID, json!({}), &context(LIMIT))
             .await;
-        assert_eq!(info.unwrap()["wordpress_update"], "7.0.9");
+        let info = info.unwrap();
+        assert_eq!(info["wordpress_update"], "7.0.9");
+        assert_eq!(info["wordpress_small_update"], "7.0.9");
+        // WordPress switches that on for a new site, but not for a network.
+        assert_eq!(info["wordpress_updates_itself"], "all");
         let update = |name: &str, from: &str, to: &str| {
             let file = format!("{name}/{name}.php");
             json!({ "name": file, "from": from, "to": to })
@@ -649,6 +656,16 @@ async fn real_server_updates_plugins_and_themes() {
         let old = ("1.0".to_owned(), Some("2.0".to_owned()));
         let new = ("2.0".to_owned(), None);
         assert_eq!(version(&site, "good").await, old);
+
+        let copies = tempfile::tempdir().unwrap();
+        let copy = copies.path().join(user);
+        let code = RecoveryCode::random().text();
+        let file = backup_file(&copy, &code).await;
+        let account = client(user, &folder).await;
+        back_up(&account, BackupScope::Content, file.clone())
+            .await
+            .unwrap();
+        file.finish().await.unwrap();
 
         // Only the versions that the user saw.
         for input in [
@@ -730,7 +747,66 @@ async fn real_server_updates_plugins_and_themes() {
         assert_eq!(version(&site, "breaks").await, new);
         let problem = site.problem().await.unwrap();
         assert!(problem.contains("missing_in_new_version()"), "{problem}");
-        site.off(&["breaks/breaks.php"], false).await.unwrap();
+
+        // The old versions come back from the backup.
+        let put_back = async |operation: OperationId, name: &str, version: &str| {
+            let folder = if operation == PluginsPutBack::ID {
+                "plugins"
+            } else {
+                "themes"
+            };
+            let item = name.split('/').next().unwrap();
+            let code = RecoveryCode::parse(&code).unwrap();
+            let mut context = context(LIMIT);
+            context.restore = Some(Arc::new(BackupContent::open_one(&copy, code, folder, item)));
+            let input = json!({ "name": name, "version": version });
+            site.0.run(&operation, input, &context).await
+        };
+        put_back(PluginsPutBack::ID, "breaks/breaks.php", "1.0")
+            .await
+            .unwrap();
+        // WordPress offers the update again once it next asks for updates.
+        assert_eq!(version(&site, "breaks").await.0, old.0);
+        assert_eq!(site.problem().await, None);
+        put_back(ThemesPutBack::ID, "look", "1.0").await.unwrap();
+        let error = put_back(PluginsPutBack::ID, "gone/gone.php", "1.0")
+            .await
+            .unwrap_err();
+        assert_eq!(error.effect, Effect::None);
+        assert!(error.message.contains("doesn't have it"), "{error:?}");
+        let left = Command::tool("find")
+            .value("", &format!("{folder}/wp-content"))
+            .unwrap()
+            .option("-name")
+            .option(".wpkeep-*");
+        assert_eq!(as_root(left).await, "");
+
+        // WordPress itself.
+        let version = async |site: &Changing| {
+            let context = context(LIMIT);
+            let info = site.0.run(&SystemInfo::ID, json!({}), &context).await;
+            info.unwrap()["wordpress_version"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let wordpress =
+            |from: &str, to: &str| site.run::<WordpressUpdate>(json!({ "from": from, "to": to }));
+        for (from, to) in [("6.9", "7.0.9"), ("7.0", "7.0.5")] {
+            let error = wordpress(from, to).await.unwrap_err();
+            assert_eq!(
+                (error.code, error.effect),
+                (ErrorCode::InvalidInput, Effect::None)
+            );
+        }
+        let error = wordpress("7.0", "7.9").await.unwrap_err();
+        assert_eq!(error.effect, Effect::None, "{}", error.message);
+        assert!(error.message.contains("newer PHP"), "{}", error.message);
+        assert_eq!(version(&site).await, "7.0");
+
+        // The database comes along too, or this would fail.
+        wordpress("7.0", "7.0.9").await.unwrap();
+        assert_eq!(version(&site).await, "7.0.9");
         assert_eq!(site.problem().await, None);
     };
     tokio::join!(test("site"), test("root"));

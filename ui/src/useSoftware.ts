@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 
-import { errorMessage, operationCancel, softwareList, softwareRead } from "./core";
+import {
+  errorMessage,
+  onSiteUpdatesChanged,
+  operationCancel,
+  softwareList,
+  softwareRead,
+} from "./core";
 import type { Software } from "./search";
 
 const AT_ONCE = 3;
@@ -22,16 +28,32 @@ export function useSoftware() {
   const round = useRef<Set<string>>(undefined);
 
   useEffect(() => {
-    softwareList().then(
-      (saved) => {
-        const known = saved.flatMap(({ site, info, plugins, themes, problem, read_at }) =>
-          plugins && themes ? [[site, { info, plugins, themes, problem, read_at }] as const] : [],
-        );
-        // What was read since then is newer.
-        setSites((read) => new Map([...known, ...read]));
-      },
-      (problem) => setError(errorMessage(problem)),
-    );
+    const load = () =>
+      softwareList().then(
+        (saved) => {
+          const known = saved.flatMap(({ site, info, plugins, themes, problem, read_at }) =>
+            plugins && themes ? [[site, { info, plugins, themes, problem, read_at }] as const] : [],
+          );
+          setSites((read) => {
+            const isOlder = ([site, { read_at }]: (typeof known)[number]) =>
+              Date.parse(read.get(site)?.read_at ?? "") > Date.parse(read_at);
+            return new Map([...read, ...known.filter((one) => !isOlder(one))]);
+          });
+        },
+        (problem) => setError(errorMessage(problem)),
+      );
+    void load();
+    // The core reads a site itself after it has updated it. A run says a lot,
+    // and only the last word counts.
+    let later: ReturnType<typeof setTimeout>;
+    const listening = onSiteUpdatesChanged(() => {
+      clearTimeout(later);
+      later = setTimeout(() => void load(), 500);
+    });
+    return () => {
+      clearTimeout(later);
+      void listening.then((stop) => stop());
+    };
   }, []);
 
   async function read(site: string, request: string): Promise<Software> {

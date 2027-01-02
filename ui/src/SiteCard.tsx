@@ -49,6 +49,11 @@ export function SiteCard(props: Props) {
         WordPress doesn't start
       </span>
     ),
+    typeof site.updates?.stopped === "string" && (
+      <span key="updates" className="font-medium text-danger" title={site.updates.stopped}>
+        Automatic updates stopped
+      </span>
+    ),
     site.environment !== "production" && !site.tags.includes(site.environment) && (
       <span key="environment">{environments[site.environment]}</span>
     ),

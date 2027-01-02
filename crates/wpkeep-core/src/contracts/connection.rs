@@ -52,6 +52,11 @@ impl fmt::Debug for ConfirmationToken {
     }
 }
 
+/// Names the work that has a site to itself. While it does, every other change
+/// is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoldId(pub u64);
+
 #[derive(Clone, Default)]
 pub struct ExecuteOptions {
     /// May shorten the operation's own limit. It cannot extend it.
@@ -59,6 +64,8 @@ pub struct ExecuteOptions {
     pub cancel: CancellationToken,
     pub on_progress: Option<ProgressListener>,
     pub confirmation: Option<ConfirmationToken>,
+    /// For the work that has the site to itself. See [`HoldId`].
+    pub hold: Option<HoldId>,
     /// Where a backup goes. Nothing for every other operation.
     pub backup: Option<Arc<dyn BackupSink>>,
     /// What a restore puts back. Nothing for every other operation.
