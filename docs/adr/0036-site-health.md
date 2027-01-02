@@ -16,6 +16,7 @@ WordPress has a Site Health screen. Kevin wants to see the same kind of problems
 - A certificate ends soon with less than 14 days left, or less than a fifth of its lifetime if that is shorter. Renewal normally comes earlier, and lifetimes get shorter.
 - The address is the one that the user entered. From what the site says, only the folder of WordPress is used, as in ADR 34.
 - Scheduled tasks come from `cron.status` (ADR 34).
+- Version 0.2.0 of the agent answers `site.health` and `cron.status` too, with the same answers as over SSH. It sends settings by name and never the path of a log.
 - A site is checked when its tab opens, when the user reads it again, and when several sites are read at once. Nothing runs in the background. A site with SFTP alone only gets the checks from outside.
 - What was read is saved, and judged each time it is shown. So a certificate can come close to its end, and a site can become a live one, without a new check.
 - Only open problems count in the Attention filter. The Health filter also shows advice.
@@ -29,6 +30,8 @@ WordPress has a Site Health screen. Kevin wants to see the same kind of problems
 
 ## Consequences
 
+- What an agent may do is fixed when it is added (ADR 25). An agent from before 0.2.0 has to be removed and added again for these checks. An update alone isn't enough.
+- Unlike WP-CLI, the agent doesn't start overdue tasks when it reads.
 - A firewall that refuses WPKeep leaves these checks unknown. A log in an unusual place is unknown too.
 - A certificate that has already ended stops the connection, so these checks are unknown. The uptime check (ADR 22) reports that site as broken and says why.
 - Plugins are left out of the read. A plugin that changes one of these settings while it runs can make a finding wrong.

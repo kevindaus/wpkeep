@@ -26,7 +26,7 @@ interface Props {
   name: string;
   isLive: boolean;
   isPaused: boolean;
-  /** The site is connected over SSH, which can list the tasks. */
+  /** The site has a working connection that can list the tasks. */
   canRead: boolean;
   /** How often the rest of the site was read since the tab opened. The tasks
    * come after it, each time. */
@@ -130,7 +130,7 @@ export function ScheduledTasks(props: Props) {
           )
         ) : (
           !canRead &&
-          "With a working SSH connection, WPKeep can also show which tasks are overdue."
+          "With a working connection over SSH or the agent, WPKeep can also show which tasks are overdue."
         )}
       </p>
       {names.length > 0 && (

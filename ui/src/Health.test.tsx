@@ -52,7 +52,7 @@ const show = (health: HealthView | undefined, props = {}) =>
       site="site-1"
       health={health}
       isPaused={false}
-      canRead
+      reader="ssh"
       busy={false}
       onShowTasks={() => {}}
       {...props}
@@ -108,12 +108,16 @@ test("says why it can't tell", () => {
   core();
   const unknown: HealthView["unknown"] = ["https", "certificate", "public_log"];
   const lines = () => screen.getAllByRole("listitem", { hidden: true }).map((li) => li.textContent);
-  show({ ...healthy, unknown, has_settings: false }, { canRead: false });
+  show({ ...healthy, unknown, has_settings: false }, { reader: undefined });
   expect(lines()).toEqual([
-    "HTTPS in WordPress's addresses: it needs SSH",
+    "HTTPS in WordPress's addresses: it needs SSH or the agent",
     "Certificate: the website gave no clear answer",
     "Access to the error log: WPKeep doesn't know if there is one",
   ]);
+  cleanup();
+  // The permissions of an agent never change.
+  show({ ...healthy, unknown, has_settings: false }, { reader: "agent" });
+  expect(lines()[0]).toMatch(/Remove the agent and add it again/);
   cleanup();
   const problem = "The server didn't answer.";
   show({ ...healthy, unknown, has_settings: false, has_outside: false, problem });

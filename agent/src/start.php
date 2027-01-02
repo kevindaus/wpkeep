@@ -8,7 +8,7 @@ if (!defined('WPKEEP_SITE')) {
     exit;
 }
 
-define('WPKEEP_AGENT_VERSION', '0.1.0');
+define('WPKEEP_AGENT_VERSION', '0.2.0');
 
 require __DIR__ . '/Refused.php';
 require __DIR__ . '/PrivateFile.php';

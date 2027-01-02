@@ -18,6 +18,8 @@ final class Operations
     ];
     /** Allowed where the site isn't the one that the user confirmed. */
     const ON_ANOTHER_SITE = ['system.identify', 'pair.begin', 'pair.rebind'];
+    /** The longest overdue. WPKeep refuses a longer list. */
+    const MOST_NAMED_TASKS = 50;
 
     public static function isAllowed(string $operation, Settings $settings, Pairing $pairing): bool
     {
@@ -51,6 +53,8 @@ final class Operations
             case 'system.info 1':
             case 'plugins.list 1':
             case 'themes.list 1':
+            case 'site.health 1':
+            case 'cron.status 1':
                 return WordPress::QUIET;
             case 'site.check 1':
                 return WordPress::FULL;
@@ -110,6 +114,10 @@ final class Operations
                 return ['plugins' => self::plugins()];
             case 'themes.list':
                 return ['themes' => self::themes()];
+            case 'site.health':
+                return self::health();
+            case 'cron.status':
+                return self::tasks();
             case 'site.check':
                 // It got this far.
                 return ['problem' => null];
@@ -209,6 +217,93 @@ final class Operations
             ];
         }
         return $list;
+    }
+
+    /** Settings, and no opinion about them. WPKeep has the rules. */
+    private static function health(): array
+    {
+        $registration = ['state' => 'closed'];
+        if (get_option('users_can_register')) {
+            $role = self::text('default_role');
+            $registration = $role === null ? null : ['state' => 'open', 'role' => $role];
+        }
+        $public = get_option('blog_public', null);
+        return [
+            'errors_shown' => self::showsErrors(),
+            'error_log' => self::errorLog(),
+            'registration' => $registration,
+            'home' => self::text('home'),
+            'address' => self::text('siteurl'),
+            'hidden_from_search' => $public === null ? null : !$public,
+        ];
+    }
+
+    private static function text(string $option): ?string
+    {
+        $text = get_option($option);
+        return is_string($text) && $text !== '' ? $text : null;
+    }
+
+    /** As in wp_debug_mode(). The agent has changed PHP's own setting. */
+    private static function showsErrors(): ?bool
+    {
+        if (!WP_DEBUG) {
+            return false;
+        }
+        return WP_DEBUG_DISPLAY === null ? null : (bool) WP_DEBUG_DISPLAY;
+    }
+
+    /** Never the path itself, because it says much about a server. */
+    private static function errorLog(): string
+    {
+        if (!WP_DEBUG || !WP_DEBUG_LOG) {
+            return 'off';
+        }
+        if (in_array(strtolower((string) WP_DEBUG_LOG), ['true', '1'], true)) {
+            return WP_CONTENT_DIR === ABSPATH . 'wp-content' ? 'usual' : 'elsewhere';
+        }
+        return is_string(WP_DEBUG_LOG) ? 'elsewhere' : 'off';
+    }
+
+    /** WordPress's own list. Looking at it runs nothing. */
+    private static function tasks(): array
+    {
+        $now = time();
+        $list = get_option('cron');
+        $list = is_array($list) ? $list : [];
+        ksort($list);
+        $scheduled = $overdue = 0;
+        $named = [];
+        $next = null;
+        foreach ($list as $due => $hooks) {
+            // One entry is the version of the list. The last second that a
+            // date can show is in the year 9999.
+            if (!is_int($due) || $due < 0 || $due > 253402300799 || !is_array($hooks)) {
+                continue;
+            }
+            $date = gmdate('Y-m-d\TH:i:s\Z', $due);
+            foreach ($hooks as $hook => $events) {
+                $events = is_array($events) ? count($events) : 0;
+                $scheduled += $events;
+                // A task that is due this minute is about to run.
+                if ($now - $due <= 60) {
+                    $next = $next ?? ($events > 0 ? $date : null);
+                    continue;
+                }
+                $overdue += $events;
+                for ($i = 0; $i < $events && count($named) < self::MOST_NAMED_TASKS; $i++) {
+                    $named[] = ['hook' => (string) $hook, 'due_at' => $date];
+                }
+            }
+        }
+        return [
+            'disabled' => defined('DISABLE_WP_CRON') && DISABLE_WP_CRON,
+            'address' => self::text('siteurl'),
+            'scheduled' => $scheduled,
+            'overdue' => $overdue,
+            'overdue_tasks' => $named,
+            'next_at' => $next,
+        ];
     }
 
     /** The newer version, if this site can install it. From WordPress's own note. */

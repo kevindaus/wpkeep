@@ -9,7 +9,8 @@ foreach (['agent', 'reader'] as $agent) {
     save("$folder/$agent/config.php", [
         'agent' => $all['agent'],
         'appKey' => $all['appPublicKey'],
-        'grants' => $agent === 'agent' ? ['made.up'] : ['system.info', 'plugins.list', 'themes.list', 'site.check'],
+        'grants' => $agent === 'agent' ? ['made.up'] : ['system.info', 'plugins.list', 'themes.list', 'site.check',
+            'site.health', 'cron.status'],
         'made' => 0,
     ]);
     save("$folder/$agent/state/keys.php", [
