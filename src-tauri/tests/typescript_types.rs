@@ -8,11 +8,11 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 use wpkeep::views::{
     AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
-    BackupStage, BackupView, ChosenFileView, CronState, CronView, ErrorView, FoundFolderView,
-    HostKeyView, LogLineView, OldFilesView, OtherSiteView, ProfileView, RecoveryCodeView,
-    RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm, SiteView, SoftwareView,
-    TransferView, UpdateItem, UpdateKind, UpdateRunStage, UpdateRunView, UpdateState, UpdateView,
-    UptimeState, UptimeView, VaultView,
+    BackupStage, BackupView, ChosenFileView, CronSettingsView, CronState, CronView, ErrorView,
+    FoundFolderView, HostKeyView, LogLineView, OldFilesView, OtherSiteView, ProfileView,
+    RecoveryCodeView, RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
+    SoftwareView, TransferView, UpdateItem, UpdateKind, UpdateRunStage, UpdateRunView, UpdateState,
+    UpdateView, UptimeState, UptimeView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
@@ -20,8 +20,8 @@ use wpkeep_core::{
         UserAction,
     },
     operations::{
-        BackupSchedule, BackupScope, BackupSettings, CronStatusOutput, CronTask, FileEntry,
-        FileKind, FileLink, FileSaved, FileText, FilesDeleteInput, FilesDeleteOutput,
+        BackupSchedule, BackupScope, BackupSettings, CronSettings, CronStatusOutput, CronTask,
+        FileEntry, FileKind, FileLink, FileSaved, FileText, FilesDeleteInput, FilesDeleteOutput,
         FilesInfoOutput, FilesListOutput, FilesMoveInput, FilesPutBackInput, FilesPutBackOutput,
         FilesUploadInput, FilesWriteInput, LinkLeads, PhpSource, Plugin, PluginsActivateInput,
         PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput,
@@ -108,6 +108,8 @@ fn generated_types_are_current() {
     check::<UptimeState>();
     check::<CronState>();
     check::<CronView>();
+    check::<CronSettings>();
+    check::<CronSettingsView>();
     check::<CronStatusOutput>();
     check::<CronTask>();
     check::<UptimeView>();
