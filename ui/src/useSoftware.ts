@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
-import { errorMessage, operationCancel, softwareList, softwareRead } from "./core";
-import type { Software } from "./search";
+import { errorMessage, healthCheck, operationCancel, softwareList, softwareRead } from "./core";
+import type { ListedSite, Software } from "./search";
+import { canReadSoftware } from "./words";
 
 const AT_ONCE = 3;
 
@@ -40,13 +41,20 @@ export function useSoftware() {
     return software;
   }
 
-  /** A few sites at a time, each with its own result. */
-  async function readMany(ids: string[]) {
+  /** Also checks the site's health. */
+  async function readAll(site: string, request: string): Promise<void> {
+    await read(site, request);
+    await healthCheck(site, request);
+  }
+
+  /** A few sites at a time, each with its own result. A site without plugins
+   * and themes to read is only checked. */
+  async function readMany(sites: ListedSite[]) {
     if (round.current) return;
     const requests = new Set<string>();
     round.current = requests;
-    setReading({ total: ids.length, finished: 0, running: true, failed: [] });
-    const waiting = [...ids];
+    setReading({ total: sites.length, finished: 0, running: true, failed: [] });
+    const waiting = [...sites];
 
     async function work() {
       while (round.current === requests) {
@@ -56,11 +64,11 @@ export function useSoftware() {
         requests.add(request);
         const failed: Reading["failed"] = [];
         try {
-          await read(site, request);
+          await (canReadSoftware(site) ? readAll : healthCheck)(site.id, request);
         } catch (problem) {
           // Stopping is no failure.
           if (round.current !== requests) return;
-          failed.push({ site, message: errorMessage(problem) });
+          failed.push({ site: site.id, message: errorMessage(problem) });
         } finally {
           requests.delete(request);
         }
@@ -87,7 +95,7 @@ export function useSoftware() {
     for (const request of requests) void operationCancel(request);
   }
 
-  return { sites, reading, error, read, readMany, stop };
+  return { sites, reading, error, read, readAll, readMany, stop };
 }
 
 export type SoftwareReader = ReturnType<typeof useSoftware>;

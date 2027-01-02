@@ -80,6 +80,7 @@ async function open(profiles: ProfileView[], answers: Answers = {}) {
     site_list: () => [site],
     connection_log: () => [],
     software_list: () => [],
+    health_list: () => [],
     uptime_list: () => [],
     backup_list: () => [],
     backup_overview: () => [],

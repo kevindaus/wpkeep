@@ -16,6 +16,10 @@ WordPress has a Site Health screen. Kevin wants to see the same kind of problems
 - A certificate ends soon with less than 14 days left, or less than a fifth of its lifetime if that is shorter. Renewal normally comes earlier, and lifetimes get shorter.
 - The address is the one that the user entered. From what the site says, only the folder of WordPress is used, as in ADR 34.
 - Scheduled tasks come from `cron.status` (ADR 34).
+- A site is checked when its tab opens, when the user reads it again, and when several sites are read at once. Nothing runs in the background. A site with SFTP alone only gets the checks from outside.
+- What was read is saved, and judged each time it is shown. So a certificate can come close to its end, and a site can become a live one, without a new check.
+- Only open problems count in the Attention filter. The Health filter also shows advice.
+- The user can ignore a finding on one site, and show it again. Only the site and the name of the check are saved.
 - The list of PHP versions and their last days is in the code and has to be kept up to date.
 
 ## Alternatives

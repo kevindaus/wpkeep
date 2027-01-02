@@ -4,7 +4,9 @@ import {
   appInfo,
   backupOverview,
   errorMessage,
+  healthList,
   onBackupEnded,
+  onHealthChanged,
   onSitesChanged,
   onUptimeChanged,
   siteConnect,
@@ -39,6 +41,7 @@ export function App() {
   const software = useSoftware();
   const backups = useBySite(backupOverview, onBackupEnded);
   const uptime = useBySite(uptimeList, onUptimeChanged);
+  const health = useBySite(healthList, onHealthChanged);
   const { error, run } = useAction();
   const [failure, setFailure] = useState<string>();
 
@@ -68,8 +71,9 @@ export function App() {
         software: software.sites.get(site.id),
         backup: backups.get(site.id),
         uptime: uptime.get(site.id),
+        health: health.get(site.id),
       })),
-    [sites, software.sites, backups, uptime],
+    [sites, software.sites, backups, uptime, health],
   );
 
   if (failure) {
@@ -135,7 +139,7 @@ export function App() {
           kinds={info?.connection_kinds ?? []}
           hidden={site.id !== active}
           login={site.id === newest?.id ? newest.login : undefined}
-          readSoftware={software.read}
+          readSoftware={software.readAll}
           onFind={(chip) => {
             setSearch(onlyChip(chip));
             tabs.show();

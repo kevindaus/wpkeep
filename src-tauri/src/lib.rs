@@ -8,6 +8,7 @@ pub mod command_names;
 pub mod commands;
 pub mod cron;
 mod download;
+pub mod health;
 pub mod outside;
 mod show;
 #[cfg(feature = "smoke-test")]
@@ -38,6 +39,9 @@ const BACKUPS_CHANGED: &str = "backups-changed";
 const BACKUP_ENDED: &str = "backup-ended";
 /// Tells the interface to read which websites are up again.
 const UPTIME_CHANGED: &str = "uptime-changed";
+
+/// Tells the interface to read the health of the sites again.
+const HEALTH_CHANGED: &str = "health-changed";
 
 /// The user dropped files on the window.
 const FILES_DROPPED: &str = "files-dropped";
@@ -72,6 +76,7 @@ pub fn run() -> tauri::Result<()> {
                 announce(window, backend.backups.changes(), BACKUPS_CHANGED);
                 announce(window, backend.backups.outcomes(), BACKUP_ENDED);
                 announce(window, backend.uptime.changes(), UPTIME_CHANGED);
+                announce(window, backend.health.changes(), HEALTH_CHANGED);
                 tauri::async_runtime::spawn(backend.uptime.clone().keep_checking());
                 tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
             }
@@ -137,6 +142,9 @@ pub fn run() -> tauri::Result<()> {
             commands::uptime_list,
             commands::uptime_check,
             commands::uptime_check_change,
+            commands::health_list,
+            commands::health_check,
+            commands::health_ignore,
             commands::cron_last,
             commands::cron_run,
             commands::cron_server_line,

@@ -12,6 +12,7 @@ mod credentials;
 mod database;
 mod encryption;
 mod host_keys;
+mod ignored_checks;
 pub mod logging;
 mod old_file;
 mod old_files;

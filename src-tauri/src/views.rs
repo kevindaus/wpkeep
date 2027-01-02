@@ -14,6 +14,7 @@ use wpkeep_core::{
         BackupId, ConnectionStatus, Environment, ErrorCode, FileChange, OldFilesId, Operation,
         Outcome, ProfileId, ProfileState, SiteId, UserAction, WpKeepError,
     },
+    health::{Check, Finding, Level},
     operations::{
         BackupScope, BackupSettings, Plugin, PluginsList, PluginsListOutput, SiteCheck,
         SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
@@ -500,6 +501,34 @@ pub enum CronState {
     /// WordPress was still busy when WPKeep stopped waiting.
     Working,
     Failed,
+}
+
+/// What WPKeep found when it last checked the health of a site.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct HealthView {
+    #[ts(type = "string")]
+    pub site: SiteId,
+    /// Problems first.
+    pub findings: Vec<FindingView>,
+    /// What WPKeep can't tell.
+    pub unknown: Vec<Check>,
+    /// Whether a connection could read the site's settings.
+    pub has_settings: bool,
+    /// Whether the website answered WPKeep.
+    pub has_outside: bool,
+    /// Why reading the settings failed.
+    pub problem: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub checked_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct FindingView {
+    pub finding: Finding,
+    pub level: Level,
+    /// The user doesn't want to be told about it on this site.
+    pub ignored: bool,
 }
 
 /// Whether visitors can use a website, as seen from this computer.

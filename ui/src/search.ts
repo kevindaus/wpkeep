@@ -1,4 +1,5 @@
 // Finds sites. Nothing here talks to a server.
+import type { HealthView } from "./generated/HealthView";
 import type { Plugin } from "./generated/Plugin";
 import type { SiteBackupView } from "./generated/SiteBackupView";
 import type { SiteView } from "./generated/SiteView";
@@ -24,11 +25,22 @@ export type ListedSite = SiteView & {
   backup?: SiteBackupView;
   /** Nothing for a site that is paused or wasn't checked yet. */
   uptime?: UptimeView;
+  /** Nothing until it was checked once. */
+  health?: HealthView;
 };
 
+/** What the health check found, without what the user ignores. */
+export const findingsOf = ({ health }: Pick<ListedSite, "health">) =>
+  health?.findings.filter(({ ignored }) => !ignored) ?? [];
+export const healthProblems = (site: Pick<ListedSite, "health">) =>
+  findingsOf(site).filter(({ level }) => level === "problem").length;
+
 /** The connection, WordPress or the website itself has a problem. */
-export const hasProblem = ({ status, software, uptime }: ListedSite) =>
-  needsAttention(status) || Boolean(software?.problem) || uptime?.state === "down";
+export const hasProblem = (site: ListedSite) =>
+  needsAttention(site.status) ||
+  Boolean(site.software?.problem) ||
+  site.uptime?.state === "down" ||
+  healthProblems(site) > 0;
 
 const PREFIXES = ["plugin", "theme", "tag", "category"] as const;
 type Prefix = (typeof PREFIXES)[number];
@@ -43,7 +55,7 @@ export type Chip =
   | { kind: "tag" | "category"; value: string }
   /** The value is WordPress's own name, such as `astra`. */
   | { kind: "plugin" | "theme"; value: string; label: string }
-  | { kind: "attention" | "updates" | "no_backup"; value: "" };
+  | { kind: "attention" | "health" | "updates" | "no_backup"; value: "" };
 
 export interface Search {
   chips: Chip[];
@@ -57,6 +69,7 @@ export const sameChip = (a: Chip, b: Chip) => a.kind === b.kind && a.value === b
 
 export function chipName(chip: Chip): string {
   if (chip.kind === "attention") return "Needs attention";
+  if (chip.kind === "health") return "Health";
   if (chip.kind === "updates") return "Updates";
   if (chip.kind === "no_backup") return "Backup due";
   const word = shownAs[chip.kind];
@@ -133,6 +146,7 @@ export const lacksBackup = ({ backup }: ListedSite) =>
 
 function hasChip(site: ListedSite, chip: Chip): boolean {
   if (chip.kind === "attention") return hasProblem(site);
+  if (chip.kind === "health") return findingsOf(site).length > 0;
   if (chip.kind === "updates") return updatesOf(site) > 0;
   if (chip.kind === "no_backup") return lacksBackup(site);
   if (chip.kind === "tag") return site.tags.includes(chip.value);
@@ -166,12 +180,15 @@ export function findSites<T extends ListedSite>(sites: T[], { chips, text }: Sea
 export const asksForSoftware = ({ chips, text }: Search) =>
   chips.some(isSoftware) || /\b(plugin|theme)\s*:/i.test(text);
 
-/** The sites that the search is about, whatever they have installed. */
+export const asksForHealth = ({ chips }: Search) => chips.some(({ kind }) => kind === "health");
+
+/** The sites that the search is about, whatever they have installed and
+ * whatever is wrong with them. */
 export function sitesInQuestion(sites: ListedSite[], { chips, text }: Search): ListedSite[] {
   const { words, rules } = parse(text);
   return sites.filter(
     (site) =>
-      chips.every((chip) => isSoftware(chip) || hasChip(site, chip)) &&
+      chips.every((chip) => isSoftware(chip) || chip.kind === "health" || hasChip(site, chip)) &&
       words.every((word) => hasWord(site, word)) &&
       rules.every((rule) => isSoftware(rule) || followsRule(site, rule)),
   );

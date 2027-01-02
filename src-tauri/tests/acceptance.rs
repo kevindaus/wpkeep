@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use jiff::{ToSpan, ZonedDateTime};
 use serde_json::json;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use wpkeep::{
     backend::Backend,
     views::{BackupView, RestoreStage, RestoreView},
@@ -14,11 +15,12 @@ use wpkeep_core::{
     connections::SiteDetails,
     contracts::{
         Adapter, AdapterKind, BackupPart, ConnectionStatus, CredentialKind, Environment, ErrorCode,
-        FileChange, OldFiles, Operation, ProfileId, SecretBytes, SiteId, VaultStatus,
+        FileChange, OldFiles, Operation, ProfileId, SecretBytes, SiteId, VaultStatus, WpKeepError,
     },
+    health::{Check, Finding},
     operations::{
-        BackupSchedule, BackupScope, BackupSettings, PluginsDeactivate, PluginsList, SiteBackup,
-        SiteCheck, SiteRestore, SystemInfo, ThemesList,
+        BackupSchedule, BackupScope, BackupSettings, CronStatus, PluginsDeactivate, PluginsList,
+        SiteBackup, SiteCheck, SiteHealth, SiteRestore, SystemInfo, ThemesList,
     },
 };
 use wpkeep_infra::{BackupState, StartedBy};
@@ -46,7 +48,7 @@ impl Computer {
             let themes = json!({ "themes": [{
                 "folder": "b", "name": "B", "version": "2", "state": "active", "update": null
             }] });
-            let answers = [
+            let mut answers = vec![
                 (SystemInfo::ID, info),
                 (PluginsList::ID, plugins),
                 (ThemesList::ID, themes),
@@ -55,6 +57,10 @@ impl Computer {
                 (SiteBackup::ID, json!({ "changed_files": 2 })),
                 (SiteRestore::ID, json!({})),
             ];
+            // As in the agent that is out now.
+            if kind == AdapterKind::SSH {
+                answers.extend([(SiteHealth::ID, json!({})), (CronStatus::ID, json!({}))]);
+            }
             let files = BackupPart::Files {
                 folder: "wp-content".to_owned(),
             };
@@ -89,7 +95,7 @@ impl Computer {
 async fn add(app: &Backend, name: &str, adapter: &FakeAdapter) -> (SiteId, ProfileId) {
     let details = SiteDetails {
         name: name.to_owned(),
-        url: format!("https://{name}.example.com"),
+        url: format!("https://{name}.invalid"),
         environment: Environment::Production,
         linked_site: None,
         category: None,
@@ -212,6 +218,86 @@ async fn plugins_and_themes_are_remembered_after_a_restart() {
     assert_eq!(software[0].problem.as_deref(), Some("It broke."));
     app.connections.remove_site(site).await.unwrap();
     assert!(app.software().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn health_is_remembered_and_follows_later_reads() {
+    let computer = Computer::new();
+    let late = |due_at: &str| {
+        json!({
+            "disabled": false, "address": null, "scheduled": 1, "overdue": 1, "next_at": null,
+            "overdue_tasks": [{ "hook": "mail", "due_at": due_at }]
+        })
+    };
+    computer
+        .ssh
+        .set_answer(CronStatus::ID, late("2026-01-01T00:00:00Z"));
+    computer.ssh.set_answer(
+        SiteHealth::ID,
+        json!({
+            "errors_shown": true,
+            "error_log": "off",
+            "registration": { "state": "closed" },
+            "home": "http://a.invalid",
+            "address": "http://a.invalid",
+            "hidden_from_search": false
+        }),
+    );
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    let (other, _) = add(&app, "b", &computer.agent).await;
+    assert!(app.health.list().await.unwrap().is_empty());
+    let mut changes = app.health.changes();
+    app.check_health("one".to_owned(), site).await.unwrap();
+    changes.try_recv().unwrap();
+    // Health is no software.
+    assert!(app.software().await.unwrap().is_empty());
+    let ignore = app.health.ignore(site, Check::ErrorsShown, true);
+    ignore.await.unwrap();
+    drop(app);
+
+    let app = computer.start().await;
+    let found = async || {
+        let list = app.health.list().await.unwrap();
+        let view = list.into_iter().find(|view| view.site == site).unwrap();
+        assert_eq!((view.has_settings, &view.problem), (true, &None));
+        let open = view.findings.iter().filter(|finding| !finding.ignored);
+        open.map(|open| open.finding.check()).collect::<Vec<_>>()
+    };
+    assert_eq!(found().await, [Check::Https, Check::LateTasks]);
+
+    // The tasks ran, and were read again.
+    let now = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    computer.ssh.set_answer(CronStatus::ID, late(&now));
+    let run = app.run("two".to_owned(), site, CronStatus::ID, json!({}), None);
+    assert!(run.await.unwrap().result.is_ok());
+    assert_eq!(found().await, [Check::Https]);
+
+    // This connection can't read the settings, which is no failure.
+    app.check_health("three".to_owned(), other).await.unwrap();
+    let list = app.health.list().await.unwrap();
+    let view = list.iter().find(|view| view.site == other).unwrap();
+    assert!(!view.has_settings);
+    assert_eq!(view.problem, None);
+    assert!(view.unknown.contains(&Check::ErrorsShown));
+
+    // A failure says why, and nothing old stays as if it were true.
+    computer
+        .ssh
+        .fail_next_run(WpKeepError::harmless(ErrorCode::WpCliFailed, "It broke."));
+    app.check_health("four".to_owned(), site).await.unwrap();
+    let list = app.health.list().await.unwrap();
+    let view = list.iter().find(|view| view.site == site).unwrap();
+    assert_eq!(view.problem.as_deref(), Some("It broke."));
+    assert!(
+        !view
+            .findings
+            .iter()
+            .any(|open| open.finding == Finding::ErrorsShown)
+    );
+
+    app.connections.set_paused(site, true).await.unwrap();
+    assert!(app.check_health("five".to_owned(), site).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

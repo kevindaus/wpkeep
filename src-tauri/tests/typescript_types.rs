@@ -8,16 +8,17 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 use wpkeep::views::{
     AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
-    BackupStage, BackupView, ChosenFileView, CronState, CronView, ErrorView, FoundFolderView,
-    HostKeyView, LogLineView, OldFilesView, OtherSiteView, ProfileView, RecoveryCodeView,
-    RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm, SiteView, SoftwareView,
-    TransferView, UpdateView, UptimeState, UptimeView, VaultView,
+    BackupStage, BackupView, ChosenFileView, CronState, CronView, ErrorView, FindingView,
+    FoundFolderView, HealthView, HostKeyView, LogLineView, OldFilesView, OtherSiteView,
+    ProfileView, RecoveryCodeView, RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm,
+    SiteView, SoftwareView, TransferView, UpdateView, UptimeState, UptimeView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
         ConnectionStatus, CredentialKind, Environment, ErrorCode, FileChange, ProfileState,
         UserAction,
     },
+    health::{Check, Finding, Level},
     operations::{
         BackupSchedule, BackupScope, BackupSettings, CronStatusOutput, CronTask, FileEntry,
         FileKind, FileLink, FileSaved, FileText, FilesDeleteInput, FilesDeleteOutput,
@@ -104,6 +105,11 @@ fn generated_types_are_current() {
     check::<CronStatusOutput>();
     check::<CronTask>();
     check::<UptimeView>();
+    check::<HealthView>();
+    check::<FindingView>();
+    check::<Finding>();
+    check::<Check>();
+    check::<Level>();
     check::<VaultView>();
     check::<ConnectionStatus>();
     check::<CredentialKind>();

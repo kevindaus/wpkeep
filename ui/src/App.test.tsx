@@ -60,6 +60,7 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
     site_list: () => [site],
     connection_log: () => [],
     software_list: () => [],
+    health_list: () => [],
     backup_list: () => [],
     backup_overview: () => [],
     uptime_list: () => [],

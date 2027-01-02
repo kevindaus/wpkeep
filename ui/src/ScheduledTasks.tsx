@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { cronLast, cronRun, cronServerLine, cronStatus } from "./core";
 import type { CronStatusOutput } from "./generated/CronStatusOutput";
@@ -32,10 +32,13 @@ interface Props {
    * come after it, each time. */
   reads: number;
   hidden: boolean;
+  /** Something else on the page leads here. */
+  heading?: RefObject<HTMLHeadingElement | null>;
 }
 
 /** What WordPress has planned for this site, and a way to run what is late. */
-export function ScheduledTasks({ site, name, isLive, isPaused, canRead, reads, hidden }: Props) {
+export function ScheduledTasks(props: Props) {
+  const { site, name, isLive, isPaused, canRead, reads, hidden, heading } = props;
   const [status, setStatus] = useState<CronStatusOutput>();
   const [last, setLast] = useState<CronView | null>(null);
   const [asking, setAsking] = useState(false);
@@ -91,7 +94,9 @@ export function ScheduledTasks({ site, name, isLive, isPaused, canRead, reads, h
   return (
     <section className="grid grid-cols-[minmax(0,1fr)] gap-2.5" aria-label="Scheduled tasks">
       <div className="toolbar">
-        <h2 className="heading mr-auto">Scheduled tasks</h2>
+        <h2 ref={heading} tabIndex={-1} className="heading mr-auto outline-none">
+          Scheduled tasks
+        </h2>
         {canRead && (
           <button className="btn" disabled={reading.busy || running.busy} onClick={() => read()}>
             <Icon name="refresh" />

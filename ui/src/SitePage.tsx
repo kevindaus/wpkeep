@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { AgentForm } from "./AgentSetup";
 import { Backups } from "./Backups";
 import {
+  healthCheck,
   operationCancel,
   profileAdd,
   siteConnect,
@@ -14,10 +15,11 @@ import {
 import type { AgentRemovedView } from "./generated/AgentRemovedView";
 import type { SiteView } from "./generated/SiteView";
 import { Files } from "./Files";
+import { Health } from "./Health";
 import { Icon } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
 import { ProfileRow } from "./ProfileRow";
-import { type Chip, chipName, type ListedSite, type Login, type Software } from "./search";
+import { type Chip, chipName, type ListedSite, type Login } from "./search";
 import { ScheduledTasks } from "./ScheduledTasks";
 import { SftpSetup } from "./SftpSetup";
 import { SiteDetails } from "./SiteDetails";
@@ -46,8 +48,8 @@ interface Props {
   onFind: (chip: Chip) => void;
   /** Where the server of this new site is. */
   login: Login | undefined;
-  /** Reads the versions, plugins and themes, and keeps them. */
-  readSoftware: (site: string, request: string) => Promise<Software>;
+  /** Reads the versions, plugins, themes and health, and keeps them. */
+  readSoftware: (site: string, request: string) => Promise<void>;
 }
 
 /** Everything about one site. */
@@ -64,36 +66,39 @@ export function SitePage(props: Props) {
   const reading = useAction();
   const checking = useAction();
   const connection = useRef<HTMLHeadingElement>(null);
+  const tasks = useRef<HTMLHeadingElement>(null);
   const unused = kinds.filter((kind) => !site.profiles.some((profile) => profile.kind === kind));
   const linked = others.find((other) => other.id === site.linked_site);
 
   const hasAgent = site.profiles.some((profile) => profile.kind === "agent");
 
   const problem = software?.problem;
-  const canRead =
-    (site.status === "ready" || site.status === "degraded") &&
-    !site.paused &&
-    canReadSoftware(site);
+  const connected = (site.status === "ready" || site.status === "degraded") && !site.paused;
+  const canRead = connected && canReadSoftware(site);
 
   async function readDetails() {
     const id = crypto.randomUUID();
     setRequest(id);
-    await reading.run(() => readSoftware(site.id, id));
+    // SFTP shows nothing of WordPress, but visitors see the website.
+    const read = canRead ? readSoftware : healthCheck;
+    await reading.run(() => read(site.id, id));
     setRequest(undefined);
     setReads((reads) => reads + 1);
   }
 
   // Once for each time the site connects, and only for a tab that was looked
   // at. What was read before stays in view until then.
-  const isRead = useRef(false);
+  // A new connection can read more than the last one.
+  const isRead = useRef<"health" | "all">(undefined);
   const readOnce = useEffectEvent(() => {
-    if (!isRead.current) void readDetails();
-    isRead.current = true;
+    const now = canRead ? "all" : "health";
+    if (isRead.current !== now) void readDetails();
+    isRead.current = now;
   });
   useEffect(() => {
-    if (!canRead) isRead.current = false;
+    if (!connected) isRead.current = undefined;
     else if (!hidden) readOnce();
-  }, [canRead, hidden]);
+  }, [connected, canRead, hidden]);
 
   const waits =
     site.status === "registered" && site.profiles.some((p) => p.enabled && p.has_credential);
@@ -135,7 +140,7 @@ export function SitePage(props: Props) {
             Connect
           </button>
         )}
-        {request ? (
+        {request && canRead ? (
           <button className="btn" onClick={() => operationCancel(request)}>
             Cancel
           </button>
@@ -166,11 +171,13 @@ export function SitePage(props: Props) {
             {request && <Icon name="spinner" className="icon-sm spin" />}
             {software
               ? `WPKeep read this on ${new Date(software.read_at).toLocaleString()}.`
-              : !request &&
+              : !(request && canRead) &&
                 (site.status === "ready" && !canReadSoftware(site)
                   ? "SFTP shows files only. Add SSH or the agent to see versions, plugins and themes."
                   : "WPKeep hasn't read this site yet. It does so once the site is connected.")}
-            {request && (software ? " Reading again…" : "Reading versions, plugins and themes…")}
+            {request &&
+              canRead &&
+              (software ? " Reading again…" : "Reading versions, plugins and themes…")}
           </p>
           {site.status === "ready" && !canReadSoftware(site) && open !== "agent" && !hasAgent && (
             <button
@@ -221,6 +228,17 @@ export function SitePage(props: Props) {
           </div>
         )}
         {reading.error && <ErrorNote>{reading.error}</ErrorNote>}
+        <Health
+          site={site.id}
+          health={site.health}
+          isPaused={site.paused}
+          canRead={canReadSoftware(site)}
+          busy={request !== undefined}
+          onShowTasks={() => {
+            tasks.current?.scrollIntoView();
+            tasks.current?.focus();
+          }}
+        />
         {software ? (
           <SiteDetails software={software} />
         ) : (
@@ -257,6 +275,7 @@ export function SitePage(props: Props) {
           canRead={canRead && hasSsh(site)}
           reads={reads}
           hidden={hidden}
+          heading={tasks}
         />
 
         <section className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
