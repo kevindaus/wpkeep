@@ -18,9 +18,10 @@ use wpkeep::{
 use wpkeep_core::{
     connections::{ConnectionManager, Services, SiteDetails},
     contracts::{Environment, ErrorCode, Operation, SiteId},
-    operations::{CronRun, CronStatusOutput, Dispatcher, Registry},
+    operations::{CronRun, CronSettings, CronStatusOutput, Dispatcher, Registry},
 };
-use wpkeep_testkit::{FakeAuthentication, FakeStore};
+use wpkeep_infra::Database;
+use wpkeep_testkit::FakeAuthentication;
 
 const EMPTY: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 /// Never answers.
@@ -60,7 +61,7 @@ async fn website(answer: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
 }
 
 struct World {
-    cron: Cron,
+    cron: Arc<Cron>,
     dispatcher: Arc<Dispatcher>,
     connections: Arc<ConnectionManager>,
     site: SiteId,
@@ -69,7 +70,8 @@ struct World {
 impl World {
     async fn new(address: &str, environment: Environment) -> Self {
         let credentials = Arc::new(FakeAuthentication::default());
-        let store = Arc::new(FakeStore::default());
+        let database = Database::in_memory().unwrap();
+        let store = Arc::new(database.clone());
         let connections = Arc::new(
             ConnectionManager::load(Services {
                 store: store.clone(),
@@ -99,7 +101,12 @@ impl World {
             .id;
         let limit = Duration::from_secs(1);
         Self {
-            cron: Cron::waiting(connections.clone(), dispatcher.clone(), limit),
+            cron: Arc::new(Cron::waiting(
+                connections.clone(),
+                dispatcher.clone(),
+                database,
+                limit,
+            )),
             dispatcher,
             connections,
             site,
@@ -217,4 +224,61 @@ async fn a_live_site_is_asked_only_after_the_user_agrees() {
         .unwrap();
     let paused = world.cron.run(world.site, None).await.unwrap_err();
     assert_eq!(paused.code, ErrorCode::PolicyBlocked);
+}
+
+/// How many requests come from looking once for what is due.
+async fn requests_when_due(world: &World, requests: &Mutex<Vec<String>>) -> usize {
+    let before = requests.lock().unwrap().len();
+    world.cron.start_due().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    requests.lock().unwrap().len() - before
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_runs_start_only_where_the_user_wants_them() {
+    let every = |every| Some(CronSettings { every });
+    for (environment, shared, own, expected) in [
+        (Environment::Production, None, None, 0),
+        (Environment::Production, every(Some(15)), None, 1),
+        (Environment::Production, every(Some(15)), every(None), 0),
+        (Environment::Production, None, every(Some(5)), 1),
+        // A test copy only runs when the user chose that for it.
+        (Environment::Staging, every(Some(15)), None, 0),
+        (Environment::Staging, None, every(Some(15)), 1),
+    ] {
+        let (address, requests) = website(EMPTY).await;
+        let world = World::new(&address, environment).await;
+        world.cron.set_settings(None, shared).await.unwrap();
+        let site = Some(world.site);
+        let saved = world.cron.set_settings(site, own).await;
+        saved.unwrap();
+        let case = format!("{environment:?} {shared:?} {own:?}");
+        assert_eq!(
+            requests_when_due(&world, &requests).await,
+            expected,
+            "{case}"
+        );
+        // It isn't due again at once.
+        assert_eq!(requests_when_due(&world, &requests).await, 0, "{case}");
+    }
+    let world = World::new("http://localhost", Environment::Staging).await;
+    let too_often = world.cron.set_settings(None, every(Some(1))).await;
+    assert_eq!(too_often.unwrap_err().code, ErrorCode::InvalidInput);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_or_paused_site_is_asked_later() {
+    let (address, requests) = website(EMPTY).await;
+    let world = World::new(&address, Environment::Production).await;
+    let settings = Some(CronSettings { every: Some(5) });
+    world.cron.set_settings(None, settings).await.unwrap();
+    let pause = async |paused| {
+        let done = world.connections.set_paused(world.site, paused).await;
+        done.unwrap();
+    };
+    pause(true).await;
+    assert_eq!(requests_when_due(&world, &requests).await, 0);
+    assert_eq!(world.cron.last(world.site), None);
+    pause(false).await;
+    assert_eq!(requests_when_due(&world, &requests).await, 1);
 }

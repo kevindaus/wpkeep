@@ -1,12 +1,21 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { cronLast, cronRun, cronServerLine, cronStatus } from "./core";
+import {
+  cronLast,
+  cronRun,
+  cronServerLine,
+  cronSettings,
+  cronStatus,
+  onCronChanged,
+} from "./core";
+import { CronSettings } from "./CronSettings";
+import type { CronSettingsView } from "./generated/CronSettingsView";
 import type { CronStatusOutput } from "./generated/CronStatusOutput";
 import type { CronView } from "./generated/CronView";
 import { Icon } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
 import { useAction } from "./useAction";
-import { count, duration } from "./words";
+import { count, duration, interval } from "./words";
 
 /** WordPress often goes on with its tasks after it has answered. */
 const READ_AGAIN_AFTER = 3000;
@@ -48,14 +57,34 @@ export function ScheduledTasks({ site, name, isLive, isPaused, canRead, reads, h
   useEffect(() => {
     let current = true;
     // Without it, the section only doesn't say when it last ran.
-    cronLast(site).then(
-      (view) => current && setLast(view),
+    const look = () =>
+      cronLast(site).then(
+        (view) => current && setLast(view),
+        () => undefined,
+      );
+    void look();
+    const listening = onCronChanged(() => void look());
+    return () => {
+      current = false;
+      void listening.then((stop) => stop());
+    };
+  }, [site]);
+
+  const [settings, setSettings] = useState<CronSettingsView>();
+  const [choosing, setChoosing] = useState(false);
+  useEffect(() => {
+    if (choosing) return;
+    let current = true;
+    // Without them, the section only doesn't say how often it runs.
+    cronSettings(site).then(
+      (view) => current && setSettings(view),
       () => undefined,
     );
     return () => {
       current = false;
     };
-  }, [site]);
+  }, [site, choosing]);
+  const every = settings && (settings.own ?? (isLive ? settings.shared : undefined))?.every;
 
   const read = () => reading.run(async () => setStatus(await cronStatus(site)));
 
@@ -169,8 +198,22 @@ export function ScheduledTasks({ site, name, isLive, isPaused, canRead, reads, h
         </div>
       )}
 
+      {choosing && (
+        <CronSettings site={site} isLive={isLive} onClose={() => setChoosing(false)} />
+      )}
+      {settings && !choosing && (
+        <p className="meta">
+          {every
+            ? `WPKeep runs overdue tasks ${interval(every).toLowerCase()} while it is open${isPaused ? ", but not while the site is paused" : ""}.`
+            : "WPKeep doesn't run this site's tasks by itself."}
+        </p>
+      )}
+
       {line === undefined ? (
-        <div>
+        <div className="toolbar">
+          <button className="btn btn-quiet" disabled={choosing} onClick={() => setChoosing(true)}>
+            Change automatic runs
+          </button>
           <button className="btn btn-quiet" disabled={copying.busy} onClick={() => void showLine()}>
             Run tasks without WPKeep
           </button>
