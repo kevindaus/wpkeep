@@ -18,6 +18,7 @@ import { Icon } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
 import { ProfileRow } from "./ProfileRow";
 import { type Chip, chipName, type ListedSite, type Login, type Software } from "./search";
+import { ScheduledTasks } from "./ScheduledTasks";
 import { SftpSetup } from "./SftpSetup";
 import { SiteDetails } from "./SiteDetails";
 import { SiteEditor } from "./SiteEditor";
@@ -58,6 +59,7 @@ export function SitePage(props: Props) {
   );
   const [removedAgent, setRemovedAgent] = useState<AgentRemovedView>();
   const [request, setRequest] = useState<string>();
+  const [reads, setReads] = useState(0);
   const { busy, error, run } = useAction();
   const reading = useAction();
   const checking = useAction();
@@ -78,6 +80,7 @@ export function SitePage(props: Props) {
     setRequest(id);
     await reading.run(() => readSoftware(site.id, id));
     setRequest(undefined);
+    setReads((reads) => reads + 1);
   }
 
   // Once for each time the site connects, and only for a tab that was looked
@@ -244,6 +247,16 @@ export function SitePage(props: Props) {
           canBackUp={canRead}
           hasSsh={hasSsh(site)}
           onRestored={() => void readDetails()}
+        />
+
+        <ScheduledTasks
+          site={site.id}
+          name={site.name}
+          isLive={site.environment === "production"}
+          isPaused={site.paused}
+          canRead={canRead && hasSsh(site)}
+          reads={reads}
+          hidden={hidden}
         />
 
         <section className="grid grid-cols-[minmax(0,1fr)] gap-2.5">

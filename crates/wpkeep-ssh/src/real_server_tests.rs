@@ -17,10 +17,11 @@ use wpkeep_core::{
         WpKeepError,
     },
     operations::{
-        BackupScope, Dispatcher, NoInput, PhpSource, PluginsActivate, PluginsDeactivate,
-        PluginsList, PluginsListOutput, PluginsUpdate, RESTORE_BEGINS, Registry, SiteBackup,
-        SiteBackupInput, SiteCheck, SiteRestore, SiteRestoreInput, SystemInfo, SystemInfoOutput,
-        ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate, WordpressUpdate,
+        BackupScope, CronStatus, CronStatusOutput, Dispatcher, NoInput, PhpSource, PluginsActivate,
+        PluginsDeactivate, PluginsList, PluginsListOutput, PluginsUpdate, RESTORE_BEGINS, Registry,
+        SiteBackup, SiteBackupInput, SiteCheck, SiteRestore, SiteRestoreInput, SystemInfo,
+        SystemInfoOutput, ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate,
+        WordpressUpdate,
     },
 };
 use wpkeep_infra::{
@@ -1100,4 +1101,29 @@ async fn real_server_finishes_a_restore_without_a_connection() {
     });
     assert!(finished.await.is_ok());
     compare("same", site);
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_lists_overdue_tasks() {
+    for (folder, disabled, address) in [
+        (TRICKY, false, "https://tricky.test"),
+        ("/home/site/late", true, "https://late.test/wp"),
+    ] {
+        let session = open(&client("site", folder).await).await.unwrap();
+        let status = session
+            .run(&CronStatus::ID, json!({}), &context(LIMIT))
+            .await
+            .unwrap();
+        let status: CronStatusOutput = serde_json::from_value(status).unwrap();
+        assert_eq!(status.disabled, Some(disabled));
+        assert_eq!(status.address.as_deref(), Some(address));
+        // WordPress plans some tasks of its own.
+        assert!(status.scheduled > status.overdue);
+        let late = status
+            .overdue_tasks
+            .iter()
+            .filter(|task| task.hook == "wpkeep_late");
+        assert_eq!(late.count(), usize::from(disabled));
+    }
 }
