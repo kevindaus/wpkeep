@@ -18,7 +18,7 @@ use wpkeep_core::{
     operations::{
         CronStatus, PluginsActivate, PluginsActivateInput, PluginsDeactivate,
         PluginsDeactivateInput, PluginsList, PluginsUpdate, SiteBackup, SiteCheck, SiteHealth,
-        SiteRestore, SystemInfo, ThemesActivate, ThemesList, ThemesUpdate,
+        SiteRestore, SystemInfo, ThemesActivate, ThemesList, ThemesUpdate, WordpressUpdate,
     },
 };
 
@@ -58,6 +58,7 @@ impl SshAdapter {
                 ThemesActivate::ID,
                 PluginsUpdate::ID,
                 ThemesUpdate::ID,
+                WordpressUpdate::ID,
             ]),
         }
     }
@@ -259,6 +260,12 @@ impl AdapterSession for SshSession {
             let wanted = question(input)?;
             answer(
                 site.update(kind, &wanted, &self.connection, context)
+                    .await?,
+            )
+        } else if *operation == WordpressUpdate::ID {
+            let wanted = question(input)?;
+            answer(
+                site.update_wordpress(&wanted, &self.connection, context)
                     .await?,
             )
         } else {

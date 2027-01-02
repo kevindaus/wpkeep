@@ -25,6 +25,7 @@ use wpkeep_core::{
         FilesUploadInput, FilesWriteInput, LinkLeads, PhpSource, Plugin, PluginsActivateInput,
         PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput,
         SystemInfoOutput, Theme, ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
+        WordpressUpdateInput,
     },
 };
 
@@ -126,4 +127,5 @@ fn generated_types_are_current() {
     check::<SiteCheckOutput>();
     check::<ThemesActivateInput>();
     check::<UpdateInput>();
+    check::<WordpressUpdateInput>();
 }

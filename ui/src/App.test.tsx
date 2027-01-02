@@ -963,6 +963,46 @@ const backedUp = (site: string, days: number | null, before_update = true): Site
   before_update,
 });
 
+test("updates WordPress itself, and doesn't hide a database that stayed old", async () => {
+  const now = new Map([["Half", "7.0"], ["Shop", "7.0"]]);
+  const software = (name: string) => ({
+    ...lists(name),
+    plugins: [],
+    info: {
+      wordpress_version: now.get(name),
+      wordpress_update: now.get(name) === "7.0" ? "7.1" : null,
+      php_version: "8.3",
+      php_source: "command_line",
+      multisite: false,
+    },
+    problem: null,
+  });
+  const updates: unknown[] = [];
+  const calls = core({
+    site_list: () => [...now.keys()].map((name) => ({ ...site, id: name, name })),
+    software_list: () => [...now.keys()].map(software),
+    operation_confirm: () => "token",
+    operation_run: (args) => {
+      const { site = "", operation, input } = args as Record<string, string>;
+      if (operation === "system.info") return { result: software(site).info };
+      if (operation !== "wordpress.update") return { result: software(site) };
+      updates.push([site, input]);
+      now.set(site, "7.1");
+      if (site === "Half") failWith("PARTIAL_FAILURE", "Its database may be old.")();
+      return { result: {} };
+    },
+  });
+  await selectAll("example");
+  click("Update WordPress (2)");
+  expect(screen.getByText(/2 sites will get a big release/)).toBeTruthy();
+  click("Update on 2 sites");
+  expect(await screen.findByText("Updated WordPress on 1 site")).toBeTruthy();
+  const input = { from: "7.0", to: "7.1" };
+  expect(updates).toEqual([["Half", input], ["Shop", input]]);
+  expect(results()).toEqual(["HalfPlease check. Its database may be old.", "ShopDone"]);
+  expect(calls.filter(([command]) => command === "backup_start")).toHaveLength(2);
+});
+
 test("leaves a site alone when its backup fails", async () => {
   const { calls, updated } = withUpdates(
     [backedUp("site-1", 1), backedUp("site-2", 1, false), backedUp("site-3", 1)],

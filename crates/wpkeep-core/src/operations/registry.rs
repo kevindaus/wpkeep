@@ -6,7 +6,7 @@ use super::{
     SiteHealth, SiteRestore,
     catalog::{
         PluginsActivate, PluginsDeactivate, PluginsList, PluginsUpdate, SiteCheck, SystemInfo,
-        ThemesActivate, ThemesList, ThemesUpdate,
+        ThemesActivate, ThemesList, ThemesUpdate, WordpressUpdate,
     },
 };
 use crate::contracts::{Operation, OperationDefinition, OperationId, Risk};
@@ -49,6 +49,7 @@ impl Registry {
             .with::<ThemesUpdate>()?
             .with::<CronStatus>()?
             .with::<CronRun>()?
+            .with::<WordpressUpdate>()?
             .with::<SiteHealth>()?
             .with::<FilesList>()?
             .with::<FilesInfo>()?

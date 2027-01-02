@@ -58,6 +58,8 @@ async function change({ site, goal }: Task, read: SoftwareReader["read"]): Promi
     const now = await read(site, crypto.randomUUID());
     const back = wayBack(goal, now, before);
     const problem = now.problem ?? undefined;
+    // The version is new before the database is, so it doesn't say enough.
+    if (failure && "wordpress" in goal) return { state: "unsure", message: failure, problem };
     if (isReached(goal, now)) return { state: "done", problem, back };
     const message = `${failure ?? "The site doesn't show the change."} ${
       back ? "A part of it happened." : "The site shows no finished change so far."
