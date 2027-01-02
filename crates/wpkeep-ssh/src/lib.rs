@@ -9,6 +9,7 @@ mod connection;
 mod cron;
 mod errors;
 mod find;
+mod health;
 mod host_key;
 mod keys;
 mod login;
