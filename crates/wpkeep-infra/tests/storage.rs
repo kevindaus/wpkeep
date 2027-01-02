@@ -168,6 +168,35 @@ async fn the_newest_answer_is_kept_until_its_site_goes() {
 }
 
 #[tokio::test]
+async fn an_ignored_check_belongs_to_one_site() {
+    use wpkeep_core::health::Check::{ErrorsShown, LateTasks};
+    let f = fixture();
+    let (a, b) = (site("A"), site("B"));
+    f.database.save_site(&a).await.unwrap();
+    f.database.save_site(&b).await.unwrap();
+    for (site, check) in [(a.id, LateTasks), (a.id, LateTasks), (b.id, ErrorsShown)] {
+        f.database.ignore_check(site, check, true).await.unwrap();
+    }
+    f.database
+        .ignore_check(b.id, LateTasks, false)
+        .await
+        .unwrap();
+    let ignored = f.database.ignored_checks().await.unwrap();
+    assert_eq!(ignored, [(a.id, LateTasks), (b.id, ErrorsShown)].into());
+
+    f.database
+        .ignore_check(b.id, ErrorsShown, false)
+        .await
+        .unwrap();
+    f.database.delete_site(a.id).await.unwrap();
+    f.database
+        .ignore_check(a.id, LateTasks, true)
+        .await
+        .unwrap();
+    assert!(f.database.ignored_checks().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn saving_again_updates_without_losing_profiles_or_credentials() {
     let f = fixture();
     let mut site = site("Before");

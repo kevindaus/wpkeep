@@ -1,9 +1,9 @@
 import type { KeyboardEvent, MouseEvent } from "react";
 
 import { Icon } from "./Icon";
-import { asksForSoftware, asksForTag, foundSoftware, type ListedSite, type Search } from "./search";
+import { asksForSoftware, asksForTag, foundSoftware, healthProblems, type ListedSite, type Search } from "./search";
 import { Tile } from "./Tile";
-import { environments, needsAttention, statuses } from "./words";
+import { count, environments, needsAttention, statuses } from "./words";
 
 const notes = { inactive: "Inactive: ", parent: "Parent: " };
 
@@ -33,6 +33,7 @@ export function SiteCard(props: Props) {
   const software = asksForSoftware(search) ? foundSoftware(site, search) : [];
   const broken = site.software?.problem;
   const alarming = needsAttention(site.status);
+  const unhealthy = healthProblems(site);
   const shown = [
     site.uptime?.state === "down" && (
       <span key="down" className="font-medium text-danger" title={site.uptime.problem ?? undefined}>
@@ -47,6 +48,11 @@ export function SiteCard(props: Props) {
     broken && (
       <span key="broken" className="font-medium text-danger" title={broken}>
         WordPress doesn't start
+      </span>
+    ),
+    unhealthy > 0 && (
+      <span key="health" className="font-medium text-danger">
+        {count(unhealthy, "health problem")}
       </span>
     ),
     typeof site.updates?.stopped === "string" && (

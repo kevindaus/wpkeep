@@ -14,6 +14,7 @@ use wpkeep_core::contracts::{
     AdapterKind, BackupId, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId,
     ProgressListener, SecretBytes, SiteId, WpKeepError,
 };
+use wpkeep_core::health::Check;
 use wpkeep_core::operations::{
     BackupSettings, CronSettings, FileSaved, FilesUploadInput, UpdateSettings,
 };
@@ -34,9 +35,10 @@ use crate::{
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
         ChosenFileView, ClaudeView, CronSettingsView, CronView, ErrorView, FoundFolderView,
-        HostKeyView, LogLineView, OldFilesView, OtherSiteView, RecoveryCodeView, RestoreView,
-        RunView, SiteBackupView, SiteForm, SiteUpdatesView, SiteView, SoftwareView, TransferView,
-        UpdateItem, UpdateRunView, UpdateSettingsView, UpdateView, UptimeView, VaultView,
+        HealthView, HostKeyView, LogLineView, OldFilesView, OtherSiteView, RecoveryCodeView,
+        RestoreView, RunView, SiteBackupView, SiteForm, SiteUpdatesView, SiteView, SoftwareView,
+        TransferView, UpdateItem, UpdateRunView, UpdateSettingsView, UpdateView, UptimeView,
+        VaultView,
     },
 };
 
@@ -539,6 +541,30 @@ pub async fn uptime_check_change(
     site: SiteId,
 ) -> Answer<Option<UptimeView>> {
     Ok(app.backend()?.uptime.check_change(site).await?)
+}
+
+/// Every site that was checked, with what is wrong with it.
+#[tauri::command]
+pub async fn health_list(app: State<'_, Started>) -> Answer<Vec<HealthView>> {
+    Ok(app.backend()?.health.list().await?)
+}
+
+/// Checks a site now. The list then has the result. `request` is for
+/// `operation_cancel`.
+#[tauri::command]
+pub async fn health_check(app: State<'_, Started>, request: String, site: SiteId) -> Answer {
+    Ok(app.backend()?.check_health(request, site).await?)
+}
+
+/// Hides one finding of a site, or shows it again.
+#[tauri::command]
+pub async fn health_ignore(
+    app: State<'_, Started>,
+    site: SiteId,
+    check: Check,
+    ignored: bool,
+) -> Answer {
+    Ok(app.backend()?.health.ignore(site, check, ignored).await?)
 }
 
 /// How WPKeep last asked the site to run its tasks. Nothing if it didn't.

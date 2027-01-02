@@ -12,6 +12,7 @@ import { LabelManySites } from "./LabelManySites";
 import { Menu } from "./Menu";
 import { ReadSoftware } from "./ReadSoftware";
 import {
+  asksForHealth,
   asksForSoftware,
   type Chip,
   everything,
@@ -401,6 +402,7 @@ export function SiteBrowser({
         <nav aria-label="Filters" className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-0.5 overflow-y-auto p-2.5">
           {filter("site", "All sites")}
           {filter("alert", "Attention", { kind: "attention", value: "" })}
+          {filter("check", "Health", { kind: "health", value: "" })}
           {filter("download", "Updates", { kind: "updates", value: "" })}
           {filter("archive", "Backup due", { kind: "no_backup", value: "" })}
           {filter("nofolder", "No group", { kind: "category", value: "" })}
@@ -619,6 +621,14 @@ export function SiteBrowser({
           {asksForSoftware(search) && sites.length > 0 && (
             <ReadSoftware sites={sitesInQuestion(sites, search)} all={sites} software={reader} />
           )}
+          {asksForHealth(search) && !asksForSoftware(search) && sites.length > 0 && (
+            <ReadSoftware
+              health
+              sites={sitesInQuestion(sites, search)}
+              all={sites}
+              software={reader}
+            />
+          )}
           {shown.length === 0 && (
             <div className="empty">
               <Icon name={sites.length === 0 ? "site" : "search"} className="size-8 text-ink-muted" />
@@ -628,6 +638,8 @@ export function SiteBrowser({
                   ? "Add your first one."
                   : asksForSoftware(search)
                     ? "No site that WPKeep has read has this."
+                    : asksForHealth(search)
+                      ? "WPKeep found nothing wrong with the sites that it has checked."
                     : "Check the spelling, or start with fewer words."}
               </p>
               {sites.length > 0 && (

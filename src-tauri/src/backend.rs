@@ -44,6 +44,8 @@ use crate::{
     backups::Backups,
     cron::Cron,
     download::Download,
+    health::Health,
+    outside::Visitor,
     update_runs::UpdateRuns,
     upload::Upload,
     uptime::{Pace, Uptime},
@@ -67,6 +69,7 @@ pub struct Backend {
     pub uptime: Arc<Uptime>,
     pub updates: Arc<UpdateRuns>,
     pub cron: Arc<Cron>,
+    pub health: Health,
     host_keys: Arc<HostKeys>,
     credentials: Arc<EncryptedCredentials>,
     dispatcher: Arc<Dispatcher>,
@@ -90,7 +93,7 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
         use serde_json::json;
         use wpkeep_core::{
             contracts::BackupPart,
-            operations::{SiteBackup, SiteRestore},
+            operations::{SiteBackup, SiteHealth, SiteRestore},
         };
         use wpkeep_testkit::FakeAdapter;
 
@@ -137,6 +140,17 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
                                     "due_at": "2026-12-30T09:00:00Z"
                                 }],
                                 "next_at": null
+                            }),
+                        ),
+                        (
+                            SiteHealth::ID,
+                            json!({
+                                "errors_shown": true,
+                                "error_log": "off",
+                                "registration": { "state": "closed" },
+                                "home": "https://example.com",
+                                "address": "https://example.com",
+                                "hidden_from_search": true
                             }),
                         ),
                         (SiteBackup::ID, json!({ "changed_files": 0 })),
@@ -287,6 +301,12 @@ impl Backend {
             backups,
             uptime,
             cron: Arc::new(cron),
+            health: Health::new(
+                connections.clone(),
+                dispatcher.clone(),
+                database.clone(),
+                Visitor::default(),
+            ),
             dispatcher,
             database,
             connections,
@@ -514,6 +534,9 @@ impl Backend {
             && let Ok(status) = serde_json::from_value(answer.clone())
         {
             self.cron.learn(site, &status);
+            if self.health.learn(site, status).await.is_err() {
+                tracing::warn!("the late tasks could not be kept");
+            }
         }
         if let (true, Ok(answer)) = (is_kept(&operation), &outcome.result) {
             let saved = SavedAnswer {
@@ -528,6 +551,21 @@ impl Backend {
             }
         }
         Ok(outcome)
+    }
+
+    /// Checks the health of a site. See [`Health::check`]. `request` is for
+    /// [`Self::cancel`].
+    pub async fn check_health(&self, request: String, site: SiteId) -> Result<()> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        let _using = match &self.agents {
+            Some(agents) => Some(agents.ready(site).await),
+            None => None,
+        };
+        let cancel = CancellationToken::new();
+        self.running().insert(request.clone(), cancel.clone());
+        let result = self.health.check(site, &cancel).await;
+        self.running().remove(&request);
+        result
     }
 
     /// Notes that the user agreed to exactly this change. See
@@ -545,7 +583,7 @@ impl Backend {
     pub async fn software(&self) -> Result<Vec<SoftwareView>> {
         let mut sites = HashMap::<SiteId, SoftwareView>::new();
         for saved in self.database.saved_answers().await? {
-            if saved.operation == CronStatus::ID {
+            if !is_kept(&saved.operation) || saved.operation == CronStatus::ID {
                 continue;
             }
             sites

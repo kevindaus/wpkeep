@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 
+import type { Level } from "./generated/Level";
 import {
   asksForSoftware,
   everything,
@@ -150,4 +151,22 @@ test("counts unread sites only where the rest of the search fits", () => {
   expect(asksForSoftware(search)).toBe(true);
   expect(sitesInQuestion(known, search).map(({ name }) => name)).toEqual(["One", "Three"]);
   expect(asksForSoftware({ ...everything, text: "plugins" })).toBe(false);
+});
+
+test("only open problems need attention, and the health filter shows advice too", () => {
+  const health = (level: Level, ignored: boolean) => ({
+    health: { findings: [{ finding: { check: "errors_shown" }, level, ignored }] },
+  });
+  const all = [
+    site("Bad", null, [], health("problem", false)),
+    site("Old", null, [], health("advice", false)),
+    site("Known", null, [], health("problem", true)),
+    site("Unchecked", null, []),
+  ];
+  const names = (kind: "attention" | "health") =>
+    findSites(all, { text: "", chips: [{ kind, value: "" }] }).map(({ name }) => name);
+  expect(names("attention")).toEqual(["Bad"]);
+  expect(names("health")).toEqual(["Bad", "Old"]);
+  const search = { text: "", chips: [{ kind: "health" as const, value: "" as const }] };
+  expect(sitesInQuestion(all, search)).toHaveLength(4);
 });

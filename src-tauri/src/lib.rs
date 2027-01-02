@@ -9,6 +9,7 @@ pub mod command_names;
 pub mod commands;
 pub mod cron;
 mod download;
+pub mod health;
 pub mod outside;
 mod show;
 #[cfg(feature = "smoke-test")]
@@ -45,6 +46,9 @@ const UPTIME_CHANGED: &str = "uptime-changed";
 const CLAUDE_ASKED: &str = "claude-asked";
 /// Tells the interface to read when sites last ran their tasks again.
 const CRON_CHANGED: &str = "cron-changed";
+
+/// Tells the interface to read the health of the sites again.
+const HEALTH_CHANGED: &str = "health-changed";
 
 /// Tells the interface to read how updates of sites go again.
 const UPDATE_RUNS_CHANGED: &str = "update-runs-changed";
@@ -85,6 +89,7 @@ pub fn run() -> tauri::Result<()> {
                 announce(window, backend.backups.changes(), BACKUPS_CHANGED);
                 announce(window, backend.backups.outcomes(), BACKUP_ENDED);
                 announce(window, backend.uptime.changes(), UPTIME_CHANGED);
+                announce(window, backend.health.changes(), HEALTH_CHANGED);
                 announce(window, backend.cron.changes(), CRON_CHANGED);
                 announce(window, backend.updates.changes(), UPDATE_RUNS_CHANGED);
                 announce(window, backend.updates.outcomes(), AUTO_UPDATES_CHANGED);
@@ -175,6 +180,9 @@ pub fn run() -> tauri::Result<()> {
             commands::uptime_list,
             commands::uptime_check,
             commands::uptime_check_change,
+            commands::health_list,
+            commands::health_check,
+            commands::health_ignore,
             commands::cron_last,
             commands::cron_run,
             commands::cron_server_line,

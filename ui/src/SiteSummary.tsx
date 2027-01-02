@@ -1,6 +1,6 @@
 import { Icon } from "./Icon";
 import { ErrorNote } from "./Note";
-import { type ListedSite, updatesOf } from "./search";
+import { findingsOf, healthProblems, type ListedSite, updatesOf } from "./search";
 import { Uptime } from "./Uptime";
 import { count, kindName, needsAttention, profileState, statuses } from "./words";
 
@@ -21,6 +21,8 @@ export function StatusLine({ site: { status } }: { site: Pick<ListedSite, "statu
 export function SiteSummary({ site }: { site: ListedSite }) {
   const { software, profiles } = site;
   const updates = updatesOf(site);
+  const findings = findingsOf(site).length;
+  const problems = healthProblems(site);
   return (
     <>
       {site.uptime && <Uptime uptime={site.uptime} />}
@@ -36,6 +38,18 @@ export function SiteSummary({ site }: { site: ListedSite }) {
               </span>
             </p>
             {updates > 0 && <span className="badge">{count(updates, "update")}</span>}
+          </div>
+        </section>
+      )}
+      {site.health && (
+        <section className="section" aria-label="Health">
+          <div className="flex items-center gap-2.5">
+            <Icon name={problems > 0 ? "alert" : "check"} className="text-ink-muted" />
+            <p className="min-w-0 flex-1">
+              {findings > 0 ? count(findings, "health finding") : "No health problems found"}
+              <span className="meta block">{new Date(site.health.checked_at).toLocaleString()}</span>
+            </p>
+            {problems > 0 && <span className="badge">{count(problems, "problem")}</span>}
           </div>
         </section>
       )}

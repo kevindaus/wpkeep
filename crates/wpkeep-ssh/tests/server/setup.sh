@@ -278,6 +278,10 @@ echo 'sleep(2);' >>/home/site/back_cut/wp-config.php
 # The site's owner can't move this one.
 mkdir "/home/site/back_fails/wp-content/zz of root"
 
+# This one is compared with its copy, so it must stay as it is. Starting
+# WordPress would also start its overdue tasks, and note that in the database.
+wp_as site config set DISABLE_WP_CRON true --raw --path=/home/site/copied
+
 # One of its files belongs to somebody else.
 hidden=/home/site/hidden
 new_site site "$hidden" hidden

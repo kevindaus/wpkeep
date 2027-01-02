@@ -9,17 +9,18 @@ use ts_rs::{Config, TS};
 use wpkeep::views::{
     AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
     BackupStage, BackupView, ChosenFileView, ClaudeAskedView, ClaudeRequestView, ClaudeView,
-    CronSettingsView, CronState, CronView, ErrorView, FoundFolderView, HostKeyView, LogLineView,
-    OldFilesView, OtherSiteView, ProfileView, RecoveryCodeView, RestoreStage, RestoreView, RunView,
-    SiteBackupView, SiteForm, SiteUpdatesView, SiteView, SoftwareView, TransferView, UpdateItem,
-    UpdateRunStage, UpdateRunView, UpdateSettingsView, UpdateState, UpdateView, UpdatedBy,
-    UptimeState, UptimeView, VaultView,
+    CronSettingsView, CronState, CronView, ErrorView, FindingView, FoundFolderView, HealthView,
+    HostKeyView, LogLineView, OldFilesView, OtherSiteView, ProfileView, RecoveryCodeView,
+    RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm, SiteUpdatesView, SiteView,
+    SoftwareView, TransferView, UpdateItem, UpdateRunStage, UpdateRunView, UpdateSettingsView,
+    UpdateState, UpdateView, UpdatedBy, UptimeState, UptimeView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
         ConnectionStatus, CredentialKind, Environment, ErrorCode, FileChange, ProfileState,
         UserAction,
     },
+    health::{Check, Finding, Level},
     operations::{
         BackupSchedule, BackupScope, BackupSettings, CronSettings, CronStatusOutput, CronTask,
         FileEntry, FileKind, FileLink, FileSaved, FileText, FilesDeleteInput, FilesDeleteOutput,
@@ -125,6 +126,11 @@ fn generated_types_are_current() {
     check::<CronStatusOutput>();
     check::<CronTask>();
     check::<UptimeView>();
+    check::<HealthView>();
+    check::<FindingView>();
+    check::<Finding>();
+    check::<Check>();
+    check::<Level>();
     check::<VaultView>();
     check::<ConnectionStatus>();
     check::<CredentialKind>();

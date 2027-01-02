@@ -9,6 +9,7 @@ import type { AppInfo } from "./generated/AppInfo";
 import type { BackupSettings } from "./generated/BackupSettings";
 import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
+import type { Check } from "./generated/Check";
 import type { ChosenFileView } from "./generated/ChosenFileView";
 import type { ClaudeView } from "./generated/ClaudeView";
 import type { CronSettings } from "./generated/CronSettings";
@@ -26,6 +27,7 @@ import type { FilesPutBackInput } from "./generated/FilesPutBackInput";
 import type { FilesUploadInput } from "./generated/FilesUploadInput";
 import type { FilesWriteInput } from "./generated/FilesWriteInput";
 import type { FoundFolderView } from "./generated/FoundFolderView";
+import type { HealthView } from "./generated/HealthView";
 import type { HostKeyView } from "./generated/HostKeyView";
 import type { LogLineView } from "./generated/LogLineView";
 import type { OldFilesView } from "./generated/OldFilesView";
@@ -262,6 +264,14 @@ export const uptimeCheck = (site: string) => invoke<void>("uptime_check", { site
 export const uptimeCheckChange = (site: string) =>
   invoke<UptimeView | null>("uptime_check_change", { site });
 
+/** What is wrong with each site that was checked. Asks no server. */
+export const healthList = () => invoke<HealthView[]>("health_list");
+/** Checks a site. The list then has the result. `operationCancel` stops it. */
+export const healthCheck = (site: string, request: string) =>
+  invoke<void>("health_check", { site, request });
+export const healthIgnore = (site: string, check: Check, ignored: boolean) =>
+  invoke<void>("health_ignore", { site, check, ignored });
+
 /** Which of WordPress's own tasks are overdue. Runs none of them. */
 export const cronStatus = (site: string) =>
   read<CronStatusOutput>("cron.status", site, crypto.randomUUID());
@@ -332,6 +342,12 @@ export const onBackupsChanged = (listener: () => void) => listen("backups-change
 export const onBackupEnded = (listener: () => void) => listen("backup-ended", listener);
 export const onCronChanged = (listener: () => void) => listen("cron-changed", listener);
 export const onUptimeChanged = (listener: () => void) => listen("uptime-changed", listener);
+
+/** A live site is judged differently from a copy, so the sites matter too. */
+export const onHealthChanged = async (listener: () => void) => {
+  const stops = await Promise.all([listen("health-changed", listener), onSitesChanged(listener)]);
+  return () => stops.forEach((stop) => stop());
+};
 
 export const claudeStatus = () => invoke<ClaudeView>("claude_status");
 /** Takes effect at once. */
