@@ -151,3 +151,7 @@ export function rhythm(schedule: BackupSchedule): string | undefined {
   const day = schedule.every === "day" ? "day" : days[schedule.day];
   return `every ${day} at ${clock(schedule.at)}`;
 }
+
+/** How often something happens. */
+export const interval = (minutes: number) =>
+  minutes === 60 ? "Every hour" : `Every ${count(minutes, "minute")}`;

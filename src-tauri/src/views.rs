@@ -16,8 +16,9 @@ use wpkeep_core::{
     },
     health::{Check, Finding, Level},
     operations::{
-        BackupScope, BackupSettings, Plugin, PluginsList, PluginsListOutput, SiteCheck,
-        SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
+        BackupScope, BackupSettings, CronSettings, Plugin, PluginsList, PluginsListOutput,
+        SiteCheck, SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme, ThemesList,
+        ThemesListOutput,
     },
 };
 use wpkeep_infra::{BackupRecord, BackupState, OldFilesRecord, SavedAnswer, StartedBy};
@@ -491,6 +492,15 @@ pub struct CronView {
     #[serde(with = "time::serde::rfc3339")]
     #[ts(type = "string")]
     pub asked_at: OffsetDateTime,
+}
+
+/// How often sites run their overdue tasks.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct CronSettingsView {
+    /// For all live sites without their own.
+    pub shared: CronSettings,
+    /// Nothing if the site has none, or if no site was asked about.
+    pub own: Option<CronSettings>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
