@@ -43,9 +43,10 @@ use crate::{
     backups::Backups,
     cron::Cron,
     download::Download,
+    update_runs::UpdateRuns,
     upload::Upload,
     uptime::{Pace, Uptime},
-    views::{CronView, HostKeyView, OtherSiteView, SoftwareView, VaultView},
+    views::{CronView, HostKeyView, OtherSiteView, SoftwareView, UpdateItem, VaultView},
 };
 
 const LOOK_AT_SCHEDULE_EVERY: Duration = Duration::from_secs(60);
@@ -63,6 +64,7 @@ pub struct Backend {
     /// Nothing if this computer can't make secure connections to websites.
     agents: Option<SiteAgents>,
     pub uptime: Arc<Uptime>,
+    pub updates: Arc<UpdateRuns>,
     pub cron: Arc<Cron>,
     host_keys: Arc<HostKeys>,
     credentials: Arc<EncryptedCredentials>,
@@ -268,11 +270,20 @@ impl Backend {
                 cron.learn(saved.site, &status);
             }
         }
+        let backups = Arc::new(backups.await?);
+        let uptime = Arc::new(Uptime::new(connections.clone(), Pace::default()));
         Ok(Self {
             credentials,
             old_files: old_files.await,
-            backups: Arc::new(backups.await?),
-            uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
+            updates: Arc::new(UpdateRuns::new(
+                dispatcher.clone(),
+                connections.clone(),
+                backups.clone(),
+                uptime.clone(),
+                database.clone(),
+            )),
+            backups,
+            uptime,
             cron: Arc::new(cron),
             dispatcher,
             database,
@@ -548,6 +559,12 @@ impl Backend {
     pub async fn start_backup(&self, site: SiteId, by: StartedBy) -> Result<BackupId> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
         self.backups.start(site, by).await
+    }
+
+    /// Starts updates and returns at once. See [`UpdateRuns::start`].
+    pub fn start_updates(&self, site: SiteId, items: Vec<UpdateItem>) -> Result<()> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        self.updates.start(site, items)
     }
 
     /// Starts a restore and returns at once. See [`Backups::restore`].

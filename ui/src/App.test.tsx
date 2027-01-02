@@ -1003,6 +1003,45 @@ test("updates WordPress itself, and doesn't hide a database that stayed old", as
   expect(calls.filter(([command]) => command === "backup_start")).toHaveLength(2);
 });
 
+test("updates everything on several sites and says what stopped it", async () => {
+  const items = [{ label: "Yoast SEO", state: "done", message: null }];
+  const calls = core({
+    site_list: three,
+    software_list: () =>
+      three().map(({ id }) => ({
+        ...lists(id),
+        plugins: [{ ...yoast, version: "24.1", update: "25", active: true }],
+        problem: null,
+      })),
+    site_updates_start: () => null,
+    site_updates_list: () => [],
+    site_updates_wait: (args) => {
+      const { site } = args as { site: string };
+      if (site === "site-1") return { site, stage: "done", items, problem: null };
+      if (site === "site-2") {
+        return { site, stage: "failed", items, problem: "Its home page doesn't work." };
+      }
+      return {
+        site,
+        stage: "failed",
+        items: [{ ...items[0], state: "not_started" }],
+        problem: "The disk is full.",
+      };
+    },
+  });
+  await selectAll("example");
+  click("Update everything (3)");
+  expect(screen.getByText(/WPKeep backs up each site first/)).toBeTruthy();
+  click("Update on 3 sites");
+  expect(await screen.findByText("Updated everything on 1 site")).toBeTruthy();
+  const all = results().join("|");
+  expect(all).toContain("Please check. 1 of 1 updated. Its home page doesn't work.");
+  expect(all).toContain("Nothing changed. The disk is full.");
+  expect(calls.filter(([command]) => command === "site_updates_start")).toHaveLength(3);
+  // The core makes the one backup itself.
+  expect(calls.filter(([command]) => command === "backup_start")).toHaveLength(0);
+});
+
 test("leaves a site alone when its backup fails", async () => {
   const { calls, updated } = withUpdates(
     [backedUp("site-1", 1), backedUp("site-2", 1, false), backedUp("site-3", 1)],

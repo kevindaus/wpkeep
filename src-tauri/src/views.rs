@@ -422,6 +422,72 @@ impl BackupView {
     }
 }
 
+/// Plugins come first and WordPress last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateKind {
+    Plugin,
+    Theme,
+    Wordpress,
+}
+
+/// One update of a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UpdateItem {
+    pub kind: UpdateKind,
+    /// The plugin's file or the theme's folder. Empty for WordPress.
+    pub name: String,
+    /// What the user calls it.
+    pub label: String,
+    pub from: String,
+    pub to: String,
+    pub state: UpdateState,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    Waiting,
+    Working,
+    Done,
+    /// Nothing changed.
+    Failed,
+    Unsure,
+    NotStarted,
+}
+
+/// The updates of one site, or how the last ones ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct UpdateRunView {
+    #[ts(type = "string")]
+    pub site: SiteId,
+    pub stage: UpdateRunStage,
+    pub items: Vec<UpdateItem>,
+    /// Why it ended early.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateRunStage {
+    Waiting,
+    Checking,
+    BackingUp,
+    Updating,
+    /// It got to the last update. Single ones can have failed.
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl UpdateRunStage {
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::Done | Self::Failed | Self::Stopped)
+    }
+}
+
 /// A restore of one site, or how the last one ended.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct RestoreView {

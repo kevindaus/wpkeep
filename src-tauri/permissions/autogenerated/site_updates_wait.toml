@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-site-updates-wait"
+description = "Enables the site_updates_wait command without any pre-configured scope."
+commands.allow = ["site_updates_wait"]
+
+[[permission]]
+identifier = "deny-site-updates-wait"
+description = "Denies the site_updates_wait command without any pre-configured scope."
+commands.deny = ["site_updates_wait"]

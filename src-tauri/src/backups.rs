@@ -137,8 +137,29 @@ impl Backups {
         if self.is_restoring(site) {
             return Err(refused("WPKeep is restoring this site."));
         }
+        if self.dispatcher.is_held(site) {
+            return Err(refused("WPKeep is updating this site."));
+        }
         let saved = self.settings_for(site).await?;
         self.start_with(site, by, saved).await
+    }
+
+    /// One for all updates of a run, which has the site to itself. Nothing if
+    /// the user turned backups before updates off.
+    pub async fn start_for_updates(self: &Arc<Self>, site: SiteId) -> Result<Option<BackupId>> {
+        let saved = self.settings_for(site).await?;
+        if !saved.settings.before_update {
+            return Ok(None);
+        }
+        self.start_with(site, StartedBy::Update, saved)
+            .await
+            .map(Some)
+    }
+
+    /// Whether a backup or a restore of this site waits or runs.
+    #[must_use]
+    pub fn is_busy(&self, site: SiteId) -> bool {
+        self.is_restoring(site) || self.running().values().any(|one| one.site == site)
     }
 
     async fn start_with(
@@ -387,6 +408,7 @@ impl Backups {
             let so_far = attempts.get(&site).map_or(&[][..], Vec::as_slice);
             if !snapshot.site.paused
                 && !self.is_restoring(site)
+                && !self.dispatcher.is_held(site)
                 && can_be_copied
                 && is_due(saved.settings.schedule, saved.scheduled_at, so_far, now)
             {
@@ -726,7 +748,7 @@ impl Backups {
     }
 
     /// The server's name, or something else that no other site shares.
-    fn server(&self, site: SiteId) -> String {
+    pub(crate) fn server(&self, site: SiteId) -> String {
         self.connections
             .site(site)
             .ok()
