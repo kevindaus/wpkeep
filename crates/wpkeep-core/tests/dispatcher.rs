@@ -9,14 +9,14 @@ use tokio::time::{Instant, sleep};
 use wpkeep_core::{
     connections::{ConnectionManager, Services, SiteDetails},
     contracts::{
-        Adapter, AdapterKind, CapabilityId, CapabilityService, CapabilityState, Connection,
-        ConnectionExt, CredentialKind, Effect, Environment, ErrorCode, ExecuteOptions, Operation,
-        OperationId, OperationRun, ProfileId, RetryPolicy, Risk, RunState, RunStore, SecretBytes,
-        SiteId, Validate, WpKeepError,
+        Adapter, AdapterKind, CapabilityId, CapabilityService, CapabilityState, ConfirmationToken,
+        Connection, ConnectionExt, CredentialKind, Effect, Environment, ErrorCode, ExecuteOptions,
+        Operation, OperationId, OperationRun, ProfileId, RetryPolicy, Risk, RunState, RunStore,
+        SecretBytes, SiteId, Validate, WpKeepError,
     },
     operations::{
-        Dispatcher, FilePath, FilesList, FilesUpload, FilesUploadInput, NoInput, PluginsList,
-        Registry, RegistryError, SiteConnection, SystemInfo,
+        CronRun, Dispatcher, FilePath, FilesList, FilesUpload, FilesUploadInput, NoInput,
+        PluginsList, Registry, RegistryError, SiteConnection, SystemInfo,
     },
 };
 use wpkeep_testkit::{FakeAdapter, FakeAuthentication, FakeStore};
@@ -552,4 +552,62 @@ async fn a_folder_that_may_not_be_opened_does_not_block_the_others() {
     let error = list().await.result.unwrap_err();
     assert_eq!(error.code, ErrorCode::PermissionDenied);
     assert!(list().await.result.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn work_beside_the_connections_follows_the_same_rules() {
+    let world = World::new(Environment::Production).await;
+    let run = async |token: Option<&ConfirmationToken>| {
+        let work = async {
+            sleep(Duration::from_secs(5)).await;
+            Ok(())
+        };
+        world
+            .dispatcher
+            .run_beside(world.site, &CronRun::ID, token, work)
+            .await
+            .map_err(|error| error.code)
+    };
+    let agree = || {
+        let confirm = world
+            .dispatcher
+            .confirm(world.site, &CronRun::ID, json!({}));
+        confirm.unwrap()
+    };
+    assert_eq!(run(None).await, Err(ErrorCode::ConfirmationRequired));
+    assert!(world.store.recent_runs(1).await.unwrap().is_empty());
+
+    let token = agree();
+    assert_eq!(run(Some(&token)).await, Ok(()));
+    assert_eq!(world.last_run().await.operation, CronRun::ID);
+    assert_eq!(world.last_run().await.state, RunState::Succeeded);
+    // It works once.
+    assert_eq!(
+        run(Some(&token)).await,
+        Err(ErrorCode::ConfirmationRequired)
+    );
+
+    // A change keeps it away, and doesn't use up the user's agreement.
+    world.dispatcher.refresh(world.site).await.unwrap();
+    world.ssh.set_delay(Duration::from_secs(10));
+    let token = agree();
+    let site = world.connection();
+    let change = site.execute::<Update>(update("a"), world.agree("a"));
+    let meanwhile = async {
+        sleep(Duration::from_secs(1)).await;
+        run(Some(&token)).await
+    };
+    let (changed, refused) = tokio::join!(change, meanwhile);
+    assert!(changed.result.is_ok());
+    assert_eq!(refused, Err(ErrorCode::PolicyBlocked));
+    assert_eq!(run(Some(&token)).await, Ok(()));
+
+    // Nobody has to wait for a read.
+    let token = agree();
+    let read = site.execute::<SystemInfo>(NoInput {}, ExecuteOptions::default());
+    let (read, ran) = tokio::join!(read, run(Some(&token)));
+    assert!(read.result.is_ok() && ran.is_ok());
+
+    world.manager.set_paused(world.site, true).await.unwrap();
+    assert_eq!(run(None).await, Err(ErrorCode::PolicyBlocked));
 }

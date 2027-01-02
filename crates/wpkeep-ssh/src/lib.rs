@@ -6,6 +6,7 @@ mod backup;
 mod changes;
 mod command;
 mod connection;
+mod cron;
 mod errors;
 mod host_key;
 mod keys;
