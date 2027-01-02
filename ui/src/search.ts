@@ -2,6 +2,7 @@
 import type { HealthView } from "./generated/HealthView";
 import type { Plugin } from "./generated/Plugin";
 import type { SiteBackupView } from "./generated/SiteBackupView";
+import type { SiteUpdatesView } from "./generated/SiteUpdatesView";
 import type { SiteView } from "./generated/SiteView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { Theme } from "./generated/Theme";
@@ -23,6 +24,8 @@ export interface Software {
 export type ListedSite = SiteView & {
   software?: Software;
   backup?: SiteBackupView;
+  /** What WPKeep updates there by itself. */
+  updates?: SiteUpdatesView;
   /** Nothing for a site that is paused or wasn't checked yet. */
   uptime?: UptimeView;
   /** Nothing until it was checked once. */
@@ -35,10 +38,12 @@ export const findingsOf = ({ health }: Pick<ListedSite, "health">) =>
 export const healthProblems = (site: Pick<ListedSite, "health">) =>
   findingsOf(site).filter(({ level }) => level === "problem").length;
 
-/** The connection, WordPress or the website itself has a problem. */
+/** The connection, WordPress or the website itself has a problem, or an update
+ * may have caused one. */
 export const hasProblem = (site: ListedSite) =>
   needsAttention(site.status) ||
   Boolean(site.software?.problem) ||
+  typeof site.updates?.stopped === "string" ||
   site.uptime?.state === "down" ||
   healthProblems(site) > 0;
 

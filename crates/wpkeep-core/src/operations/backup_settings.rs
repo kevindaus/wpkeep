@@ -84,10 +84,16 @@ impl Validate for BackupSettings {
         if !(1..=MOST_TO_KEEP).contains(&self.keep) {
             return Err("at least one backup must stay".to_owned());
         }
-        let is_a_time = match self.schedule {
-            BackupSchedule::Never => true,
-            BackupSchedule::Day { at } => at < MINUTES_IN_A_DAY,
-            BackupSchedule::Week { day, at } => day < 7 && at < MINUTES_IN_A_DAY,
+        self.schedule.validate()
+    }
+}
+
+impl Validate for BackupSchedule {
+    fn validate(&self) -> Result<(), String> {
+        let is_a_time = match *self {
+            Self::Never => true,
+            Self::Day { at } => at < MINUTES_IN_A_DAY,
+            Self::Week { day, at } => day < 7 && at < MINUTES_IN_A_DAY,
         };
         if is_a_time {
             Ok(())

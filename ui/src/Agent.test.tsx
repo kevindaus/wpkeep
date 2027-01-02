@@ -84,12 +84,16 @@ async function open(profiles: ProfileView[], answers: Answers = {}) {
     uptime_list: () => [],
     backup_list: () => [],
     backup_overview: () => [],
+    auto_updates_overview: () => [],
+    auto_updates_history: () => [],
     operation_run: () => ({
       result: {
         wordpress_version: "7.0",
         wordpress_update: null,
         php_version: "8.3.6",
         php_source: "website",
+        wordpress_small_update: null,
+        wordpress_updates_itself: null,
         multisite: false,
         plugins: [],
         themes: [],

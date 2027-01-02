@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { ClaudeRequests } from "./ClaudeRequests";
 import {
   appInfo,
+  autoUpdatesOverview,
   backupOverview,
   errorMessage,
   healthList,
+  onAutoUpdatesChanged,
   onBackupEnded,
   onHealthChanged,
   onSitesChanged,
@@ -40,6 +43,7 @@ export function App() {
   const tabs = useTabs();
   const software = useSoftware();
   const backups = useBySite(backupOverview, onBackupEnded);
+  const updates = useBySite(autoUpdatesOverview, onAutoUpdatesChanged);
   const uptime = useBySite(uptimeList, onUptimeChanged);
   const health = useBySite(healthList, onHealthChanged);
   const { error, run } = useAction();
@@ -70,10 +74,11 @@ export function App() {
         ...site,
         software: software.sites.get(site.id),
         backup: backups.get(site.id),
+        updates: updates.get(site.id),
         uptime: uptime.get(site.id),
         health: health.get(site.id),
       })),
-    [sites, software.sites, backups, uptime, health],
+    [sites, software.sites, backups, updates, uptime, health],
   );
 
   if (failure) {
@@ -107,6 +112,7 @@ export function App() {
     <div className="flex h-dvh flex-col">
       <TabBar sites={opened} active={active} onOpen={tabs.show} onClose={close} />
       {vault && <VaultGate vault={vault} onChange={readVault} />}
+      <ClaudeRequests />
       {error && (
         <div className="px-4 pt-4">
           <ErrorNote>{error}</ErrorNote>

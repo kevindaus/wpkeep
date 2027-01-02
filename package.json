@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite ui",
-    "build": "tsc --project ui && vite build ui",
-    "test": "vitest run --root ui",
+    "build": "tsc --project ui && vite build ui && npm run build:claude",
+    "build:claude": "tsc --project claude && vite build claude",
+    "test": "vitest run --root ui && vitest run --root claude",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -15,10 +16,12 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.13.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
+    "@types/node": "^22.20.8",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",

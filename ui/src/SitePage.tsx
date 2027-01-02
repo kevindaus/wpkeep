@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { AgentForm } from "./AgentSetup";
+import { AutoUpdates } from "./AutoUpdates";
 import { Backups } from "./Backups";
 import {
   healthCheck,
@@ -266,6 +267,8 @@ export function SitePage(props: Props) {
           hasSsh={hasSsh(site)}
           onRestored={() => void readDetails()}
         />
+
+        <AutoUpdates site={site} />
 
         <ScheduledTasks
           site={site.id}

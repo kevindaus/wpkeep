@@ -12,8 +12,11 @@
 wp_cli=$1 site=$2 name=$3 home=$4/.wpkeep-restore-$3
 shift 4
 
+# WordPress must not start its scheduled tasks here. See NO_CRON in
+# wordpress.rs.
 in_wordpress() {
-  "$wp_cli" "--path=$site" --skip-packages --skip-plugins --skip-themes "$@"
+  "$wp_cli" "--path=$site" --skip-packages --skip-plugins --skip-themes \
+    '--exec=WP_CLI::add_wp_hook("muplugins_loaded", function () { remove_action("init", "wp_cron"); });' "$@"
 }
 
 # Moves everything in $1 to $2, except what belongs to the restore.

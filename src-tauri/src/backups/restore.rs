@@ -64,6 +64,9 @@ impl Backups {
                 "This site is paused, or its settings don't allow this.",
             ));
         }
+        if self.dispatcher.is_held(site) {
+            return Err(refused("WPKeep is updating this site."));
+        }
         let cancel = CancellationToken::new();
         {
             // In this order everywhere.

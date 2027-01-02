@@ -157,3 +157,9 @@ test("shows a run that WPKeep started by itself", async () => {
   await emit("cron-changed");
   expect(await screen.findByText(/^WPKeep last asked this site/)).toBeTruthy();
 });
+
+test("says when the tasks ran over SSH instead", async () => {
+  core({ cron_last: () => ({ state: "ran", problem: null, asked_at: hourAgo }) });
+  show();
+  expect(await screen.findByText(/^WPKeep last ran the tasks over SSH/)).toBeTruthy();
+});

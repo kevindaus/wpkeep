@@ -12,10 +12,11 @@ use tokio::sync::{Semaphore, broadcast};
 use wpkeep_core::{
     connections::ConnectionManager,
     contracts::{
-        ConfirmationToken, Effect, Environment, ErrorCode, Operation, Result, SiteId, Validate,
-        WpKeepError,
+        ConfirmationToken, Effect, Environment, ErrorCode, Result, SiteId, Validate, WpKeepError,
     },
-    operations::{CronRun, CronSettings, CronStatusOutput, Dispatcher},
+    operations::{
+        Agreement, Beside, CronRun, CronRunOutput, CronSettings, CronStatusOutput, Dispatcher,
+    },
 };
 use wpkeep_infra::Database;
 
@@ -157,7 +158,7 @@ impl Cron {
         };
         let answer = self
             .dispatcher
-            .run_unattended(site, &CronRun::ID, work)
+            .run_beside::<CronRun>(site, Agreement::Standing, work)
             .await;
         // A site that WPKeep is working on is asked soon after that.
         if asked {
@@ -165,9 +166,12 @@ impl Cron {
         }
     }
 
-    fn keep(&self, site: SiteId, answer: Result<CronState>) -> CronView {
+    fn keep(&self, site: SiteId, answer: Result<CronRunOutput>) -> CronView {
         let (state, problem) = match answer {
-            Ok(state) => (state, None),
+            Ok(CronRunOutput::Asked) => (CronState::Asked, None),
+            Ok(CronRunOutput::Working) => (CronState::Working, None),
+            Ok(CronRunOutput::Ran) => (CronState::Ran, None),
+            Ok(CronRunOutput::Locked) => (CronState::Locked, None),
             Err(error) => (CronState::Failed, Some(error.message)),
         };
         let view = CronView {
@@ -216,7 +220,7 @@ impl Cron {
         };
         let answer = self
             .dispatcher
-            .run_beside(site, &CronRun::ID, confirmation, work)
+            .run_beside::<CronRun>(site, Agreement::Now(confirmation), work)
             .await;
         match answer {
             Err(error) if !asked => Err(error),
@@ -270,20 +274,33 @@ fn cron_address(home: &str, wordpress: Option<&str>) -> Option<Url> {
     Some(address)
 }
 
-async fn ask(client: &Client, address: Url) -> Result<CronState> {
-    match client.get(address).send().await {
+/// Blocked addresses are left to the site's connections.
+async fn ask(client: &Client, address: Url) -> Result<Beside<CronRunOutput>> {
+    let answer = match client.get(address).send().await {
         Ok(answer) => judge(answer).await,
         // The request arrived, and the tasks take longer than WPKeep waits.
-        Err(error) if error.is_timeout() && !error.is_connect() => Ok(CronState::Working),
+        Err(error) if error.is_timeout() && !error.is_connect() => Ok(CronRunOutput::Working),
         Err(error) if error.is_redirect() => Err(harmless(
             ErrorCode::InvalidResponse,
             "The site sends WPKeep in a circle instead of running its tasks.",
         )),
         Err(error) => Err(harmless(ErrorCode::ConnectionLost, page::no_answer(&error))),
+    };
+    match answer {
+        Ok(output) => Ok(Beside::Done(output)),
+        Err(error)
+            if matches!(
+                error.code,
+                ErrorCode::RequestRejected | ErrorCode::InvalidResponse
+            ) =>
+        {
+            Ok(Beside::NoWayIn(error))
+        }
+        Err(error) => Err(error),
     }
 }
 
-async fn judge(mut answer: Response) -> Result<CronState> {
+async fn judge(mut answer: Response) -> Result<CronRunOutput> {
     let status = answer.status();
     let code = status.as_u16();
     if answer.headers().contains_key("cf-mitigated") || matches!(code, 401 | 403 | 406 | 429) {
@@ -313,7 +330,7 @@ async fn judge(mut answer: Response) -> Result<CronState> {
         match answer.chunk().await {
             Ok(Some(part)) => text.extend_from_slice(&part),
             Ok(None) => break,
-            Err(error) if error.is_timeout() => return Ok(CronState::Working),
+            Err(error) if error.is_timeout() => return Ok(CronRunOutput::Working),
             Err(_) => break,
         }
     }
@@ -321,7 +338,7 @@ async fn judge(mut answer: Response) -> Result<CronState> {
     if text.contains("<html") || text.contains("<!doctype") {
         return Err(not_there());
     }
-    Ok(CronState::Asked)
+    Ok(CronRunOutput::Asked)
 }
 
 fn not_there() -> WpKeepError {

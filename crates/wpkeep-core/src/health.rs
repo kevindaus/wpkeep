@@ -334,6 +334,8 @@ mod tests {
 
     fn info(php: &str) -> SystemInfoOutput {
         SystemInfoOutput {
+            wordpress_small_update: None,
+            wordpress_updates_itself: None,
             wordpress_version: "7.0".to_owned(),
             wordpress_update: None,
             php_version: php.to_owned(),

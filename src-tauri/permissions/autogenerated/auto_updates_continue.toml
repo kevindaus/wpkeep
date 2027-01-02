@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-auto-updates-continue"
+description = "Enables the auto_updates_continue command without any pre-configured scope."
+commands.allow = ["auto_updates_continue"]
+
+[[permission]]
+identifier = "deny-auto-updates-continue"
+description = "Denies the auto_updates_continue command without any pre-configured scope."
+commands.deny = ["auto_updates_continue"]

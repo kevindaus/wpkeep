@@ -64,6 +64,8 @@ async function open(profiles: ProfileView[], answers: Answers = {}) {
     uptime_list: () => [],
     backup_list: () => [],
     backup_overview: () => [],
+    auto_updates_overview: () => [],
+    auto_updates_history: () => [],
   };
   mockIPC(
     (command, args) => {
