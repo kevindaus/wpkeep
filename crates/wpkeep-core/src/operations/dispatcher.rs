@@ -1,6 +1,9 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -23,7 +26,7 @@ use crate::{
     contracts::{
         AdapterKind, CapabilityId, CapabilityReport, CapabilityService, CapabilitySet,
         CapabilityState, ConfirmationToken, Connection, ConnectionProfile, ConnectionStatus,
-        Effect, ErrorCategory, ErrorCode, ExecuteOptions, Operation, OperationDefinition,
+        Effect, ErrorCategory, ErrorCode, ExecuteOptions, HoldId, Operation, OperationDefinition,
         OperationId, OperationRun, Outcome, Result, Risk, RunContext, RunId, RunMeta, RunState,
         RunStore, Site, SiteId, UserAction, WpKeepError, interrupted_effect,
     },
@@ -44,6 +47,38 @@ pub struct Dispatcher {
     /// Sites with a backup that waits or runs. It can take hours, so a change
     /// is refused instead of waiting for its turn.
     backing_up: Mutex<HashSet<SiteId>>,
+    /// Sites that a longer piece of work has to itself.
+    held: Mutex<HashMap<SiteId, HoldId>>,
+    next_hold: AtomicU64,
+}
+
+/// Keeps a site for one piece of work with several changes, until it is
+/// dropped.
+pub struct Hold {
+    dispatcher: Arc<Dispatcher>,
+    site: SiteId,
+    id: HoldId,
+}
+
+impl Hold {
+    /// For [`ExecuteOptions::hold`].
+    #[must_use]
+    pub fn id(&self) -> HoldId {
+        self.id
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.dispatcher.held().remove(&self.site);
+    }
+}
+
+fn is_held() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::PolicyBlocked,
+        "WPKeep is updating this site. Try again when that is done.",
+    )
 }
 
 /// Marks a site for as long as its backup takes.
@@ -105,7 +140,36 @@ impl Dispatcher {
             confirmations: Confirmations::default(),
             turns: Mutex::default(),
             backing_up: Mutex::default(),
+            held: Mutex::default(),
+            next_hold: AtomicU64::default(),
         }
+    }
+
+    /// Refuses all changes of the site that don't name this hold. Reading goes
+    /// on. Fails if something else has the site.
+    pub fn hold(self: &Arc<Self>, site: SiteId) -> Result<Hold> {
+        self.connections.site(site)?;
+        let id = HoldId(self.next_hold.fetch_add(1, Ordering::Relaxed));
+        let mut held = self.held();
+        if held.contains_key(&site) {
+            return Err(is_held());
+        }
+        held.insert(site, id);
+        drop(held);
+        Ok(Hold {
+            dispatcher: self.clone(),
+            site,
+            id,
+        })
+    }
+
+    #[must_use]
+    pub fn is_held(&self, site: SiteId) -> bool {
+        self.held().contains_key(&site)
+    }
+
+    fn held(&self) -> MutexGuard<'_, HashMap<SiteId, HoldId>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The only thing a feature needs in order to work with a site.
@@ -194,6 +258,11 @@ impl Dispatcher {
             None
         };
         if definition.risk.changes_site() {
+            if let Some(id) = self.held().get(&site)
+                && options.hold != Some(*id)
+            {
+                return Err(is_held());
+            }
             let busy = self
                 .backing_up
                 .lock()
@@ -289,6 +358,9 @@ impl Dispatcher {
 
     /// Keeps changes away from the site until the answer is dropped.
     fn turn_beside(&self, site: SiteId) -> Result<OwnedRwLockReadGuard<()>> {
+        if self.is_held(site) {
+            return Err(is_held());
+        }
         let is_backing_up_now = self
             .backing_up
             .lock()

@@ -8,7 +8,7 @@ use wpkeep_core::{
     contracts::{Effect, ErrorCode, Result, RunContext, WpKeepError},
     operations::{
         NoInput, PluginsSwitchOutput, SiteCheckOutput, ThemeState, ThemesActivateInput,
-        ThemesListOutput, UpdateInput,
+        ThemesListOutput, UpdateInput, WordpressUpdateInput,
     },
 };
 
@@ -38,6 +38,24 @@ struct Offer {
     version: String,
     update_version: String,
 }
+
+/// What WordPress.org offers for WordPress itself.
+#[derive(Deserialize)]
+struct WordpressOffer {
+    version: String,
+}
+
+/// Both steps are one command, so a lost connection can't come between them.
+/// The second runs in any case: WP-CLI can also fail after the files are new,
+/// and on an old WordPress it finds nothing to do.
+///
+/// Plugins and themes have no part in this, and a broken one could stop it.
+const UPDATE_WORDPRESS: &str = r#"wp=$1
+path=$2
+version=$3
+set -- "$path" --skip-packages --skip-plugins --skip-themes core
+"$wp" "$@" update "--version=$version"
+"$wp" "$@" update-db"#;
 
 impl Site {
     /// Whether WordPress starts with everything that is switched on.
@@ -240,7 +258,60 @@ impl Site {
         })
     }
 
-    async fn version(
+    /// Updates WordPress to the version that the user saw.
+    pub async fn update_wordpress(
+        &self,
+        WordpressUpdateInput { from, to }: &WordpressUpdateInput,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<NoInput> {
+        self.refuse_a_network(connection, context).await?;
+        if self.wordpress_version(connection, context).await? != *from {
+            return Err(changed_since());
+        }
+        // Asks WordPress.org again, like the dry run for a plugin.
+        let offers = self.wp(&["core", "check-update", "--format=json"])?;
+        let offers = connection.run(&offers, context).await?;
+        let is_offered = find_json::<Vec<WordpressOffer>>(&offers.stdout)
+            .into_iter()
+            .flatten()
+            .any(|offer| offer.version == *to);
+        if !is_offered {
+            return Err(changed_since());
+        }
+
+        let update = self
+            .script(UPDATE_WORDPRESS)?
+            .value("", to)?
+            .finishes_wordpress();
+        let output = connection.run(&update, context).await;
+        let output = output.map_err(after_a_change)?;
+        let after = self.wordpress_version(connection, context).await;
+        if after.map_err(after_a_change)? != *to {
+            // WordPress writes its version last, so an old version can also
+            // mean that only some of the files are new.
+            return Err(match why_wordpress_stayed(&output) {
+                Some(reason) => refused_because(reason),
+                None => partial(
+                    "The update didn't finish. Some of WordPress's files may already be new. Check the site, and run the update again.".to_owned(),
+                ),
+            });
+        }
+        let check = self.wp(&["core", "update-db", "--dry-run"])?;
+        let check = connection.run(&check, context).await;
+        let is_whole = check.is_ok_and(|check| {
+            String::from_utf8_lossy(&check.stdout).contains("already at latest db version")
+        });
+        if is_whole {
+            Ok(NoInput {})
+        } else {
+            Err(partial(
+                "WordPress is new, but its database may not be. Open the site's dashboard, which offers to update it.".to_owned(),
+            ))
+        }
+    }
+
+    pub(crate) async fn version(
         &self,
         kind: Kind,
         name: &str,
@@ -298,7 +369,7 @@ impl Site {
         }
     }
 
-    async fn refuse_a_network(
+    pub(crate) async fn refuse_a_network(
         &self,
         connection: &SshConnection,
         context: &RunContext,
@@ -328,7 +399,7 @@ fn changed_since() -> WpKeepError {
 }
 
 /// The command was sent, so whatever goes wrong now says nothing about it.
-fn after_a_change(mut error: WpKeepError) -> WpKeepError {
+pub(crate) fn after_a_change(mut error: WpKeepError) -> WpKeepError {
     error.effect = Effect::Unknown;
     error
 }
@@ -371,7 +442,28 @@ fn why_no_update(output: &Output) -> Option<&'static str> {
     }
 }
 
-fn partial(message: String) -> WpKeepError {
+/// The reasons that WordPress finds before it changes the first file.
+fn why_wordpress_stayed(output: &Output) -> Option<&'static str> {
+    let text = String::from_utf8_lossy(&output.stderr);
+    let says = |part: &str| text.contains(part);
+    if says("requires PHP version") {
+        Some("The new version needs a newer PHP.")
+    } else if says("requires MySQL version") {
+        Some("The new version needs a newer database server.")
+    } else if says("PHP extension") {
+        Some("The new version needs a PHP extension that the server doesn't have.")
+    } else if says("Another update is currently in progress") {
+        Some("Another update is running on the site. Try again in 15 minutes.")
+    } else if says("Download failed") || says("cURL error") {
+        Some("The download failed.")
+    } else if says("could not be unpacked") || says("Incompatible Archive") {
+        Some("The download isn't a package that WordPress can use.")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn partial(message: String) -> WpKeepError {
     WpKeepError::new(ErrorCode::PartialFailure, Effect::Partial, message)
 }
 

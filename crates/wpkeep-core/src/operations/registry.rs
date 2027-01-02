@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use super::{
     CronRun, CronStatus, FilesDelete, FilesDownload, FilesInfo, FilesList, FilesMakeFolder,
-    FilesMove, FilesPutBack, FilesRead, FilesReadPrivate, FilesUpload, FilesWrite, SiteBackup,
-    SiteRestore,
+    FilesMove, FilesPutBack, FilesRead, FilesReadPrivate, FilesUpload, FilesWrite, PluginsPutBack,
+    SiteBackup, SiteHealth, SiteRestore, ThemesPutBack,
     catalog::{
         PluginsActivate, PluginsDeactivate, PluginsList, PluginsUpdate, SiteCheck, SystemInfo,
-        ThemesActivate, ThemesList, ThemesUpdate,
+        ThemesActivate, ThemesList, ThemesUpdate, WordpressUpdate,
     },
 };
 use crate::contracts::{Operation, OperationDefinition, OperationId, Risk};
@@ -49,6 +49,10 @@ impl Registry {
             .with::<ThemesUpdate>()?
             .with::<CronStatus>()?
             .with::<CronRun>()?
+            .with::<WordpressUpdate>()?
+            .with::<PluginsPutBack>()?
+            .with::<ThemesPutBack>()?
+            .with::<SiteHealth>()?
             .with::<FilesList>()?
             .with::<FilesInfo>()?
             .with::<FilesRead>()?

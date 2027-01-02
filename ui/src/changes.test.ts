@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { type Change, isReached, plan, type SoftwareChip, steps, wayBack } from "./changes";
+import { type Change, isBigRelease, isReached, plan, type SoftwareChip, steps, wayBack } from "./changes";
 import type { ListedSite, Software } from "./search";
 
 const plugin = (name: string, active: boolean) => ({
@@ -119,4 +119,72 @@ test("goes back to exactly the plugins that were active", () => {
   const theme = { theme: "divi", insteadOf: "astra" };
   expect(wayBack(theme, software([], "divi"))).toEqual({ theme: "astra", insteadOf: "divi" });
   expect(wayBack(theme, software([]))).toBeUndefined();
+});
+
+test("updates WordPress to the version that was shown, and knows a big release", () => {
+  const change: Change = { verb: "update", target: "wordpress" };
+  const info = {
+    wordpress_version: "7.0",
+    wordpress_update: "7.0.1" as string | null,
+    php_version: "8.3",
+    php_source: "command_line" as const,
+    wordpress_small_update: null,
+    wordpress_updates_itself: null,
+    multisite: false,
+  };
+  const planned = (other: Partial<typeof info>) =>
+    plan({ ...site, software: { ...software([]), info: { ...info, ...other } } }, change);
+  const result = planned({});
+  if (!("goal" in result)) throw new Error(result.skip);
+  expect(steps(result.goal)).toEqual([["wordpress.update", { from: "7.0", to: "7.0.1" }]]);
+  expect(isBigRelease(result.goal)).toBe(false);
+  const big = planned({ wordpress_update: "7.1" });
+  expect("goal" in big && isBigRelease(big.goal)).toBe(true);
+  expect(planned({ wordpress_update: null })).toEqual({ skip: "No update known" });
+  expect(planned({ multisite: true })).toEqual({ skip: "A network of several sites" });
+  expect(plan(site, change)).toEqual({ skip: "Not read yet" });
+});
+
+test("updates everything in one go, but leaves a big release out", () => {
+  const change: Change = { verb: "update", target: "everything" };
+  const planned = (to: string, update: string | null, small: string | null = null) =>
+    plan(
+      {
+        ...site,
+        software: {
+          ...software([]),
+          plugins: [{ ...plugin("a", true), update }],
+          themes: [{ ...theme("divi", "active"), update }],
+          info: {
+            wordpress_version: "7.0",
+            wordpress_update: to,
+            php_version: "8.3",
+            php_source: "website",
+            wordpress_small_update: small,
+            wordpress_updates_itself: null,
+            multisite: false,
+          },
+        },
+      },
+      change,
+    );
+  const small = planned("7.0.1", "2.0");
+  if (!("goal" in small) || !("everything" in small.goal)) throw new Error("no updates");
+  expect(small.goal.everything.map(({ kind, name, to }) => [kind, name, to])).toEqual([
+    ["plugin", "a/a.php", "2.0"],
+    ["theme", "divi", "2.0"],
+    ["wordpress", "", "7.0.1"],
+  ]);
+  const big = planned("7.1", "2.0");
+  expect("goal" in big && "everything" in big.goal && big.goal.everything).toHaveLength(2);
+  expect("note" in big && big.note).toContain("WordPress 7.1 is a big release and is left out");
+  expect(planned("7.1", null)).toEqual({
+    skip: "WordPress 7.1 is a big release and is left out",
+  });
+  // The repair for the release that the site has comes along.
+  const both = planned("7.1", null, "7.0.2");
+  expect("goal" in both && "everything" in both.goal && both.goal.everything).toMatchObject([
+    { kind: "wordpress", from: "7.0", to: "7.0.2" },
+  ]);
+  expect("note" in both && both.note).toContain("WordPress 7.1 is a big release and is left out");
 });

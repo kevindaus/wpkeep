@@ -93,6 +93,18 @@ wp_as site option update siteurl https://late.test/wp --path=/home/site/late
 wp_as site config set DISABLE_WP_CRON true --raw --path=/home/site/late
 wp_as site cron event schedule wpkeep_late "now -1 hour" --path=/home/site/late
 
+# Everything that WPKeep finds in a site's settings is wrong here.
+new_site site /home/site/unwell unwell
+wp_as site core install --path=/home/site/unwell --url=http://unwell.test "${install[@]}"
+wp_as site config set WP_DEBUG true --raw --path=/home/site/unwell
+wp_as site config set WP_DEBUG_LOG true --raw --path=/home/site/unwell
+wp_as site option update users_can_register 1 --path=/home/site/unwell
+wp_as site option update default_role administrator --path=/home/site/unwell
+wp_as site option update blog_public 0 --path=/home/site/unwell
+wp_as site cron event schedule wpkeep_late "now -2 hours" --path=/home/site/unwell
+# A site stores some things when it starts for the first time.
+wp_as site option get home --path=/home/site/unwell
+
 # Sites that the tests change.
 plugin() { # name code
   mkdir -p "$plugins/$1"
@@ -140,9 +152,31 @@ for user in site root; do
     printf '/*\nTheme Name: Look\nVersion: %s\n*/\n' "${place%% *}" >"${place#* }/look/style.css"
     touch "${place#* }/look/index.php"
   done
+  # Two new versions of WordPress, with only the files that an update needs.
+  for version in 7.0.9 7.9; do
+    new=/opt/new-$user/wordpress-$version/wordpress
+    mkdir -p "$new/wp-includes" "$new/wp-admin/includes" "$new/wp-content"
+    cp /opt/wordpress/readme.html "$new"
+    cp /opt/wordpress/wp-admin/includes/update-core.php "$new/wp-admin/includes"
+    sed "s/^\$wp_version = .*/\$wp_version = '$version';/; s/^\$wp_db_version = .*/\$wp_db_version = 99999;/" \
+      /opt/wordpress/wp-includes/version.php >"$new/wp-includes/version.php"
+  done
+  sed -i "s/^\$required_php_version = .*/\$required_php_version = '99.0';/" "$new/wp-includes/version.php"
   cat >"$folder/wp-content/mu-plugins.php" <<'PHP'
 <?php
 add_filter("pre_http_request", function ($answer, $request, $url) {
+    if (str_contains($url, "api.wordpress.org/core/version-check")) {
+        $offers = [];
+        foreach (["7.9" => "upgrade", "7.0.9" => "autoupdate"] as $version => $response) {
+            if (version_compare(get_bloginfo("version"), $version, "<")) {
+                $offers[] = ["response" => $response, "download" => "", "locale" => "en_US",
+                    "packages" => ["full" => "http://127.0.0.1:9/$version.zip"],
+                    "current" => $version, "version" => $version];
+            }
+        }
+        return ["headers" => [], "body" => json_encode(["offers" => $offers, "translations" => []]),
+            "response" => ["code" => 200, "message" => "OK"], "cookies" => [], "filename" => null];
+    }
     if (!preg_match("#api.wordpress.org/(plugins|themes)/update-check#", $url, $found)) {
         return $answer;
     }
@@ -173,6 +207,12 @@ add_filter("upgrader_pre_download", function ($answer, $package) {
     $file = wp_tempnam($name);
     $new = "/opt/new-" . basename(ABSPATH, "/");
     $new = str_replace("new-updates-", "new-", $new);
+    if (preg_match("#wordpress-([0-9.]+)#", $name, $found)) {
+        // The address may also carry a language.
+        $name = rtrim($found[0], ".");
+        $new = "$new/$name";
+        $name = "wordpress";
+    }
     (new PclZip($file))->create("$new/$name", PCLZIP_OPT_REMOVE_PATH, $new);
     return $file;
 }, 10, 2);

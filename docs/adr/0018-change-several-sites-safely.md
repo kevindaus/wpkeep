@@ -1,6 +1,6 @@
 # 18. Change plugins and themes on several sites
 
-Accepted, 30 December 2026, as part of the site browser plan. It brings this part of plugin and theme management forward from Phase 9, over SSH only.
+Accepted, 30 December 2026, as part of the site browser plan. It brings this part of plugin and theme management forward from Phase 9, over SSH only. ADR 37 changes who decides to go back during a run of updates.
 
 ## Context
 
