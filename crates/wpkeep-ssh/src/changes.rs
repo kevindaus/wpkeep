@@ -311,7 +311,7 @@ impl Site {
         }
     }
 
-    async fn version(
+    pub(crate) async fn version(
         &self,
         kind: Kind,
         name: &str,
@@ -369,7 +369,7 @@ impl Site {
         }
     }
 
-    async fn refuse_a_network(
+    pub(crate) async fn refuse_a_network(
         &self,
         connection: &SshConnection,
         context: &RunContext,
@@ -399,7 +399,7 @@ fn changed_since() -> WpKeepError {
 }
 
 /// The command was sent, so whatever goes wrong now says nothing about it.
-fn after_a_change(mut error: WpKeepError) -> WpKeepError {
+pub(crate) fn after_a_change(mut error: WpKeepError) -> WpKeepError {
     error.effect = Effect::Unknown;
     error
 }
@@ -463,7 +463,7 @@ fn why_wordpress_stayed(output: &Output) -> Option<&'static str> {
     }
 }
 
-fn partial(message: String) -> WpKeepError {
+pub(crate) fn partial(message: String) -> WpKeepError {
     WpKeepError::new(ErrorCode::PartialFailure, Effect::Partial, message)
 }
 

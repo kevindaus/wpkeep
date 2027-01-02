@@ -20,12 +20,12 @@ use wpkeep_core::{
         Result, SiteId, Validate, WpKeepError,
     },
     operations::{
-        BackupSchedule, BackupSettings, Dispatcher, NoInput, PluginsList, SiteBackup,
+        BackupSchedule, BackupScope, BackupSettings, Dispatcher, NoInput, PluginsList, SiteBackup,
         SiteBackupInput, SystemInfo,
     },
 };
 use wpkeep_infra::{
-    BackupAbout, BackupContents, BackupFile, BackupRecord, BackupState, Database,
+    BackupAbout, BackupContent, BackupContents, BackupFile, BackupRecord, BackupState, Database,
     EncryptedCredentials, RecoveryCode, SavedBackupSettings, StartedBy, about_backup, check_backup,
     free_space, not_a_code, remove_backup_file, save_backup_as_zip,
 };
@@ -154,6 +154,39 @@ impl Backups {
         self.start_with(site, StartedBy::Update, saved)
             .await
             .map(Some)
+    }
+
+    /// One plugin or theme as a finished backup has it. `folder` is `plugins`
+    /// or `themes`.
+    pub(crate) async fn one_of(
+        &self,
+        id: BackupId,
+        folder: &'static str,
+        item: &str,
+    ) -> Result<BackupContent> {
+        let backup = self.finished(id).await?;
+        if backup.state != BackupState::Complete {
+            return Err(refused("The backup isn't complete."));
+        }
+        let code = || async { Ok::<_, WpKeepError>(self.credentials.recovery_code().await?.code) };
+        let copied = about_backup(&backup.file, code().await?).await?.copied;
+        if copied.scope == BackupScope::Database {
+            return Err(refused("The backup has only the database."));
+        }
+        let place = format!("{folder}/{item}");
+        if copied
+            .leave_out
+            .iter()
+            .any(|pattern| may_match_in(pattern, &place))
+        {
+            return Err(refused("The backup settings leave out a part of it."));
+        }
+        Ok(BackupContent::open_one(
+            &backup.file,
+            code().await?,
+            folder,
+            item,
+        ))
     }
 
     /// Whether a backup or a restore of this site waits or runs.
@@ -837,6 +870,22 @@ fn plain_name(name: &str) -> String {
 
 fn refused(message: &str) -> WpKeepError {
     WpKeepError::harmless(ErrorCode::InvalidInput, message)
+}
+
+/// Whether a pattern of what a backup leaves out can mean `place` or something
+/// in it. Says yes if in doubt.
+fn may_match_in(pattern: &str, place: &str) -> bool {
+    let start = pattern.split('*').next().unwrap_or_default();
+    let has_star = start.len() < pattern.len();
+    let is_in = |outer: &str, inner: &str| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    is_in(place, start)
+        || is_in(start, place)
+        || (has_star && place.starts_with(start))
+        || (has_star && start.starts_with(place))
 }
 
 #[cfg(test)]

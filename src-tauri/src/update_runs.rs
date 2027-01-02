@@ -1,5 +1,6 @@
 //! Installs several updates on one site, with one backup before and a look at
-//! the site after each. ADR 41 has the rules.
+//! the site after each. ADR 37 and 41 have the
+//! rules.
 
 use std::{
     collections::HashMap,
@@ -20,8 +21,9 @@ use wpkeep_core::{
         SiteId, Validate, WpKeepError,
     },
     operations::{
-        Dispatcher, Hold, NoInput, PluginsList, PluginsUpdate, SiteCheck, SystemInfo, ThemesList,
-        ThemesUpdate, UpdateInput, WordpressUpdate, WordpressUpdateInput,
+        Dispatcher, Hold, NoInput, PluginsList, PluginsPutBack, PluginsUpdate, PutBackInput,
+        SiteCheck, SystemInfo, ThemesList, ThemesPutBack, ThemesUpdate, UpdateInput,
+        WordpressUpdate, WordpressUpdateInput,
     },
 };
 use wpkeep_infra::{Database, SavedAnswer};
@@ -262,10 +264,11 @@ impl UpdateRuns {
             let Err(error) = self.update(site, item, hold).await else {
                 self.mark(site, at, UpdateState::Done, None);
                 if let Some(problem) = self.problem(site).await? {
-                    return Err(End::Failed(format!(
+                    let what = format!(
                         "The site has a problem since the update of {}. {problem}",
                         item.label
-                    )));
+                    );
+                    return Err(self.undo(site, at, item, what, hold).await);
                 }
                 continue;
             };
@@ -275,6 +278,10 @@ impl UpdateRuns {
                 if error.code.is_transient() {
                     return Err(End::Failed(error.message));
                 }
+            } else if error.effect == Effect::Partial {
+                let what = format!("The update of {} went wrong. {}", item.label, error.message);
+                self.mark(site, at, UpdateState::Unsure, Some(error.message));
+                return Err(self.undo(site, at, item, what, hold).await);
             } else {
                 self.mark(site, at, UpdateState::Unsure, Some(error.message));
                 return Err(End::Failed(format!(
@@ -306,13 +313,78 @@ impl UpdateRuns {
                 }),
             ),
         };
-        let input = input.map_err(|_| {
-            WpKeepError::harmless(ErrorCode::InvalidInput, "This update can't be described.")
-        })?;
+        let input = input.map_err(|_| cant_describe())?;
         let options = ExecuteOptions {
             // The user agreed when the run started.
             confirmation: Some(self.dispatcher.confirm(site, &operation, input.clone())?),
             hold: Some(hold.id()),
+            ..ExecuteOptions::default()
+        };
+        let connection = self.dispatcher.connection(site)?;
+        let outcome = connection.execute_raw(&operation, input, options).await;
+        outcome.result.map(|_| ())
+    }
+
+    /// Puts the old version of a plugin or theme back. The site worked just
+    /// before this update, so nothing else can be the reason. Answers how the
+    /// run ends, which it does in any case.
+    async fn undo(
+        &self,
+        site: SiteId,
+        at: usize,
+        item: &UpdateItem,
+        what: String,
+        hold: &Hold,
+    ) -> End {
+        if item.kind == UpdateKind::Wordpress {
+            // The database may be new, and the old WordPress can't read that.
+            return End::Failed(format!("{what} WPKeep can't go back to the old WordPress."));
+        }
+        if let Err(error) = self.put_back(site, item, hold).await {
+            return End::Failed(format!(
+                "{what} WPKeep couldn't put the old version back. {}",
+                error.message
+            ));
+        }
+        self.mark(site, at, UpdateState::PutBack, None);
+        End::Failed(match self.problem(site).await {
+            Ok(None) => {
+                format!("{what} WPKeep put the old version back, and the site works again.")
+            }
+            Ok(Some(problem)) => format!(
+                "{what} WPKeep put the old version back, but the site still has a problem. {problem}"
+            ),
+            Err(End::Failed(reason)) => {
+                format!("{what} WPKeep put the old version back. {reason}")
+            }
+            Err(End::Stopped) => format!("{what} WPKeep put the old version back."),
+        })
+    }
+
+    async fn put_back(&self, site: SiteId, item: &UpdateItem, hold: &Hold) -> Result<()> {
+        let backup = self.runs().get(&site).and_then(|run| run.backup);
+        let backup = backup.ok_or_else(|| {
+            WpKeepError::harmless(
+                ErrorCode::InvalidInput,
+                "Backups before updates are off for this site.",
+            )
+        })?;
+        let (operation, folder) = if item.kind == UpdateKind::Plugin {
+            (PluginsPutBack::ID, "plugins")
+        } else {
+            (ThemesPutBack::ID, "themes")
+        };
+        let input = PutBackInput {
+            name: item.name.clone(),
+            version: item.from.clone(),
+        };
+        let content = self.backups.one_of(backup, folder, input.item()).await?;
+        let input = serde_json::to_value(input).map_err(|_| cant_describe())?;
+        let options = ExecuteOptions {
+            // Part of what the user agreed to when the run started.
+            confirmation: Some(self.dispatcher.confirm(site, &operation, input.clone())?),
+            hold: Some(hold.id()),
+            restore: Some(Arc::new(content)),
             ..ExecuteOptions::default()
         };
         let connection = self.dispatcher.connection(site)?;
@@ -428,6 +500,10 @@ impl UpdateRuns {
     fn runs(&self) -> MutexGuard<'_, HashMap<SiteId, Run>> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn cant_describe() -> WpKeepError {
+    WpKeepError::harmless(ErrorCode::InvalidInput, "This update can't be described.")
 }
 
 /// Before anything starts, so that no run ends halfway for this.
