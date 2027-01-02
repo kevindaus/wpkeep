@@ -51,7 +51,7 @@ crates/wpkeep-agent/tests/server/run.sh
 
 Run `npm run build` before the Rust commands, because the app embeds the built interface.
 
-After changing a Rust type that the interface uses, update its TypeScript version:
+After changing a Rust type that the interface uses, or a tool that Claude can use, update its copy for TypeScript:
 
 ```sh
 WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
@@ -69,6 +69,7 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 | `crates/wpkeep-agent` | Reads sites through the agent, with signed requests over HTTPS |
 | `crates/wpkeep-testkit` | Fakes and shared test suites |
 | `src-tauri` | App startup and the commands the interface may call |
+| `claude` | The extension that connects the Claude app to WPKeep |
 | `ui` | The interface. Colours and sizes are in `ui/src/tokens.css` |
 | `docs/adr` | Architecture decisions and the reasons for them |
 
