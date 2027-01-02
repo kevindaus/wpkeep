@@ -19,7 +19,7 @@ pub use backup::*;
 pub use backup_settings::*;
 pub use catalog::*;
 pub use cron::*;
-pub use dispatcher::{Dispatcher, Hold, SiteConnection};
+pub use dispatcher::{Agreement, Beside, Dispatcher, Hold, SiteConnection};
 pub use file_changes::*;
 pub use files::*;
 pub use health::*;
