@@ -1,6 +1,7 @@
 // Finds sites. Nothing here talks to a server.
 import type { Plugin } from "./generated/Plugin";
 import type { SiteBackupView } from "./generated/SiteBackupView";
+import type { SiteUpdatesView } from "./generated/SiteUpdatesView";
 import type { SiteView } from "./generated/SiteView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { Theme } from "./generated/Theme";
@@ -22,13 +23,19 @@ export interface Software {
 export type ListedSite = SiteView & {
   software?: Software;
   backup?: SiteBackupView;
+  /** What WPKeep updates there by itself. */
+  updates?: SiteUpdatesView;
   /** Nothing for a site that is paused or wasn't checked yet. */
   uptime?: UptimeView;
 };
 
-/** The connection, WordPress or the website itself has a problem. */
-export const hasProblem = ({ status, software, uptime }: ListedSite) =>
-  needsAttention(status) || Boolean(software?.problem) || uptime?.state === "down";
+/** The connection, WordPress or the website itself has a problem, or an update
+ * may have caused one. */
+export const hasProblem = ({ status, software, updates, uptime }: ListedSite) =>
+  needsAttention(status) ||
+  Boolean(software?.problem) ||
+  typeof updates?.stopped === "string" ||
+  uptime?.state === "down";
 
 const PREFIXES = ["plugin", "theme", "tag", "category"] as const;
 type Prefix = (typeof PREFIXES)[number];

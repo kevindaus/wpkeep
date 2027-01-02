@@ -32,7 +32,7 @@ use wpkeep_infra::{
 use wpkeep_ssh::SshSettings;
 
 use crate::{
-    backup_schedule::is_due,
+    backup_schedule::{Attempt, is_due},
     views::{
         BackupProgress, BackupSettingsView, BackupStage, BackupView, RecoveryCodeView,
         SiteBackupView,
@@ -425,9 +425,12 @@ impl Backups {
             return Ok(());
         }
         let backups = self.database.all_backups().await?;
-        let mut attempts = HashMap::<SiteId, Vec<&BackupRecord>>::new();
+        let mut attempts = HashMap::<SiteId, Vec<Attempt>>::new();
         for backup in &backups {
-            attempts.entry(backup.site_id).or_default().push(backup);
+            attempts
+                .entry(backup.site_id)
+                .or_default()
+                .push(backup.into());
         }
         let mut due = Vec::new();
         for snapshot in self.connections.sites() {
@@ -448,17 +451,8 @@ impl Backups {
                 due.push(site);
             }
         }
-        if due.is_empty() || !self.vault_may_answer() {
+        if due.is_empty() || !self.may_start_alone().await? {
             return Ok(());
-        }
-        match self.credentials.recovery_code().await {
-            // Without a saved code, nobody could open the backups.
-            Ok(code) if !code.is_saved => return Ok(()),
-            Ok(_) => {}
-            Err(error) => {
-                *self.vault_refused() = Some(Instant::now());
-                return Err(error);
-            }
         }
         for site in due {
             let server = self.server(site);
@@ -479,6 +473,41 @@ impl Backups {
             }
         }
         Ok(())
+    }
+
+    /// Whether work can start that nobody watches: the vault is open, and the
+    /// user has the code that opens the backups.
+    pub(crate) async fn may_start_alone(&self) -> Result<bool> {
+        if !self.vault_may_answer() {
+            return Ok(false);
+        }
+        self.credentials
+            .recovery_code()
+            .await
+            .map(|code| code.is_saved)
+            .inspect_err(|_| *self.vault_refused() = Some(Instant::now()))
+    }
+
+    /// Whether a backup runs on this server, or waits for it.
+    pub(crate) fn uses_server(&self, server: &str) -> bool {
+        self.running().values().any(|one| one.server == server)
+    }
+
+    /// The sites whose updates make a backup with the plugins and themes in it.
+    pub(crate) async fn can_put_back(&self) -> Result<HashMap<SiteId, bool>> {
+        let settings = self.database.backup_settings().await?;
+        let usual = SavedBackupSettings::default();
+        let shared = settings.get(&None).unwrap_or(&usual);
+        let can = |site: SiteId| {
+            let BackupSettings {
+                scope,
+                before_update,
+                ..
+            } = settings.get(&Some(site)).unwrap_or(shared).settings;
+            (site, before_update && scope != BackupScope::Database)
+        };
+        let sites = self.connections.sites();
+        Ok(sites.iter().map(|one| can(one.site.id)).collect())
     }
 
     pub fn vault_unlocked(&self) {

@@ -128,6 +128,8 @@ test("updates WordPress to the version that was shown, and knows a big release",
     wordpress_update: "7.0.1" as string | null,
     php_version: "8.3",
     php_source: "command_line" as const,
+    wordpress_small_update: null,
+    wordpress_updates_itself: null,
     multisite: false,
   };
   const planned = (other: Partial<typeof info>) =>
@@ -145,7 +147,7 @@ test("updates WordPress to the version that was shown, and knows a big release",
 
 test("updates everything in one go, but leaves a big release out", () => {
   const change: Change = { verb: "update", target: "everything" };
-  const planned = (to: string, update: string | null) =>
+  const planned = (to: string, update: string | null, small: string | null = null) =>
     plan(
       {
         ...site,
@@ -158,6 +160,8 @@ test("updates everything in one go, but leaves a big release out", () => {
             wordpress_update: to,
             php_version: "8.3",
             php_source: "website",
+            wordpress_small_update: small,
+            wordpress_updates_itself: null,
             multisite: false,
           },
         },
@@ -177,4 +181,10 @@ test("updates everything in one go, but leaves a big release out", () => {
   expect(planned("7.1", null)).toEqual({
     skip: "WordPress 7.1 is a big release and is left out",
   });
+  // The repair for the release that the site has comes along.
+  const both = planned("7.1", null, "7.0.2");
+  expect("goal" in both && "everything" in both.goal && both.goal.everything).toMatchObject([
+    { kind: "wordpress", from: "7.0", to: "7.0.2" },
+  ]);
+  expect("note" in both && both.note).toContain("WordPress 7.1 is a big release and is left out");
 });

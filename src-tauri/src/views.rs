@@ -12,11 +12,12 @@ use wpkeep_core::{
     connections::{LogKind, LogLine, SiteDetails, SiteSnapshot},
     contracts::{
         BackupId, ConnectionStatus, Environment, ErrorCode, FileChange, OldFilesId, Operation,
-        Outcome, ProfileId, ProfileState, SiteId, UserAction, WpKeepError,
+        Outcome, ProfileId, ProfileState, RunId, SiteId, UserAction, WpKeepError,
     },
     operations::{
-        BackupScope, BackupSettings, Plugin, PluginsList, PluginsListOutput, SiteCheck,
-        SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme, ThemesList, ThemesListOutput,
+        BackupSchedule, BackupScope, BackupSettings, Plugin, PluginsList, PluginsListOutput,
+        SiteCheck, SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme, ThemesList,
+        ThemesListOutput, UpdateKind, UpdateSettings,
     },
 };
 use wpkeep_infra::{BackupRecord, BackupState, OldFilesRecord, SavedAnswer, StartedBy};
@@ -421,15 +422,6 @@ impl BackupView {
     }
 }
 
-/// Plugins come first and WordPress last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum UpdateKind {
-    Plugin,
-    Theme,
-    Wordpress,
-}
-
 /// One update of a run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UpdateItem {
@@ -459,17 +451,58 @@ pub enum UpdateState {
 }
 
 /// The updates of one site, or how the last ones ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UpdateRunView {
     #[ts(type = "string")]
+    pub id: RunId,
+    #[ts(type = "string")]
     pub site: SiteId,
+    pub by: UpdatedBy,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub started_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[ts(type = "string | null")]
+    pub ended_at: Option<OffsetDateTime>,
     pub stage: UpdateRunStage,
     pub items: Vec<UpdateItem>,
     /// Why it ended early.
     pub problem: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatedBy {
+    Hand,
+    Schedule,
+}
+
+/// What WPKeep updates by itself, for one site or for all that have no
+/// settings of their own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct UpdateSettingsView {
+    pub settings: UpdateSettings,
+    pub is_own: bool,
+}
+
+/// What the list of sites shows about automatic updates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct SiteUpdatesView {
+    #[ts(type = "string")]
+    pub site: SiteId,
+    /// The user agreed to have this site updated.
+    pub is_covered: bool,
+    /// It doesn't follow the settings for all sites.
+    pub is_own: bool,
+    /// Never for a site that isn't covered.
+    pub schedule: BackupSchedule,
+    /// Why WPKeep waits for the user to look at the site.
+    pub stopped: Option<String>,
+    /// Whether an update makes a backup that has the plugins and themes.
+    pub can_put_back: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateRunStage {
     Waiting,

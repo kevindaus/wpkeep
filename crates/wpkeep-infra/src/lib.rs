@@ -21,6 +21,7 @@ mod recovery_code;
 mod runs;
 mod site_backups;
 mod sites;
+mod updates;
 mod values;
 
 pub use answers::SavedAnswer;
@@ -38,3 +39,4 @@ pub use os_vault::OsVault;
 pub use passphrase_vault::PassphraseVault;
 pub use recovery_code::RecoveryCode;
 pub use site_backups::{BackupContents, BackupRecord, BackupState, StartedBy};
+pub use updates::{SavedUpdateSettings, UpdateRunRecord, UpdatedSite};

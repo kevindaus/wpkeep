@@ -1,6 +1,8 @@
 //! Installs several updates on one site, with one backup before and a look at
-//! the site after each. ADR 36 and 37 have the
-//! rules.
+//! the site after each. ADR 36, 37 and 38 have the rules.
+
+mod choose;
+mod schedule;
 
 use std::{
     collections::HashMap,
@@ -18,20 +20,20 @@ use wpkeep_core::{
     connections::ConnectionManager,
     contracts::{
         BackupId, Connection, ConnectionExt, Effect, ErrorCode, ExecuteOptions, Operation, Result,
-        SiteId, Validate, WpKeepError,
+        RunId, SiteId, Validate, WpKeepError,
     },
     operations::{
         Dispatcher, Hold, NoInput, PluginsList, PluginsPutBack, PluginsUpdate, PutBackInput,
-        SiteCheck, SystemInfo, ThemesList, ThemesPutBack, ThemesUpdate, UpdateInput,
-        WordpressUpdate, WordpressUpdateInput,
+        SiteCheck, SystemInfo, ThemesList, ThemesPutBack, ThemesUpdate, UpdateInput, UpdateKind,
+        UpdateSettings, WordpressUpdate, WordpressUpdateInput,
     },
 };
-use wpkeep_infra::{Database, SavedAnswer};
+use wpkeep_infra::{Database, SavedAnswer, UpdateRunRecord};
 
 use crate::{
     backups::Backups,
     uptime::Uptime,
-    views::{UpdateItem, UpdateKind, UpdateRunStage, UpdateRunView, UpdateState, UptimeState},
+    views::{UpdateItem, UpdateRunStage, UpdateRunView, UpdateState, UpdatedBy, UptimeState},
 };
 
 /// Different servers. The sites on one server take turns.
@@ -49,6 +51,8 @@ pub struct UpdateRuns {
     servers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     places: Semaphore,
     changes: broadcast::Sender<()>,
+    /// Like `changes`, without the progress of the ones that run.
+    outcomes: broadcast::Sender<()>,
 }
 
 struct Run {
@@ -64,15 +68,18 @@ enum End {
 }
 
 impl UpdateRuns {
-    #[must_use]
-    pub fn new(
+    /// Also ends the runs that were cut off when the app closed.
+    pub async fn open(
         dispatcher: Arc<Dispatcher>,
         connections: Arc<ConnectionManager>,
         backups: Arc<Backups>,
         uptime: Arc<Uptime>,
         database: Database,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        for run in database.unfinished_update_runs().await? {
+            end_cut_off(&database, run).await?;
+        }
+        Ok(Self {
             dispatcher,
             connections,
             backups,
@@ -82,13 +89,34 @@ impl UpdateRuns {
             servers: Mutex::default(),
             places: Semaphore::new(MOST_AT_ONCE),
             changes: broadcast::channel(16).0,
-        }
+            outcomes: broadcast::channel(16).0,
+        })
     }
 
     /// Says that a run got further or ended.
     #[must_use]
     pub fn changes(&self) -> broadcast::Receiver<()> {
         self.changes.subscribe()
+    }
+
+    /// Says that a run ended, or that what WPKeep does by itself changed.
+    #[must_use]
+    pub fn outcomes(&self) -> broadcast::Receiver<()> {
+        self.outcomes.subscribe()
+    }
+
+    /// The runs of a site that WPKeep remembers, the newest first.
+    pub async fn history(&self, site: SiteId) -> Result<Vec<UpdateRunView>> {
+        let saved = self.database.update_runs(site).await?;
+        let now = self.view(site);
+        let mut runs: Vec<_> = saved.into_iter().filter_map(read).collect();
+        if let Some(now) = now
+            && let Some(run) = runs.iter_mut().find(|run| run.id == now.id)
+        {
+            // Not every step of a run is saved.
+            *run = now;
+        }
+        Ok(runs)
     }
 
     /// How the runs of this session went.
@@ -106,6 +134,17 @@ impl UpdateRuns {
     /// updates.
     pub fn start(self: &Arc<Self>, site: SiteId, items: Vec<UpdateItem>) -> Result<()> {
         check(&items)?;
+        self.begin(site, items, None)
+    }
+
+    /// Without settings, the user chose the items. With them, the run finds
+    /// out itself what there is to update.
+    fn begin(
+        self: &Arc<Self>,
+        site: SiteId,
+        items: Vec<UpdateItem>,
+        settings: Option<UpdateSettings>,
+    ) -> Result<()> {
         let snapshot = self.connections.site(site)?;
         if snapshot.site.paused {
             return Err(WpKeepError::harmless(
@@ -123,7 +162,15 @@ impl UpdateRuns {
         let hold = self.dispatcher.hold(site)?;
         let cancel = CancellationToken::new();
         let view = UpdateRunView {
+            id: RunId::random(),
             site,
+            by: if settings.is_some() {
+                UpdatedBy::Schedule
+            } else {
+                UpdatedBy::Hand
+            },
+            started_at: OffsetDateTime::now_utc(),
+            ended_at: None,
             stage: UpdateRunStage::Waiting,
             items: items
                 .into_iter()
@@ -146,10 +193,18 @@ impl UpdateRuns {
         self.tell();
         let runs = self.clone();
         tokio::spawn(async move {
-            let end = runs.work(site, &hold, &cancel).await;
-            // Before anybody hears that it is over.
-            drop(hold);
-            runs.finish(site, end);
+            let was_open = !runs.connections.open_sessions(site).is_empty();
+            let is_planned = settings.is_some();
+            let end = match runs.save(site).await {
+                Ok(()) => runs.work(site, settings, &hold, &cancel).await,
+                // Without a record, nobody would know what was tried.
+                Err(error) => Err(End::Failed(error.message)),
+            };
+            runs.finish(site, end, hold).await;
+            // A night with a hundred sites must not leave a hundred connections.
+            if is_planned && !was_open {
+                runs.connections.disconnect(site);
+            }
         });
         Ok(())
     }
@@ -158,8 +213,7 @@ impl UpdateRuns {
     pub async fn wait(&self, site: SiteId) -> Result<UpdateRunView> {
         let mut changes = self.changes();
         loop {
-            let view = self.runs().get(&site).map(|run| run.view.clone());
-            match view {
+            match self.view(site) {
                 None => {
                     return Err(WpKeepError::harmless(
                         ErrorCode::InvalidInput,
@@ -188,7 +242,13 @@ impl UpdateRuns {
         }
     }
 
-    async fn work(&self, site: SiteId, hold: &Hold, cancel: &CancellationToken) -> Result<(), End> {
+    async fn work(
+        &self,
+        site: SiteId,
+        settings: Option<UpdateSettings>,
+        hold: &Hold,
+        cancel: &CancellationToken,
+    ) -> Result<(), End> {
         let server = self.server(site);
         // The site's server first. Otherwise one busy server takes all places.
         let turns = async {
@@ -202,6 +262,16 @@ impl UpdateRuns {
         };
 
         self.reach(site, UpdateRunStage::Checking);
+        if let Some(settings) = settings {
+            let items = self.find(site, &settings).await?;
+            if items.is_empty() {
+                return Ok(());
+            }
+            if let Some(run) = self.runs().get_mut(&site) {
+                run.view.items = items;
+            }
+            self.tell();
+        }
         if let Some(problem) = self.problem(site).await? {
             return Err(End::Failed(format!(
                 "The site already had a problem, so WPKeep left it alone. {problem}"
@@ -212,11 +282,7 @@ impl UpdateRuns {
         }
         self.back_up(site, cancel).await?;
 
-        let items = self
-            .runs()
-            .get(&site)
-            .map(|run| run.view.items.clone())
-            .unwrap_or_default();
+        let items = self.view(site).map(|run| run.items).unwrap_or_default();
         let result = self.update_all(site, &items, hold, cancel).await;
         self.read_again(site).await;
         result
@@ -261,14 +327,28 @@ impl UpdateRuns {
                 return Err(End::Stopped);
             }
             self.mark(site, at, UpdateState::Working, None);
+            // If WPKeep ends now, the next start must know about this one.
+            if let Err(error) = self.save(site).await {
+                self.mark(site, at, UpdateState::NotStarted, None);
+                return Err(End::Failed(error.message));
+            }
             let Err(error) = self.update(site, item, hold).await else {
-                self.mark(site, at, UpdateState::Done, None);
-                if let Some(problem) = self.problem(site).await? {
-                    let what = format!(
-                        "The site has a problem since the update of {}. {problem}",
-                        item.label
-                    );
-                    return Err(self.undo(site, at, item, what, hold).await);
+                match self.problem(site).await {
+                    Ok(None) => self.mark(site, at, UpdateState::Done, None),
+                    Ok(Some(problem)) => {
+                        let what = format!(
+                            "The site has a problem since the update of {}. {problem}",
+                            item.label
+                        );
+                        let broke = "The site has a problem since then.".to_owned();
+                        self.mark(site, at, UpdateState::Unsure, Some(broke));
+                        return Err(self.undo(site, at, item, what, hold).await);
+                    }
+                    Err(end) => {
+                        let unknown = "WPKeep couldn't check the site after it.".to_owned();
+                        self.mark(site, at, UpdateState::Unsure, Some(unknown));
+                        return Err(end);
+                    }
                 }
                 continue;
             };
@@ -448,21 +528,44 @@ impl UpdateRuns {
         }
     }
 
-    fn finish(&self, site: SiteId, end: Result<(), End>) {
-        if let Some(run) = self.runs().get_mut(&site) {
-            for item in &mut run.view.items {
-                if item.state == UpdateState::Waiting {
-                    item.state = UpdateState::NotStarted;
-                }
+    /// Saves how it went, and only then lets anybody hear that it is over.
+    async fn finish(&self, site: SiteId, end: Result<(), End>, hold: Hold) {
+        let Some(mut view) = self.view(site) else {
+            return;
+        };
+        for item in &mut view.items {
+            if item.state == UpdateState::Waiting {
+                item.state = UpdateState::NotStarted;
             }
-            (run.view.stage, run.view.problem) = match end {
-                Ok(()) => (UpdateRunStage::Done, None),
-                Err(End::Stopped) => (UpdateRunStage::Stopped, None),
-                Err(End::Failed(problem)) => (UpdateRunStage::Failed, Some(problem)),
-            };
-            tracing::info!(%site, stage = ?run.view.stage, "updates ended");
+        }
+        (view.stage, view.problem) = match end {
+            Ok(()) => (UpdateRunStage::Done, None),
+            Err(End::Stopped) => (UpdateRunStage::Stopped, None),
+            Err(End::Failed(problem)) => (UpdateRunStage::Failed, Some(problem)),
+        };
+        view.ended_at = Some(OffsetDateTime::now_utc());
+        tracing::info!(%site, stage = ?view.stage, "updates ended");
+        if save_end(&self.database, &view).await.is_err() {
+            // The next start finds it unfinished.
+            tracing::error!(%site, "the updates could not be added to the history");
+        }
+        drop(hold);
+        if let Some(run) = self.runs().get_mut(&site) {
+            run.view = view;
         }
         self.tell();
+        self.tell_outcome();
+    }
+
+    async fn save(&self, site: SiteId) -> Result<()> {
+        match self.view(site) {
+            Some(view) => self.database.save_update_run(record(&view)?).await,
+            None => Ok(()),
+        }
+    }
+
+    fn view(&self, site: SiteId) -> Option<UpdateRunView> {
+        self.runs().get(&site).map(|run| run.view.clone())
     }
 
     fn reach(&self, site: SiteId, stage: UpdateRunStage) {
@@ -497,9 +600,89 @@ impl UpdateRuns {
         let _ = self.changes.send(());
     }
 
+    fn tell_outcome(&self) {
+        let _ = self.outcomes.send(());
+    }
+
     fn runs(&self) -> MutexGuard<'_, HashMap<SiteId, Run>> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// A site that an update may have broken waits for the user. That is also true
+/// if the old version is back.
+fn needs_a_look(run: &UpdateRunView) -> bool {
+    let is_bad = |item: &UpdateItem| {
+        matches!(
+            item.state,
+            UpdateState::Working | UpdateState::Unsure | UpdateState::PutBack
+        )
+    };
+    run.items.iter().any(is_bad)
+}
+
+async fn save_end(database: &Database, view: &UpdateRunView) -> Result<()> {
+    if needs_a_look(view) {
+        let why = view.problem.clone().unwrap_or_default();
+        database.stop_updates(view.site, why).await?;
+    }
+    database.save_update_run(record(view)?).await
+}
+
+async fn end_cut_off(database: &Database, run: UpdateRunRecord) -> Result<()> {
+    let mut problem = "WPKeep was closed before the updates were done.".to_owned();
+    let Some(mut view) = read(run.clone()) else {
+        // Written by another version. It must not come up again each time.
+        let run = UpdateRunRecord {
+            ended_at: Some(run.started_at),
+            ..run
+        };
+        return database.save_update_run(run).await;
+    };
+    for item in &mut view.items {
+        match item.state {
+            UpdateState::Waiting => item.state = UpdateState::NotStarted,
+            UpdateState::Working => {
+                item.state = UpdateState::Unsure;
+                let what = "WPKeep was closed during this update.";
+                item.message = Some(what.to_owned());
+                problem = format!(
+                    "WPKeep was closed during the update of {}, so nobody knows how it ended.",
+                    item.label
+                );
+            }
+            _ => {}
+        }
+    }
+    view.stage = UpdateRunStage::Failed;
+    view.problem = Some(problem);
+    // Nobody knows when it really ended.
+    view.ended_at = Some(OffsetDateTime::now_utc());
+    save_end(database, &view).await
+}
+
+fn record(view: &UpdateRunView) -> Result<UpdateRunRecord> {
+    let did_something = |item: &UpdateItem| {
+        !matches!(
+            item.state,
+            UpdateState::Waiting | UpdateState::NotStarted | UpdateState::Failed
+        )
+    };
+    Ok(UpdateRunRecord {
+        id: view.id,
+        site: view.site,
+        by_schedule: view.by == UpdatedBy::Schedule,
+        started_at: view.started_at,
+        ended_at: view.ended_at,
+        has_failed: view.stage == UpdateRunStage::Failed && !view.items.iter().any(did_something),
+        is_empty: view.stage == UpdateRunStage::Done && view.items.is_empty(),
+        run: serde_json::to_value(view).map_err(|_| cant_describe())?,
+    })
+}
+
+/// Nothing for one that another version wrote in its own way.
+fn read(run: UpdateRunRecord) -> Option<UpdateRunView> {
+    serde_json::from_value(run.run).ok()
 }
 
 fn cant_describe() -> WpKeepError {

@@ -39,3 +39,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 35. [Update WordPress itself](0035-update-wordpress.md)
 36. [Update everything on a site](0036-update-everything.md)
 37. [Put an old plugin or theme back by itself](0037-put-an-old-version-back.md)
+38. [Automatic updates on a schedule](0038-automatic-updates.md)

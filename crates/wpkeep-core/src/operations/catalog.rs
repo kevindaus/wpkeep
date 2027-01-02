@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
+use super::WordpressReleases;
 use crate::contracts::{CapabilityId, Operation, OperationId, RetryPolicy, Risk, Validate};
 
 pub(super) const READ_LIMIT: Duration = Duration::from_secs(30);
@@ -38,6 +39,14 @@ pub struct SystemInfoOutput {
     /// A newer WordPress, if the site knows of one. WordPress looks for it
     /// itself, about twice a day.
     pub wordpress_update: Option<String>,
+    /// The newest one that only repairs the release that the site has. An
+    /// agent doesn't say it.
+    #[serde(default)]
+    pub wordpress_small_update: Option<String>,
+    /// What WordPress installs of itself without WPKeep. An agent doesn't say
+    /// it.
+    #[serde(default)]
+    pub wordpress_updates_itself: Option<WordpressReleases>,
     pub php_version: String,
     pub php_source: PhpSource,
     pub multisite: bool,
@@ -56,7 +65,10 @@ pub enum PhpSource {
 impl Validate for SystemInfoOutput {
     fn validate(&self) -> Result<(), String> {
         short_text("WordPress version", &self.wordpress_version, 32)?;
-        if let Some(update) = &self.wordpress_update {
+        for update in [&self.wordpress_update, &self.wordpress_small_update]
+            .into_iter()
+            .flatten()
+        {
             short_text("WordPress update", update, 32)?;
         }
         short_text("PHP version", &self.php_version, 64)

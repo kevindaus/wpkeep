@@ -37,6 +37,7 @@ import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
 import type { RestoreView } from "./generated/RestoreView";
 import type { SiteBackupView } from "./generated/SiteBackupView";
+import type { SiteUpdatesView } from "./generated/SiteUpdatesView";
 import type { SiteView } from "./generated/SiteView";
 import type { SiteCheckOutput } from "./generated/SiteCheckOutput";
 import type { SoftwareView } from "./generated/SoftwareView";
@@ -45,6 +46,8 @@ import type { ThemesListOutput } from "./generated/ThemesListOutput";
 import type { TransferView } from "./generated/TransferView";
 import type { UpdateItem } from "./generated/UpdateItem";
 import type { UpdateRunView } from "./generated/UpdateRunView";
+import type { UpdateSettings } from "./generated/UpdateSettings";
+import type { UpdateSettingsView } from "./generated/UpdateSettingsView";
 import type { UpdateView } from "./generated/UpdateView";
 import type { UptimeView } from "./generated/UptimeView";
 import type { VaultView } from "./generated/VaultView";
@@ -222,6 +225,31 @@ export const siteUpdatesWait = (site: string) =>
 export const siteUpdatesStop = (site: string) => invoke<void>("site_updates_stop", { site });
 export const onSiteUpdatesChanged = (listener: () => void) =>
   listen("update-runs-changed", listener);
+
+/** Which sites WPKeep updates by itself, and which of them need a look. */
+export const autoUpdatesOverview = () => invoke<SiteUpdatesView[]>("auto_updates_overview");
+/** Without a site, the settings of all sites that have none of their own. */
+export const autoUpdatesSettings = (site?: string) =>
+  invoke<UpdateSettingsView>("auto_updates_settings", { site });
+/** From then on, exactly these sites are updated. Only call this once the user
+ * has agreed to them. */
+export const autoUpdatesSave = (settings: UpdateSettings, sites: string[]) =>
+  invoke<void>("auto_updates_save", { settings, sites });
+/** Without settings, the site uses those for all sites. */
+export const autoUpdatesSaveSite = (
+  site: string,
+  settings: UpdateSettings | null,
+  covered: boolean,
+) => invoke<void>("auto_updates_save_site", { site, settings, covered });
+/** After the user has looked at a site that an update may have broken. */
+export const autoUpdatesContinue = (site: string) =>
+  invoke<void>("auto_updates_continue", { site });
+/** The newest first, with the ones that the user started. */
+export const autoUpdatesHistory = (site: string) =>
+  invoke<UpdateRunView[]>("auto_updates_history", { site });
+/** A run ended, or a setting changed. */
+export const onAutoUpdatesChanged = (listener: () => void) =>
+  listen("auto-updates-changed", listener);
 
 /** Whether each website is up, as far as WPKeep has checked. */
 export const uptimeList = () => invoke<UptimeView[]>("uptime_list");

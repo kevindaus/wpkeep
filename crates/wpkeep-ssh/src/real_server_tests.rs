@@ -173,6 +173,8 @@ async fn real_server_recognizes_a_network() {
     assert_eq!(info["multisite"], true);
     // A new site has not looked for updates yet.
     assert_eq!(info["wordpress_update"], json!(null));
+    assert_eq!(info["wordpress_small_update"], json!(null));
+    assert_eq!(info["wordpress_updates_itself"], "small");
 }
 
 #[tokio::test]
@@ -633,7 +635,11 @@ async fn real_server_updates_plugins_and_themes() {
             .0
             .run(&SystemInfo::ID, json!({}), &context(LIMIT))
             .await;
-        assert_eq!(info.unwrap()["wordpress_update"], "7.0.9");
+        let info = info.unwrap();
+        assert_eq!(info["wordpress_update"], "7.0.9");
+        assert_eq!(info["wordpress_small_update"], "7.0.9");
+        // WordPress switches that on for a new site, but not for a network.
+        assert_eq!(info["wordpress_updates_itself"], "all");
         let update = |name: &str, from: &str, to: &str| {
             let file = format!("{name}/{name}.php");
             json!({ "name": file, "from": from, "to": to })

@@ -26,4 +26,4 @@ WPKeep could update one plugin, theme or WordPress at a time, with a backup befo
 ## Consequences
 
 - A site with many updates takes longer, because each check takes a few seconds and a look at the home page.
-- How the runs went is forgotten when WPKeep closes. The history comes with the schedule.
+- How the runs went is forgotten when WPKeep closes. The history came with the schedule (ADR 38).
