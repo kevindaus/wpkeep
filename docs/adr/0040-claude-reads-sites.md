@@ -1,6 +1,6 @@
 # 40. Let Claude read the sites that the user shares
 
-Accepted, 2 January 2027, as part of the Claude connection plan. Changes that Claude asks for come later and get their own record.
+Accepted, 2 January 2027, as part of the Claude connection plan. ADR 42 has the changes that Claude can ask for.
 
 ## Context
 
@@ -18,9 +18,9 @@ Where it runs:
 What Claude gets:
 
 - Nothing until the user switches the connection on and picks sites. A new site isn't included. A site that wasn't picked looks like one that doesn't exist.
-- Four tools, which only read. They use a list of their own, so a new operation in WPKeep never becomes a tool by itself.
+- Four tools that only read. They use a list of their own, so a new operation in WPKeep never becomes a tool by itself.
 - Names, addresses, categories, tags, versions, plugins, themes, backups and whether the website is up. Never servers, accounts, folders, logins, files or the recovery code. WPKeep's error messages can name a server, so Claude gets general ones.
-- Names from a site lose hidden characters, are cut after 100 characters, and come with a note that they are data. A hacked site could still try to talk to Claude. That is why no tool changes anything.
+- Names from a site lose hidden characters, are cut after 100 characters, and come with a note that they are data. A hacked site could still try to talk to Claude. That is why no tool changes anything without the user's click.
 - While WPKeep is locked, Claude gets nothing.
 
 Setting it up:

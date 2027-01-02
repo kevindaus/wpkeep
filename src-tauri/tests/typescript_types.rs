@@ -8,9 +8,9 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 use wpkeep::views::{
     AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
-    BackupStage, BackupView, ChosenFileView, ClaudeAskedView, ClaudeView, CronSettingsView,
-    CronState, CronView, ErrorView, FoundFolderView, HostKeyView, LogLineView, OldFilesView,
-    OtherSiteView, ProfileView, RecoveryCodeView, RestoreStage, RestoreView, RunView,
+    BackupStage, BackupView, ChosenFileView, ClaudeAskedView, ClaudeRequestView, ClaudeView,
+    CronSettingsView, CronState, CronView, ErrorView, FoundFolderView, HostKeyView, LogLineView,
+    OldFilesView, OtherSiteView, ProfileView, RecoveryCodeView, RestoreStage, RestoreView, RunView,
     SiteBackupView, SiteForm, SiteUpdatesView, SiteView, SoftwareView, TransferView, UpdateItem,
     UpdateRunStage, UpdateRunView, UpdateSettingsView, UpdateState, UpdateView, UpdatedBy,
     UptimeState, UptimeView, VaultView,
@@ -67,7 +67,9 @@ fn generated_types_are_current() {
     check::<BackupSettings>();
     check::<BackupSettingsView>();
     check::<ClaudeAskedView>();
+    check::<ClaudeRequestView>();
     check::<ClaudeView>();
+    check::<wpkeep::claude::RequestState>();
     check::<BackupStage>();
     check::<BackupView>();
     check::<RecoveryCodeView>();

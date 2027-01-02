@@ -20,10 +20,10 @@ use wpkeep::{
 use wpkeep_core::{
     connections::SiteDetails,
     contracts::{
-        Adapter, AdapterKind, CredentialKind, Environment, ErrorCode, Operation, SecretBytes,
-        SiteId, VaultStatus, WpKeepError,
+        Adapter, AdapterKind, CredentialKind, Environment, ErrorCode, Operation, OperationId,
+        SecretBytes, SiteId, VaultStatus, WpKeepError,
     },
-    operations::{PluginsList, SiteCheck, SystemInfo, ThemesList},
+    operations::{PluginsActivate, PluginsList, SiteCheck, SystemInfo, ThemesList},
 };
 use wpkeep_infra::ClaudeAccess;
 use wpkeep_testkit::{FakeAdapter, FakeVault, SECRET_MARKER};
@@ -67,6 +67,7 @@ impl Computer {
                     json!({ "themes": [{ "folder": "astra", "name": "Astra", "version": "2", "state": "active", "update": null }] }),
                 ),
                 (SiteCheck::ID, json!({ "problem": null })),
+                (PluginsActivate::ID, json!({ "before": [] })),
             ],
         );
         let adapters: Vec<Arc<dyn Adapter>> = vec![Arc::new(ssh.clone())];
@@ -575,4 +576,185 @@ fn the_package_has_all_files() {
         let name = manifest["server"].get(file).unwrap_or(&manifest[file]);
         assert!(package.by_name(name.as_str().unwrap()).unwrap().size() > 0);
     }
+}
+
+fn plugins_now(active: bool) -> Value {
+    json!({ "plugins": [
+        { "file": "elementor/elementor.php", "name": "Elementor", "version": "3.1", "active": true, "update": "4.0" },
+        { "file": "forms/forms.php", "name": "Forms", "version": "1", "active": active, "update": null }
+    ] })
+}
+
+impl Computer {
+    /// A shared site that WPKeep has read.
+    async fn ready() -> Self {
+        let computer = Self::new().await;
+        computer.share(true, &[computer.shared]).await;
+        computer.read(computer.shared).await;
+        computer
+    }
+
+    async fn ask_for_forms(&self) -> Value {
+        let arguments =
+            json!({ "site_id": self.shared, "plugins": ["forms/forms.php"], "active": true });
+        self.ask("ask_to_switch_plugins", arguments).await.unwrap()
+    }
+
+    async fn check(&self, request: &Value) -> Value {
+        self.ask(
+            "check_request",
+            json!({ "request_id": request["request_id"] }),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn decide(&self, request: &Value, is_allowed: bool) -> Result<(), WpKeepError> {
+        let id = serde_json::from_value(request["request_id"].clone()).unwrap();
+        self.claude.decide(id, is_allowed).await
+    }
+
+    async fn ended(&self, request: &Value) -> Value {
+        for _ in 0..500 {
+            let now = self.check(request).await;
+            if now["state"] != "working" {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the request never ended");
+    }
+
+    fn has_run(&self, operation: &OperationId) -> bool {
+        self.ssh.begun().contains(operation)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_waits_for_the_click_and_happens_once() {
+    let computer = Computer::ready().await;
+    let mut waiting = computer.claude.waiting();
+    let request = computer.ask_for_forms().await;
+    waiting.recv().await.unwrap();
+    assert_eq!(request["state"], "waiting");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!computer.has_run(&PluginsActivate::ID), "nobody clicked");
+
+    let view = computer.claude.view().await.unwrap();
+    assert_eq!(view.requests[0].details, ["Forms (forms/forms.php)"]);
+    assert!(view.requests[0].is_live);
+
+    computer.ssh.set_answer(PluginsList::ID, plugins_now(true));
+    computer.decide(&request, true).await.unwrap();
+    computer.decide(&request, true).await.unwrap_err();
+    let ended = computer.ended(&request).await;
+    assert_eq!(ended["state"], "done", "{ended}");
+    let runs = computer.ssh.begun();
+    let switched = runs.iter().filter(|one| **one == PluginsActivate::ID);
+    assert_eq!(switched.count(), 1);
+
+    let asked = computer.claude.view().await.unwrap().asked;
+    assert_eq!(asked[0].outcome.as_deref(), Some("done"));
+    let change = asked[0].change.as_deref().unwrap();
+    assert_eq!(change, "Switch plugins on: Forms (forms/forms.php)");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_yes_nothing_changes() {
+    let computer = Computer::ready().await;
+    let request = computer.ask_for_forms().await;
+    computer.decide(&request, false).await.unwrap();
+    assert_eq!(computer.check(&request).await["state"], "denied");
+    computer.decide(&request, true).await.unwrap_err();
+
+    // Switching the connection off takes back what waits, for good.
+    let request = computer.ask_for_forms().await;
+    computer.share(false, &[computer.shared]).await;
+    computer.decide(&request, true).await.unwrap_err();
+    computer.share(true, &[computer.shared]).await;
+    computer.decide(&request, true).await.unwrap_err();
+    assert!(!computer.has_run(&PluginsActivate::ID));
+
+    // No tool can give the click.
+    for tool in ["claude_decide", "decide", "allow_request"] {
+        computer
+            .ask(tool, json!({ "request_id": request["request_id"] }))
+            .await
+            .unwrap_err();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_can_only_ask_for_what_the_site_has() {
+    let computer = Computer::ready().await;
+    let site = computer.shared;
+    let update = |id: &str| json!({ "site_id": site, "updates": [{ "kind": "plugin", "id": id }] });
+    let switch = |site: SiteId, id: &str, active: bool| json!({ "site_id": site, "plugins": [id], "active": active });
+    for (tool, arguments, why) in [
+        (
+            "ask_to_update",
+            update("forms/forms.php"),
+            "knows no update",
+        ),
+        ("ask_to_update", update("../../evil.php"), "doesn't know"),
+        (
+            "ask_to_update",
+            json!({ "site_id": site, "updates": [] }),
+            "needs",
+        ),
+        (
+            "ask_to_switch_plugins",
+            switch(site, "elementor/elementor.php", true),
+            "already on",
+        ),
+        (
+            "ask_to_switch_plugins",
+            switch(computer.hidden, "forms/forms.php", true),
+            "no such site",
+        ),
+        (
+            "ask_to_back_up",
+            json!({ "site_id": computer.hidden }),
+            "no such site",
+        ),
+        (
+            "ask_to_switch_theme",
+            json!({ "site_id": site, "theme": "astra" }),
+            "already in use",
+        ),
+    ] {
+        let refused = computer.ask(tool, arguments).await.unwrap_err();
+        assert!(refused.contains(why), "{tool}: {refused}");
+    }
+    assert!(computer.claude.view().await.unwrap().requests.is_empty());
+
+    for _ in 0..3 {
+        computer.ask_for_forms().await;
+    }
+    let refused = computer
+        .ask("ask_to_back_up", json!({ "site_id": site }))
+        .await;
+    assert!(refused.unwrap_err().contains("already wait"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_names_no_server() {
+    let computer = Computer::ready().await;
+    let arguments = json!({
+        "site_id": computer.shared,
+        "updates": [{ "kind": "plugin", "id": "elementor/elementor.php" }]
+    });
+    let request = computer.ask("ask_to_update", arguments).await.unwrap();
+    assert_eq!(
+        request["details"][0],
+        "Elementor (elementor/elementor.php): 3.1 to 4.0"
+    );
+    computer.ssh.fail_next_open(WpKeepError::harmless(
+        ErrorCode::ConnectTimeout,
+        format!("{SECRET_MARKER} didn't answer"),
+    ));
+    computer.decide(&request, true).await.unwrap();
+    let ended = computer.ended(&request).await;
+    assert_eq!(ended["state"], "failed");
+    assert!(!ended.to_string().contains(SECRET_MARKER), "{ended}");
 }

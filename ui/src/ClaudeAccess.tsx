@@ -22,8 +22,22 @@ const questions: Record<string, (sites: string) => string> = {
   read_site_again: (sites) => `Logged in and read ${sites}`,
 };
 
-const question = ({ tool, site_names }: ClaudeAskedView) =>
-  questions[tool]?.(site_names.join(", ") || "a site that isn't shared") ?? tool;
+const outcomes: Record<string, string> = {
+  allowed: "You allowed it, and how it ended isn't known",
+  denied: "You didn't allow it",
+  done: "You allowed it, and it worked",
+  failed: "You allowed it, and it didn't work as planned",
+};
+
+function question({ tool, site_names, change, outcome, was_answered }: ClaudeAskedView) {
+  const sites = site_names.join(", ") || "a site that isn't shared";
+  if (change) {
+    const answer = outcomes[outcome ?? ""] ?? "No answer from you, so nothing changed";
+    return `Asked about ${sites}: ${change}. ${answer}.`;
+  }
+  const what = tool.startsWith("ask_to_") ? `Wanted to change ${sites}` : questions[tool]?.(sites);
+  return (what ?? tool) + (was_answered ? "" : " (not answered)");
+}
 
 /** Connects the Claude app, and says which sites it may see. */
 export function ClaudeAccess({ sites, onClose }: Props) {
@@ -92,7 +106,8 @@ export function ClaudeAccess({ sites, onClose }: Props) {
               <p className="text-ink-muted">
                 Claude sees names, addresses, tags, versions, plugins, themes, backup times and
                 whether a site is up. That goes to Anthropic, like the rest of your conversation.
-                It never sees logins, servers or files, and it can't change anything.
+                It never sees logins, servers or files. Claude can ask for updates, backups and
+                switched plugins or themes. Nothing happens until you click Allow here.
               </p>
               {!view.can_connect && (
                 <p>The Claude app takes extensions on macOS and Windows only.</p>
@@ -153,7 +168,6 @@ export function ClaudeAccess({ sites, onClose }: Props) {
                     <li key={index}>
                       <time dateTime={asked.at}>{new Date(asked.at).toLocaleString()}</time>{" "}
                       {question(asked)}
-                      {!asked.was_answered && " (not answered)"}
                     </li>
                   ))}
                 </ol>
