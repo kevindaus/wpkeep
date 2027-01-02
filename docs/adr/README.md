@@ -37,3 +37,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 33. [Edit files and put old versions back](0033-editing-and-undo.md)
 34. [Run WordPress's scheduled tasks by asking the website](0034-scheduled-tasks.md)
 35. [Update WordPress itself](0035-update-wordpress.md)
+36. [Judge a site's health by WPKeep's own short list](0036-site-health.md)

@@ -9,6 +9,7 @@ mod cron;
 mod dispatcher;
 mod file_changes;
 mod files;
+mod health;
 mod registry;
 mod restore;
 
@@ -19,5 +20,6 @@ pub use cron::*;
 pub use dispatcher::{Dispatcher, SiteConnection};
 pub use file_changes::*;
 pub use files::*;
+pub use health::*;
 pub use registry::{Registry, RegistryError};
 pub use restore::*;
