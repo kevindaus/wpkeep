@@ -16,7 +16,7 @@ use wpkeep_core::{
         KeySetup, Operation, OperationId, Result, RunContext, SecretBytes, WpKeepError,
     },
     operations::{
-        CronStatus, PluginsActivate, PluginsActivateInput, PluginsDeactivate,
+        CronRun, CronStatus, PluginsActivate, PluginsActivateInput, PluginsDeactivate,
         PluginsDeactivateInput, PluginsList, PluginsPutBack, PluginsUpdate, SiteBackup, SiteCheck,
         SiteHealth, SiteRestore, SystemInfo, ThemesActivate, ThemesList, ThemesPutBack,
         ThemesUpdate, WordpressUpdate,
@@ -51,6 +51,7 @@ impl SshAdapter {
                 ThemesList::ID,
                 SiteCheck::ID,
                 CronStatus::ID,
+                CronRun::ID,
                 SiteHealth::ID,
                 SiteBackup::ID,
                 SiteRestore::ID,
@@ -217,6 +218,8 @@ impl AdapterSession for SshSession {
             answer(site.check(&self.connection, context).await?)
         } else if *operation == CronStatus::ID {
             answer(site.cron(&self.connection, context).await?)
+        } else if *operation == CronRun::ID {
+            answer(site.run_cron(&self.connection, context).await?)
         } else if *operation == SiteHealth::ID {
             answer(site.health(&self.connection, context).await?)
         } else if *operation == SiteBackup::ID {

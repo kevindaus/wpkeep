@@ -16,7 +16,7 @@ use crate::{
     SshConnection,
     command::Command,
     run::Output,
-    wordpress::{Site, failure, find_address, find_json, why_php_stopped},
+    wordpress::{NO_CRON, Site, failure, find_address, find_json, why_php_stopped},
 };
 
 /// What to do with which plugins.
@@ -53,7 +53,8 @@ struct WordpressOffer {
 const UPDATE_WORDPRESS: &str = r#"wp=$1
 path=$2
 version=$3
-set -- "$path" --skip-packages --skip-plugins --skip-themes core
+cron=$4
+set -- "$path" --skip-packages --skip-plugins --skip-themes "$cron" core
 "$wp" "$@" update "--version=$version"
 "$wp" "$@" update-db"#;
 
@@ -283,6 +284,7 @@ impl Site {
         let update = self
             .script(UPDATE_WORDPRESS)?
             .value("", to)?
+            .option(NO_CRON)
             .finishes_wordpress();
         let output = connection.run(&update, context).await;
         let output = output.map_err(after_a_change)?;
