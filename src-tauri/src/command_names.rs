@@ -81,6 +81,10 @@ pub const COMMAND_NAMES: &[&str] = &[
     "recovery_code_saved",
     "recovery_code_enter",
     "recovery_code_replace",
+    "claude_status",
+    "claude_save",
+    "claude_decide",
+    "claude_connect",
     "update_check",
     "update_install",
 ];
