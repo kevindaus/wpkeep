@@ -19,6 +19,9 @@ use crate::{
     run::Output,
 };
 
+/// Each start of WordPress looks for overdue tasks, as a visit does. It would
+/// run them or leave its lock set, when WPKeep only wants to read.
+const NO_CRON: &str = r#"--exec=WP_CLI::add_wp_hook("muplugins_loaded", function () { remove_action("init", "wp_cron"); });"#;
 /// Older versions were not tested.
 const OLDEST_WP_CLI: (u32, u32) = (2, 10);
 const LONGEST_NAME: usize = 255;
@@ -303,7 +306,8 @@ impl Site {
     pub fn wp_with_plugins(&self, words: &[&'static str]) -> Result<Command> {
         let mut command = Command::site_code(&self.wp_cli, &self.folder)?
             .value("--path=", &self.folder)?
-            .option("--skip-packages");
+            .option("--skip-packages")
+            .option(NO_CRON);
         for word in words {
             command = command.option(word);
         }

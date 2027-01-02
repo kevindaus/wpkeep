@@ -13,6 +13,7 @@ WordPress looks for overdue tasks only when someone opens a page. On a quiet or 
 - On a live site, the user confirms first. The run is kept in the log of changes.
 - It doesn't start while WPKeep changes or backs up the site, and changes wait for it. Reads go on, and a backup may start, because a visit could make WordPress do the same at any time.
 - Over SSH, `cron.status` lists the tasks that are more than a minute late, whether `DISABLE_WP_CRON` is on, and where WordPress is. It leaves plugins and themes out and runs nothing.
+- Each start of WP-CLI also starts WordPress's overdue tasks, as a visit does, or leaves the lock set for a minute without running any. WPKeep switches that off in every command, so that reading a site stays a read and a restore isn't disturbed.
 - If WordPress is in a folder of its own, WPKeep takes only that folder from the site's answer, and only if the host is the same. A site can't send WPKeep to another server.
 - After 30 seconds WPKeep stops waiting. WordPress finishes its tasks anyway.
 - WPKeep shows the line for the server's own cron, and doesn't add it.

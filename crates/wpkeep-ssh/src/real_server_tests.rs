@@ -1127,6 +1127,7 @@ async fn real_server_runs_overdue_tasks() {
         late().await,
         ["wpkeep_first", "wpkeep_crash", "wpkeep_last"]
     );
+    // Reading didn't start the tasks or set WordPress's lock.
     let first = run().await.unwrap_err();
     if first.code == ErrorCode::Unsupported {
         // The server with the older WP-CLI. Nothing ran.
