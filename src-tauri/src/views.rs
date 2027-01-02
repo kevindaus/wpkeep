@@ -20,7 +20,7 @@ use wpkeep_core::{
     },
 };
 use wpkeep_infra::{BackupRecord, BackupState, OldFilesRecord, SavedAnswer, StartedBy};
-use wpkeep_sftp::FoundFolder;
+use wpkeep_ssh::FoundFolder;
 
 #[derive(Debug, Serialize, TS)]
 pub struct AppInfo {

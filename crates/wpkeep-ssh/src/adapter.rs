@@ -26,6 +26,7 @@ use crate::{
     SshConnection, SshSettings,
     agent::SshInstaller,
     changes::{Kind, Switch},
+    find::Place,
     keys::new_key,
     setup::set_up_key,
     wordpress::Site,
@@ -106,10 +107,11 @@ impl Adapter for SshAdapter {
 impl SshAdapter {
     fn session(&self, connection: SshConnection, settings: SshSettings) -> Box<dyn AdapterSession> {
         let connection = Arc::new(connection);
+        let place = Arc::new(Place::new(settings));
         Box::new(SshSession {
-            installer: SshInstaller::new(connection.clone(), settings.site_folder.clone()),
+            installer: SshInstaller::new(connection.clone(), place.clone()),
             connection,
-            settings,
+            place,
             handles: self.handles.clone(),
             site: OnceCell::new(),
         })
@@ -119,7 +121,7 @@ impl SshAdapter {
 struct SshSession {
     connection: Arc<SshConnection>,
     installer: SshInstaller,
-    settings: SshSettings,
+    place: Arc<Place>,
     handles: BTreeSet<OperationId>,
     site: OnceCell<Site>,
 }
@@ -128,7 +130,7 @@ impl SshSession {
     /// Looks for the site once per connection. A failure is not remembered.
     async fn site(&self, context: &RunContext) -> Result<&Site> {
         self.site
-            .get_or_try_init(|| Site::find(&self.connection, &self.settings, context))
+            .get_or_try_init(|| Site::find(&self.connection, &self.place, context))
             .await
     }
 
@@ -258,6 +260,10 @@ impl AdapterSession for SshSession {
         } else {
             answer(site.plugins(&self.connection, context).await?)
         }
+    }
+
+    fn found_settings(&self) -> BTreeMap<String, String> {
+        self.place.to_save()
     }
 
     fn installer(&self) -> Option<&dyn AgentInstaller> {

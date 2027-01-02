@@ -14,8 +14,9 @@ use wpkeep_core::{
 };
 
 use crate::{
-    SshConnection, SshSettings,
+    SshConnection,
     command::{Command, Owner},
+    find::Place,
     run::Output,
 };
 
@@ -94,19 +95,15 @@ impl Site {
     /// WP-CLI is there and new enough.
     pub async fn find(
         connection: &SshConnection,
-        settings: &SshSettings,
+        place: &Place,
         context: &RunContext,
     ) -> Result<Self> {
-        context.step(format!(
-            "Looking for WordPress in {}.",
-            settings.site_folder
-        ));
+        let folder = place.folder(connection, context).await?;
+        context.step(format!("Opening WordPress in {folder}."));
         let site = Self {
-            folder: settings.site_folder.clone(),
-            wp_cli: settings.wp_cli.clone(),
-            owner: connection
-                .owner_to_use(&settings.site_folder, context)
-                .await?,
+            folder: folder.to_owned(),
+            owner: connection.owner_to_use(folder, context).await?,
+            wp_cli: place.wp_cli(connection, context).await?.to_owned(),
         };
         context.step(match &site.owner {
             Some(owner) => format!(

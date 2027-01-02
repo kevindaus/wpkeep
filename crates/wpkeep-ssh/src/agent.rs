@@ -14,6 +14,7 @@ use wpkeep_core::contracts::{
 use crate::{
     SshConnection,
     command::{Command, Owner},
+    find::Place,
     run::Output,
 };
 
@@ -39,28 +40,28 @@ done
 
 pub struct SshInstaller {
     connection: Arc<SshConnection>,
-    site_folder: String,
+    place: Arc<Place>,
 }
 
 impl SshInstaller {
-    pub fn new(connection: Arc<SshConnection>, site_folder: String) -> Self {
-        Self {
-            connection,
-            site_folder,
-        }
+    pub fn new(connection: Arc<SshConnection>, place: Arc<Place>) -> Self {
+        Self { connection, place }
+    }
+
+    async fn site_folder(&self, context: &RunContext) -> Result<&str> {
+        self.place.folder(&self.connection, context).await
     }
 
     /// Root works as the owner of the site, so that PHP may write to the
     /// agent's folder.
     async fn owner(&self, context: &RunContext) -> Result<Option<Owner>> {
-        self.connection
-            .owner_to_use(&self.site_folder, context)
-            .await
+        let folder = self.site_folder(context).await?;
+        self.connection.owner_to_use(folder, context).await
     }
 
-    fn folder(&self, name: &str) -> Result<String> {
+    async fn folder(&self, name: &str, context: &RunContext) -> Result<String> {
         check_agent_folder(name)?;
-        Ok(format!("{}/{name}", self.site_folder))
+        Ok(format!("{}/{name}", self.site_folder(context).await?))
     }
 
     async fn send(
@@ -95,7 +96,7 @@ impl AgentInstaller for SshInstaller {
     }
 
     async fn install(&self, bundle: &AgentBundle, context: &RunContext) -> Result<InstallReceipt> {
-        let folder = self.folder(&bundle.folder)?;
+        let folder = self.folder(&bundle.folder, context).await?;
         let owner = self.owner(context).await?;
         context.step(format!("Making the folder {}.", bundle.folder));
         let make = shell(MAKE).value("", &folder)?.owned_by(owner.clone());
@@ -120,7 +121,7 @@ impl AgentInstaller for SshInstaller {
     }
 
     async fn verify(&self, receipt: &InstallReceipt, context: &RunContext) -> Result<Verification> {
-        let folder = self.folder(&receipt.folder)?;
+        let folder = self.folder(&receipt.folder, context).await?;
         let list =
             shell(r#"cd -- "$1" && find . -type f ! -path './state/*' -exec sha256sum {} +"#)
                 .value("", &folder)?
@@ -134,7 +135,7 @@ impl AgentInstaller for SshInstaller {
         check_agent_folder(&receipt.folder)?;
         context.step(format!("Deleting the folder {}.", receipt.folder));
         let delete = shell(DELETE_ALL)
-            .value("", &self.site_folder)?
+            .value("", self.site_folder(context).await?)?
             .value("", &receipt.folder)?
             .owned_by(self.owner(context).await?);
         let output = self.connection.run(&delete, context).await;

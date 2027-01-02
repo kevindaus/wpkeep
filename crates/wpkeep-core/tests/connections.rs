@@ -289,6 +289,31 @@ async fn another_installation_is_refused() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_a_connection_finds_is_saved_once_it_works() {
+    let world = World::new();
+    let manager = world.manager().await;
+    let found = BTreeMap::from([("path".to_owned(), "/srv/www".to_owned())]);
+    world.ssh.set_found_settings(found.clone());
+    let site = manager.add_site(details("A")).await.unwrap().id;
+    let ssh = add(&manager, site, &world.ssh).await;
+    reach(&manager, site, ConnectionStatus::Ready).await;
+    assert_eq!(manager.profile(ssh).unwrap().settings, found);
+    assert_eq!(world.ssh.opens(), 1);
+    let restarted = world.manager().await;
+    assert_eq!(restarted.profile(ssh).unwrap().settings, found);
+
+    // A folder that leads to another site isn't kept.
+    let other = manager.add_site(details("B")).await.unwrap().id;
+    add(&manager, other, &world.agent).await;
+    reach(&manager, other, ConnectionStatus::Ready).await;
+    world.ssh.set_identity(other_installation());
+    let ssh = add(&manager, other, &world.ssh).await;
+    let error = manager.session(ssh, None).await.err().unwrap();
+    assert_eq!(error.code, ErrorCode::IdentityMismatch);
+    assert!(manager.profile(ssh).unwrap().settings.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_old_connection_is_checked_again_before_use() {
     let world = World::new();
     let manager = world.manager().await;

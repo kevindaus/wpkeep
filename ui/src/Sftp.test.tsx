@@ -89,7 +89,7 @@ const type = (label: string, value: string) =>
 
 test("adds SFTP without knowing the folder, and chooses it later", async () => {
   const { show, sent } = await open([], {
-    sftp_find_sites: () => [
+    profile_find_sites: () => [
       { folder: "/public_html", wordpress_version: "7.0" },
       { folder: "/public_html/blog", wordpress_version: null },
     ],
@@ -125,6 +125,37 @@ test("adds SFTP without knowing the folder, and chooses it later", async () => {
       { profile: "sftp-1", settings: { ...server, path: "/public_html" }, enabled: true },
     ]),
   );
+});
+
+test("SSH looks for the folder at once, and the user only chooses", async () => {
+  const settings = { ...server, path: "", wp_cli: "" };
+  const { show, sent } = await open([], {
+    profile_find_sites: () => [
+      { folder: "/home/bakery/webapps/shop", wordpress_version: "7.0" },
+      { folder: "/home/bakery/webapps/blog", wordpress_version: "7.0" },
+    ],
+  });
+  press("Add SSH");
+  type("Server", server.host);
+  type("Port", server.port);
+  type("User name", server.user);
+  press("Continue");
+  await waitFor(() =>
+    expect(sent("profile_add")).toEqual([{ site: "site-1", kind: "ssh", settings }]),
+  );
+
+  await show({ ...ssh, settings, state: "action_needed", last_error: "INVALID_INPUT" });
+  fireEvent.click(await screen.findByRole("button", { name: "Use /home/bakery/webapps/blog" }));
+  await waitFor(() =>
+    expect(sent("profile_update")).toEqual([
+      {
+        profile: "ssh-1",
+        settings: { ...settings, path: "/home/bakery/webapps/blog" },
+        enabled: true,
+      },
+    ]),
+  );
+  expect(sent("profile_find_sites")).toEqual([{ profile: "ssh-1" }]);
 });
 
 test("a site with SSH can use the same login for its files", async () => {

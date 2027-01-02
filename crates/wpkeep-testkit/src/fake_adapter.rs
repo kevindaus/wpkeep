@@ -39,6 +39,7 @@ struct State {
     keys_made: u32,
     installed_keys: Vec<Vec<u8>>,
     identity: InstallationIdentity,
+    found_settings: BTreeMap<String, String>,
     answers: BTreeMap<OperationId, Value>,
     backup: Vec<(BackupPart, Vec<u8>)>,
     capabilities: HashMap<OperationId, CapabilityState>,
@@ -79,6 +80,7 @@ impl FakeAdapter {
                     agent_id: None,
                     strength: IdentityStrength::Verified,
                 },
+                found_settings: BTreeMap::new(),
                 answers,
                 backup: Vec::new(),
                 capabilities: HashMap::new(),
@@ -120,6 +122,11 @@ impl FakeAdapter {
 
     pub fn set_identity(&self, identity: InstallationIdentity) {
         self.state().identity = identity;
+    }
+
+    /// What its sessions find out by themselves.
+    pub fn set_found_settings(&self, settings: BTreeMap<String, String>) {
+        self.state().found_settings = settings;
     }
 
     pub fn set_answer(&self, operation: OperationId, answer: Value) {
@@ -368,6 +375,10 @@ impl FakeSession {
 
 #[async_trait]
 impl AdapterSession for FakeSession {
+    fn found_settings(&self) -> BTreeMap<String, String> {
+        self.adapter.state().found_settings.clone()
+    }
+
     async fn identify(&self, context: &RunContext) -> Result<InstallationIdentity> {
         self.check_open()?;
         context
