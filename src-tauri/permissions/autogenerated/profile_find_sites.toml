@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-profile-find-sites"
+description = "Enables the profile_find_sites command without any pre-configured scope."
+commands.allow = ["profile_find_sites"]
+
+[[permission]]
+identifier = "deny-profile-find-sites"
+description = "Denies the profile_find_sites command without any pre-configured scope."
+commands.deny = ["profile_find_sites"]

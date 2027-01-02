@@ -20,8 +20,12 @@ use wpkeep_core::{
         ThemesList, ThemesListOutput, UpdateKind, UpdateSettings,
     },
 };
-use wpkeep_infra::{BackupRecord, BackupState, OldFilesRecord, SavedAnswer, StartedBy};
-use wpkeep_sftp::FoundFolder;
+use wpkeep_infra::{
+    BackupRecord, BackupState, ClaudeAccess, ClaudeAsked, OldFilesRecord, SavedAnswer, StartedBy,
+};
+use wpkeep_ssh::FoundFolder;
+
+use crate::claude::RequestState;
 
 #[derive(Debug, Serialize, TS)]
 pub struct AppInfo {
@@ -640,6 +644,79 @@ pub enum UptimeState {
     Down,
     /// Such as when a firewall stops WPKeep but lets visitors in.
     Unclear,
+}
+
+/// The connection to Claude.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ClaudeView {
+    pub is_on: bool,
+    #[ts(type = "string[]")]
+    pub sites: Vec<SiteId>,
+    /// The Claude app takes extensions on this kind of computer.
+    pub can_connect: bool,
+    /// The newest first.
+    pub asked: Vec<ClaudeAskedView>,
+    /// Changes that Claude asked for since WPKeep started, the oldest first.
+    pub requests: Vec<ClaudeRequestView>,
+}
+
+/// A change that Claude asked for.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ClaudeRequestView {
+    #[ts(type = "string")]
+    pub id: Uuid,
+    pub site_name: String,
+    /// Visitors use this site.
+    pub is_live: bool,
+    pub title: String,
+    pub details: Vec<String>,
+    pub state: RequestState,
+    pub problem: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub expires_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ClaudeAskedView {
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub at: OffsetDateTime,
+    pub tool: String,
+    /// Empty when it was about all shared sites.
+    pub site_names: Vec<String>,
+    pub was_answered: bool,
+    /// What Claude wanted to change.
+    pub change: Option<String>,
+    /// `allowed`, `denied`, `done` or `failed`. Empty without an answer.
+    pub outcome: Option<String>,
+}
+
+impl ClaudeView {
+    #[must_use]
+    pub fn new(
+        access: ClaudeAccess,
+        asked: Vec<ClaudeAsked>,
+        requests: Vec<ClaudeRequestView>,
+    ) -> Self {
+        Self {
+            is_on: access.is_on,
+            sites: access.sites.into_iter().collect(),
+            can_connect: crate::claude::CAN_CONNECT,
+            asked: asked
+                .into_iter()
+                .map(|one| ClaudeAskedView {
+                    at: one.at,
+                    tool: one.tool,
+                    site_names: one.site_names,
+                    was_answered: one.was_answered,
+                    change: one.change,
+                    outcome: one.outcome,
+                })
+                .collect(),
+            requests,
+        }
+    }
 }
 
 /// How one site, or every site without its own settings, is backed up.

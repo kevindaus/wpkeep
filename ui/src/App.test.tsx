@@ -327,12 +327,12 @@ test("adds an SSH connection and keeps the form when a setting is refused", asyn
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   fill("Server", "ssh.example.com");
   fill("User name", "bakery");
-  fill("WordPress folder on the server", "www");
+  fill("WordPress folder, if you know it", "www");
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByText("Enter the site's folder.")).toBeTruthy();
 
   refuse = false;
-  fill("WordPress folder on the server", "/srv/www");
+  fill("WordPress folder, if you know it", "/srv/www");
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(screen.queryByLabelText("Server")).toBeNull());
   expect(calls.filter(([command]) => command === "profile_add").pop()?.[1]).toEqual({

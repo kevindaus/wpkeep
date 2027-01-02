@@ -10,6 +10,7 @@ import type { BackupSettings } from "./generated/BackupSettings";
 import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
 import type { ChosenFileView } from "./generated/ChosenFileView";
+import type { ClaudeView } from "./generated/ClaudeView";
 import type { CronSettings } from "./generated/CronSettings";
 import type { CronSettingsView } from "./generated/CronSettingsView";
 import type { CronStatusOutput } from "./generated/CronStatusOutput";
@@ -92,9 +93,9 @@ export const credentialImportKey = (profile: string, passphrase: string) =>
 export const credentialDelete = (profile: string) =>
   invoke<void>("credential_delete", { profile });
 
-/** Folders with WordPress that an SFTP login can see. */
-export const sftpFindSites = (profile: string) =>
-  invoke<FoundFolderView[]>("sftp_find_sites", { profile });
+/** Folders with WordPress that an SSH or SFTP login can see. */
+export const profileFindSites = (profile: string) =>
+  invoke<FoundFolderView[]>("profile_find_sites", { profile });
 /** Adds SFTP with the server and login of the site's SSH connection. */
 export const sftpLikeSsh = (site: string) => invoke<string>("sftp_like_ssh", { site });
 
@@ -331,6 +332,17 @@ export const onBackupsChanged = (listener: () => void) => listen("backups-change
 export const onBackupEnded = (listener: () => void) => listen("backup-ended", listener);
 export const onCronChanged = (listener: () => void) => listen("cron-changed", listener);
 export const onUptimeChanged = (listener: () => void) => listen("uptime-changed", listener);
+
+export const claudeStatus = () => invoke<ClaudeView>("claude_status");
+/** Takes effect at once. */
+export const claudeSave = (isOn: boolean, sites: string[]) =>
+  invoke<void>("claude_save", { isOn, sites });
+/** The user's own answer to a change that Claude asked for. */
+export const claudeDecide = (request: string, isAllowed: boolean) =>
+  invoke<void>("claude_decide", { request, isAllowed });
+/** Opens the extension in the Claude app. Shares nothing by itself. */
+export const claudeConnect = () => invoke<void>("claude_connect");
+export const onClaudeAsked = (listener: () => void) => listen("claude-asked", listener);
 
 export const updateCheck = () => invoke<UpdateView | null>("update_check");
 /** Restarts WPKeep when it works, so it only ever comes back with an error. */

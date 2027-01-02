@@ -26,7 +26,7 @@
     "allow-credential-set-up-key",
     "allow-credential-import-key",
     "allow-credential-delete",
-    "allow-sftp-find-sites",
+    "allow-profile-find-sites",
     "allow-sftp-like-ssh",
     "allow-host-key-offered",
     "allow-host-key-accept",
@@ -88,6 +88,10 @@
     "allow-recovery-code-saved",
     "allow-recovery-code-enter",
     "allow-recovery-code-replace",
+    "allow-claude-status",
+    "allow-claude-save",
+    "allow-claude-decide",
+    "allow-claude-connect",
     "allow-update-check",
     "allow-update-install"
   ]

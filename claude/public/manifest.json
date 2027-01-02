@@ -1,0 +1,70 @@
+{
+  "manifest_version": "0.3",
+  "name": "wpkeep",
+  "display_name": "WPKeep",
+  "version": "0.1.0",
+  "description": "Lets Claude look up the WordPress sites that you share from WPKeep, and ask you for changes.",
+  "long_description": "WPKeep must be open on this computer, with its connection to Claude switched on. You pick in WPKeep which sites Claude can see. Logins stay in WPKeep. Claude can ask for updates, backups and switched plugins or themes, and nothing happens until you click Allow in WPKeep. What Claude reads, such as site names, addresses and plugin lists, goes to Anthropic like the rest of your conversation.",
+  "author": {
+    "name": "WPKeep"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "relay.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/relay.mjs"
+      ]
+    }
+  },
+  "tools_generated": false,
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32"
+    ],
+    "runtimes": {
+      "node": ">=20"
+    }
+  },
+  "tools": [
+    {
+      "name": "list_sites",
+      "description": "List sites"
+    },
+    {
+      "name": "find_plugins_and_themes",
+      "description": "Find plugins and themes"
+    },
+    {
+      "name": "get_site",
+      "description": "Show one site"
+    },
+    {
+      "name": "read_site_again",
+      "description": "Read sites again"
+    },
+    {
+      "name": "ask_to_update",
+      "description": "Ask to install updates"
+    },
+    {
+      "name": "ask_to_switch_plugins",
+      "description": "Ask to switch plugins"
+    },
+    {
+      "name": "ask_to_switch_theme",
+      "description": "Ask to switch the theme"
+    },
+    {
+      "name": "ask_to_back_up",
+      "description": "Ask for a backup"
+    },
+    {
+      "name": "check_request",
+      "description": "Check a request"
+    }
+  ],
+  "icon": "icon.png"
+}
