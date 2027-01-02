@@ -57,6 +57,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "cron_last",
     "cron_run",
     "cron_server_line",
+    "cron_settings",
+    "cron_settings_save",
     "backup_list",
     "backup_start",
     "backup_wait",

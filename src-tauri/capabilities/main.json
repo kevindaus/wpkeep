@@ -64,6 +64,8 @@
     "allow-cron-last",
     "allow-cron-run",
     "allow-cron-server-line",
+    "allow-cron-settings",
+    "allow-cron-settings-save",
     "allow-backup-list",
     "allow-backup-start",
     "allow-backup-wait",

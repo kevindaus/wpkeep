@@ -5,6 +5,7 @@ import { BackupSettings } from "./BackupSettings";
 import { ChangeSites } from "./ChangeSites";
 import { type Change, plan, type SoftwareChip } from "./changes";
 import { siteAdd, siteUpdate } from "./core";
+import { CronSettings } from "./CronSettings";
 import { Icon, type IconName } from "./Icon";
 import { LabelManySites } from "./LabelManySites";
 import { Menu } from "./Menu";
@@ -68,6 +69,7 @@ type Panel =
   | { label: Search }
   | { backups: true }
   | { updates: true }
+  | { tasks: true }
   | { act: Change; sites: ListedSite[] };
 
 /** The panel then lies over the list. */
@@ -288,6 +290,13 @@ export function SiteBrowser({
         content: <AutoUpdateSettings sites={sites} onClose={close} />,
       };
     }
+    if (panel && "tasks" in panel) {
+      return {
+        name: "Scheduled tasks",
+        key: "tasks",
+        content: <CronSettings onClose={close} />,
+      };
+    }
     if (labelling && panel.label === search && marked) {
       return {
         name: "Tags and group",
@@ -409,8 +418,19 @@ export function SiteBrowser({
               setPanel({ updates: true });
             }}
           >
-            <Icon name="clock" />
+            <Icon name="refresh" />
             <span className="truncate">Automatic updates</span>
+          </button>
+          <button
+            className="nav-item"
+            disabled={changing}
+            onClick={() => {
+              setDrawer(false);
+              setPanel({ tasks: true });
+            }}
+          >
+            <Icon name="clock" />
+            <span className="truncate">Scheduled tasks</span>
           </button>
           {children}
         </div>

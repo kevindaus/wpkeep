@@ -14,7 +14,9 @@ use wpkeep_core::contracts::{
     AdapterKind, BackupId, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId,
     ProgressListener, SecretBytes, SiteId, WpKeepError,
 };
-use wpkeep_core::operations::{BackupSettings, FileSaved, FilesUploadInput, UpdateSettings};
+use wpkeep_core::operations::{
+    BackupSettings, CronSettings, FileSaved, FilesUploadInput, UpdateSettings,
+};
 
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot::error::RecvError;
@@ -30,10 +32,10 @@ use crate::{
     updates::{self, Updates},
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
-        ChosenFileView, CronView, ErrorView, FoundFolderView, HostKeyView, LogLineView,
-        OldFilesView, OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView,
-        SiteForm, SiteUpdatesView, SiteView, SoftwareView, TransferView, UpdateItem, UpdateRunView,
-        UpdateSettingsView, UpdateView, UptimeView, VaultView,
+        ChosenFileView, CronSettingsView, CronView, ErrorView, FoundFolderView, HostKeyView,
+        LogLineView, OldFilesView, OtherSiteView, RecoveryCodeView, RestoreView, RunView,
+        SiteBackupView, SiteForm, SiteUpdatesView, SiteView, SoftwareView, TransferView,
+        UpdateItem, UpdateRunView, UpdateSettingsView, UpdateView, UptimeView, VaultView,
     },
 };
 
@@ -543,6 +545,24 @@ pub async fn cron_run(
     confirmation: Option<ConfirmationToken>,
 ) -> Answer<CronView> {
     Ok(app.backend()?.run_cron(site, confirmation).await?)
+}
+
+#[tauri::command]
+pub async fn cron_settings(
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+) -> Answer<CronSettingsView> {
+    Ok(app.backend()?.cron.settings(site).await?)
+}
+
+/// Without settings, the site uses those for all live sites.
+#[tauri::command]
+pub async fn cron_settings_save(
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+    settings: Option<CronSettings>,
+) -> Answer {
+    Ok(app.backend()?.cron.set_settings(site, settings).await?)
 }
 
 /// What the user can add to the server's own cron.

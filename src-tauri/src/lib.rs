@@ -38,6 +38,8 @@ const BACKUPS_CHANGED: &str = "backups-changed";
 const BACKUP_ENDED: &str = "backup-ended";
 /// Tells the interface to read which websites are up again.
 const UPTIME_CHANGED: &str = "uptime-changed";
+/// Tells the interface to read when sites last ran their tasks again.
+const CRON_CHANGED: &str = "cron-changed";
 
 /// Tells the interface to read how updates of sites go again.
 const UPDATE_RUNS_CHANGED: &str = "update-runs-changed";
@@ -78,10 +80,12 @@ pub fn run() -> tauri::Result<()> {
                 announce(window, backend.backups.changes(), BACKUPS_CHANGED);
                 announce(window, backend.backups.outcomes(), BACKUP_ENDED);
                 announce(window, backend.uptime.changes(), UPTIME_CHANGED);
+                announce(window, backend.cron.changes(), CRON_CHANGED);
                 announce(window, backend.updates.changes(), UPDATE_RUNS_CHANGED);
                 announce(window, backend.updates.outcomes(), AUTO_UPDATES_CHANGED);
                 tauri::async_runtime::spawn(backend.uptime.clone().keep_checking());
                 tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
+                tauri::async_runtime::spawn(backend.clone().keep_running_tasks());
             }
             app.manage(Updates::default());
             app.manage(ChosenFiles::default());
@@ -158,6 +162,8 @@ pub fn run() -> tauri::Result<()> {
             commands::cron_last,
             commands::cron_run,
             commands::cron_server_line,
+            commands::cron_settings,
+            commands::cron_settings_save,
             commands::backup_list,
             commands::backup_start,
             commands::backup_wait,
