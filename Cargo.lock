@@ -6205,6 +6205,7 @@ dependencies = [
  "wpkeep-sftp",
  "wpkeep-ssh",
  "wpkeep-testkit",
+ "x509-parser",
 ]
 
 [[package]]

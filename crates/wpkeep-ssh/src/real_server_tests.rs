@@ -1141,9 +1141,11 @@ async fn real_server_reads_health_and_changes_nothing() {
             info: Some(&info),
             settings: Some(&settings),
             tasks: Some((&tasks, now)),
+            outside: None,
         };
         let report = examine(known, now);
-        assert!(report.unknown.is_empty(), "{:?}", report.unknown);
+        // The site has no HTTPS, so only its log is left for the outside.
+        assert_eq!(report.unknown, [Check::PublicLog]);
         let found: Vec<_> = report.findings.iter().map(Finding::check).collect();
         let mut expected = vec![Check::ErrorsShown, Check::OpenRegistration, Check::Https];
         // One of the two test servers has PHP 7.4.

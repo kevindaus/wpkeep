@@ -9,9 +9,12 @@ WordPress has a Site Health screen. Kevin wants to see the same kind of problems
 ## Decision
 
 - WPKeep has its own short list of checks. `site.health` returns settings and judges none of them. The rules are in `wpkeep_core::health`, so every connection leads to the same findings.
-- A finding is a **problem** if it needs fixing soon: errors shown to visitors, registration as an administrator or editor, an address without HTTPS. The rest is **advice**: PHP without security fixes, scheduled tasks more than an hour late, and a live site that asks search engines to stay away.
+- A finding is a **problem** if it needs fixing soon: errors shown to visitors, a public error log, a certificate about to end, registration as an administrator or editor, an address without HTTPS. The rest is **advice**: an `http://` address that doesn't lead to HTTPS, PHP without security fixes, scheduled tasks more than an hour late, and a live site that asks search engines to stay away.
 - What can't be read is listed as unknown. It never counts as healthy.
 - Over SSH, only named settings are read from `wp-config.php`. If the error log is somewhere unusual, WPKeep learns that, but not where.
+- What the settings don't show, WPKeep looks up as any visitor can, without a login or a cookie: when the certificate ends, whether the `http://` address leads to HTTPS, and whether anyone can open `wp-content/debug.log`. It asks only for headers, so it never downloads the log.
+- A certificate ends soon with less than 14 days left, or less than a fifth of its lifetime if that is shorter. Renewal normally comes earlier, and lifetimes get shorter.
+- The address is the one that the user entered. From what the site says, only the folder of WordPress is used, as in ADR 34.
 - Scheduled tasks come from `cron.status` (ADR 34).
 - The list of PHP versions and their last days is in the code and has to be kept up to date.
 
@@ -22,6 +25,8 @@ WordPress has a Site Health screen. Kevin wants to see the same kind of problems
 
 ## Consequences
 
+- A firewall that refuses WPKeep leaves these checks unknown. A log in an unusual place is unknown too.
+- A certificate that has already ended stops the connection, so these checks are unknown. The uptime check (ADR 22) reports that site as broken and says why.
 - Plugins are left out of the read. A plugin that changes one of these settings while it runs can make a finding wrong.
 - Starting WordPress over SSH also starts its overdue scheduled tasks, unless `DISABLE_WP_CRON` is on. That is so for every read through WP-CLI, and for every visitor. The read itself stores nothing.
 - Over SSH, the PHP version is the command line's. The finding says so.

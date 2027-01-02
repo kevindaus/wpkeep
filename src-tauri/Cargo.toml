@@ -44,6 +44,7 @@ wpkeep-infra.workspace = true
 wpkeep-sftp.workspace = true
 wpkeep-ssh.workspace = true
 wpkeep-testkit = { workspace = true, optional = true }
+x509-parser = "0.18"
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }

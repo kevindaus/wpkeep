@@ -8,6 +8,7 @@ pub mod command_names;
 pub mod commands;
 pub mod cron;
 mod download;
+pub mod outside;
 mod show;
 #[cfg(feature = "smoke-test")]
 mod smoke_test;
