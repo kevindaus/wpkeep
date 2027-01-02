@@ -1,4 +1,4 @@
-# 36. Update everything on a site
+# 41. Update everything on a site
 
 Accepted, 2 January 2027, as the second part of the automatic updates plan. The rules of ADR 18, 19 and 35 apply to each update.
 

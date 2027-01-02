@@ -5,4 +5,5 @@
 
 pub mod connections;
 pub mod contracts;
+pub mod health;
 pub mod operations;

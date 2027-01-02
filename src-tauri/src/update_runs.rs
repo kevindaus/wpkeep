@@ -1,5 +1,5 @@
 //! Installs several updates on one site, with one backup before and a look at
-//! the site after each. ADR 36 and 37 have the
+//! the site after each. ADR 37 and 41 have the
 //! rules.
 
 use std::{
