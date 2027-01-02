@@ -63,14 +63,14 @@ export function SshForm({ kind, settings, save, onClose, login }: Props) {
       {field("user", "User name", "bakery")}
       {field(
         "path",
-        isSftp ? "WordPress folder, if you know it" : "WordPress folder on the server",
+        "WordPress folder, if you know it",
         "/home/bakery/public_html",
-        !isSftp,
+        false,
       )}
       {!isSftp &&
         field(
           "wp_cli",
-          "Location of WP-CLI, only if WPKeep can't find it",
+          "Location of WP-CLI, if WPKeep can't find it",
           "/usr/local/bin/wp",
           false,
         )}

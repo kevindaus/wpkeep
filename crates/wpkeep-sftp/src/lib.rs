@@ -12,5 +12,5 @@ mod finder;
 mod settings;
 
 pub use adapter::SftpAdapter;
-pub use finder::{FoundFolder, find_sites};
+pub use finder::find_sites;
 pub use settings::SftpSettings;

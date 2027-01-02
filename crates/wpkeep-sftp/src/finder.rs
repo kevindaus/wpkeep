@@ -10,7 +10,7 @@ use wpkeep_core::{
     },
     operations::{FileEntry, FileKind, LinkLeads},
 };
-use wpkeep_ssh::SshConnection;
+use wpkeep_ssh::{FoundFolder, SshConnection};
 
 use crate::{
     config_file::wordpress_version,
@@ -37,14 +37,6 @@ const SKIPPED: &[&str] = &[
     "mail",
     "tmp",
 ];
-
-/// A folder with WordPress in it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FoundFolder {
-    /// Complete, as the settings of a profile want it.
-    pub folder: String,
-    pub wordpress_version: Option<String>,
-}
 
 /// Logs in and looks for WordPress sites below the folder where the login
 /// starts. Finding nothing isn't an error, because the user can name the
