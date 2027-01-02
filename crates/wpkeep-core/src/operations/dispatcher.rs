@@ -272,6 +272,21 @@ impl Dispatcher {
         result
     }
 
+    /// Like [`Self::run_beside`], for what the user has agreed to once for all
+    /// times. It happens too often to record each run.
+    pub async fn run_unattended<T>(
+        &self,
+        site: SiteId,
+        operation: &OperationId,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let input = Value::Object(serde_json::Map::new());
+        let definition = self.definition(operation, &input)?;
+        allow(&self.connections.site(site)?.site, definition.risk)?;
+        let _turn = self.turn_beside(site)?;
+        work.await
+    }
+
     /// Keeps changes away from the site until the answer is dropped.
     fn turn_beside(&self, site: SiteId) -> Result<OwnedRwLockReadGuard<()>> {
         let is_backing_up_now = self

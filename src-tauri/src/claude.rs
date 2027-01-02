@@ -1,4 +1,4 @@
-//! Lets Claude use WPKeep, for the sites that the user picked. ADR 38 has the
+//! Lets Claude use WPKeep, for the sites that the user picked. ADR 40 has the
 //! rules. The extension in the folder `claude` is the other half.
 
 mod door;

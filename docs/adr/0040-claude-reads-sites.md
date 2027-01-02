@@ -1,4 +1,4 @@
-# 38. Let Claude read the sites that the user shares
+# 40. Let Claude read the sites that the user shares
 
 Accepted, 2 January 2027, as part of the Claude connection plan. Changes that Claude asks for come later and get their own record.
 

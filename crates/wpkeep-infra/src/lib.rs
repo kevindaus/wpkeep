@@ -10,6 +10,7 @@ mod backup_sink;
 mod backup_source;
 mod claude_access;
 mod credentials;
+mod cron_settings;
 mod database;
 mod encryption;
 mod host_keys;

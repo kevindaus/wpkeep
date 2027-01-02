@@ -50,6 +50,7 @@ use crate::{
 };
 
 const LOOK_AT_SCHEDULE_EVERY: Duration = Duration::from_secs(60);
+const LOOK_FOR_TASKS_EVERY: Duration = Duration::from_secs(15);
 const TIDY_OLD_FILES_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Includes logging in.
 const LOOK_FOR_SITES: Duration = Duration::from_secs(60);
@@ -260,12 +261,20 @@ impl Backend {
             database.clone(),
             credentials.clone(),
         );
+        let cron = Cron::new(connections.clone(), dispatcher.clone(), database.clone());
+        for saved in database.saved_answers().await? {
+            if saved.operation == CronStatus::ID
+                && let Ok(status) = serde_json::from_value(saved.answer)
+            {
+                cron.learn(saved.site, &status);
+            }
+        }
         Ok(Self {
             credentials,
             old_files: old_files.await,
             backups: Arc::new(backups.await?),
             uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
-            cron: Arc::new(Cron::new(connections.clone(), dispatcher.clone())),
+            cron: Arc::new(cron),
             dispatcher,
             database,
             connections,
@@ -525,6 +534,9 @@ impl Backend {
     pub async fn software(&self) -> Result<Vec<SoftwareView>> {
         let mut sites = HashMap::<SiteId, SoftwareView>::new();
         for saved in self.database.saved_answers().await? {
+            if saved.operation == CronStatus::ID {
+                continue;
+            }
             sites
                 .entry(saved.site)
                 .or_insert_with(|| SoftwareView::new(saved.site, saved.read_at))
@@ -570,6 +582,19 @@ impl Backend {
     ) -> Result<CronView> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
         self.cron.run(site, confirmation.as_ref()).await
+    }
+
+    /// Has sites run their overdue tasks for as long as the app runs.
+    pub async fn keep_running_tasks(self: Arc<Self>) {
+        loop {
+            // An app update waits for nothing new to start.
+            if let Ok(_active) = self.activity.try_read()
+                && let Err(error) = self.cron.start_due().await
+            {
+                tracing::warn!(code = ?error.code, "scheduled tasks could not be started");
+            }
+            tokio::time::sleep(LOOK_FOR_TASKS_EVERY).await;
+        }
     }
 
     /// Starts scheduled backups for as long as the app runs. One that was
@@ -710,6 +735,7 @@ fn is_kept(operation: &OperationId) -> bool {
         PluginsList::ID,
         ThemesList::ID,
         SiteCheck::ID,
+        CronStatus::ID,
     ]
     .contains(operation)
 }
