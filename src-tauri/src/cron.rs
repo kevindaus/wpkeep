@@ -1,33 +1,45 @@
 //! Asks websites to run their overdue scheduled tasks. ADR 34 has the rules.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use reqwest::{Client, Response, StatusCode, Url};
 use time::OffsetDateTime;
+use tokio::sync::{Semaphore, broadcast};
 use wpkeep_core::{
     connections::ConnectionManager,
-    contracts::{ConfirmationToken, Effect, ErrorCode, Operation, Result, SiteId, WpKeepError},
-    operations::{CronRun, CronStatusOutput, Dispatcher},
+    contracts::{
+        ConfirmationToken, Effect, Environment, ErrorCode, Operation, Result, SiteId, Validate,
+        WpKeepError,
+    },
+    operations::{CronRun, CronSettings, CronStatusOutput, Dispatcher},
 };
+use wpkeep_infra::Database;
 
 use crate::{
     uptime::page,
-    views::{CronState, CronView},
+    views::{CronSettingsView, CronState, CronView},
 };
 
 /// WordPress goes on with its tasks after WPKeep stops waiting.
 const LONGEST_ANSWER: Duration = Duration::from_secs(30);
 /// An answer from WordPress is empty. This is enough to recognize a page.
 const MOST_BYTES: usize = 64 * 1024;
+/// Many sites can share one server.
+const AT_ONCE: usize = 4;
 
 pub struct Cron {
     connections: Arc<ConnectionManager>,
     dispatcher: Arc<Dispatcher>,
+    database: Database,
     client: Option<Client>,
+    turns: Semaphore,
+    /// Sites that wait for an automatic run or have one now.
+    busy: Mutex<HashSet<SiteId>>,
+    changes: broadcast::Sender<()>,
     found: Mutex<HashMap<SiteId, CronView>>,
     /// Where WordPress says that it is, if it was asked.
     addresses: Mutex<HashMap<SiteId, String>>,
@@ -35,23 +47,138 @@ pub struct Cron {
 
 impl Cron {
     #[must_use]
-    pub fn new(connections: Arc<ConnectionManager>, dispatcher: Arc<Dispatcher>) -> Self {
-        Self::waiting(connections, dispatcher, LONGEST_ANSWER)
+    pub fn new(
+        connections: Arc<ConnectionManager>,
+        dispatcher: Arc<Dispatcher>,
+        database: Database,
+    ) -> Self {
+        Self::waiting(connections, dispatcher, database, LONGEST_ANSWER)
     }
 
     #[must_use]
     pub fn waiting(
         connections: Arc<ConnectionManager>,
         dispatcher: Arc<Dispatcher>,
+        database: Database,
         longest_answer: Duration,
     ) -> Self {
         Self {
             connections,
             dispatcher,
+            database,
+            turns: Semaphore::new(AT_ONCE),
+            busy: Mutex::default(),
+            changes: broadcast::channel(1).0,
             client: page::client("runs this site's scheduled tasks", longest_answer),
             found: Mutex::default(),
             addresses: Mutex::default(),
         }
+    }
+
+    /// Fires after each run.
+    pub fn changes(&self) -> broadcast::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    /// Of one site, or of all live sites that have none of their own.
+    pub async fn settings(&self, site: Option<SiteId>) -> Result<CronSettingsView> {
+        let all = self.database.cron_settings().await?;
+        let shared = all.get(&None).copied().unwrap_or_default();
+        let own = site.and_then(|site| all.get(&Some(site)).copied());
+        Ok(CronSettingsView { shared, own })
+    }
+
+    /// Without settings, the site uses those for all live sites.
+    pub async fn set_settings(
+        &self,
+        site: Option<SiteId>,
+        settings: Option<CronSettings>,
+    ) -> Result<()> {
+        if let Some(site) = site {
+            self.connections.site(site)?;
+        }
+        if let Some(settings) = settings {
+            settings.validate().map_err(|problem| {
+                harmless(
+                    ErrorCode::InvalidInput,
+                    format!("WPKeep can't use these settings: {problem}."),
+                )
+            })?;
+        }
+        self.database.save_cron_settings(site, settings).await
+    }
+
+    /// Starts the automatic runs whose time has come, and doesn't wait for
+    /// them. A site that wasn't asked since WPKeep opened is due at once.
+    pub async fn start_due(self: &Arc<Self>) -> Result<()> {
+        let settings = self.database.cron_settings().await?;
+        if self.client.is_none() || settings.values().all(|settings| settings.every.is_none()) {
+            return Ok(());
+        }
+        let now = OffsetDateTime::now_utc();
+        for snapshot in self.connections.sites() {
+            let site = snapshot.site;
+            let every = match settings.get(&Some(site.id)) {
+                Some(own) => own.every,
+                // A copy for testing can hold the tasks of real customers.
+                None if site.environment == Environment::Production => {
+                    settings.get(&None).and_then(|shared| shared.every)
+                }
+                None => None,
+            };
+            let Some(every) = every.filter(|_| !site.paused) else {
+                continue;
+            };
+            // The clock of the computer can also be set back.
+            let is_fresh = self.last(site.id).is_some_and(|last| {
+                (now - last.asked_at).unsigned_abs() < Duration::from_secs(u64::from(every) * 60)
+            });
+            if is_fresh || !self.busy().insert(site.id) {
+                continue;
+            }
+            let this = self.clone();
+            tokio::spawn(async move {
+                this.run_unattended(site.id).await;
+                this.busy().remove(&site.id);
+            });
+        }
+        Ok(())
+    }
+
+    async fn run_unattended(&self, site: SiteId) {
+        let _turn = self.turns.acquire().await;
+        let (Some(client), Ok(address)) = (&self.client, self.address(site)) else {
+            return;
+        };
+        let mut asked = false;
+        let work = async {
+            asked = true;
+            ask(client, address).await
+        };
+        let answer = self
+            .dispatcher
+            .run_unattended(site, &CronRun::ID, work)
+            .await;
+        // A site that WPKeep is working on is asked soon after that.
+        if asked {
+            self.keep(site, answer);
+        }
+    }
+
+    fn keep(&self, site: SiteId, answer: Result<CronState>) -> CronView {
+        let (state, problem) = match answer {
+            Ok(state) => (state, None),
+            Err(error) => (CronState::Failed, Some(error.message)),
+        };
+        let view = CronView {
+            state,
+            problem,
+            asked_at: OffsetDateTime::now_utc(),
+        };
+        self.found().insert(site, view.clone());
+        // Nobody listens in tests.
+        let _ = self.changes.send(());
+        view
     }
 
     /// How WPKeep last asked this site, since the app started.
@@ -91,18 +218,10 @@ impl Cron {
             .dispatcher
             .run_beside(site, &CronRun::ID, confirmation, work)
             .await;
-        let (state, problem) = match answer {
-            Ok(state) => (state, None),
-            Err(error) if asked => (CronState::Failed, Some(error.message)),
-            Err(error) => return Err(error),
-        };
-        let view = CronView {
-            state,
-            problem,
-            asked_at: OffsetDateTime::now_utc(),
-        };
-        self.found().insert(site, view.clone());
-        Ok(view)
+        match answer {
+            Err(error) if !asked => Err(error),
+            answer => Ok(self.keep(site, answer)),
+        }
     }
 
     /// What to add to the server's own cron, so that it also works while
@@ -131,6 +250,10 @@ impl Cron {
 
     fn found(&self) -> MutexGuard<'_, HashMap<SiteId, CronView>> {
         self.found.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn busy(&self) -> MutexGuard<'_, HashSet<SiteId>> {
+        self.busy.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn addresses(&self) -> MutexGuard<'_, HashMap<SiteId, String>> {

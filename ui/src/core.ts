@@ -11,6 +11,8 @@ import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
 import type { Check } from "./generated/Check";
 import type { ChosenFileView } from "./generated/ChosenFileView";
+import type { CronSettings } from "./generated/CronSettings";
+import type { CronSettingsView } from "./generated/CronSettingsView";
 import type { CronStatusOutput } from "./generated/CronStatusOutput";
 import type { CronView } from "./generated/CronView";
 import type { CredentialKind } from "./generated/CredentialKind";
@@ -237,6 +239,12 @@ export async function cronRun(site: string): Promise<CronView> {
   const confirmation = await invoke<string>("operation_confirm", { site, operation, input: {} });
   return invoke<CronView>("cron_run", { site, confirmation });
 }
+/** For all live sites, if no site is given. */
+export const cronSettings = (site?: string) =>
+  invoke<CronSettingsView>("cron_settings", { site });
+/** Without settings, the site uses those for all live sites. */
+export const cronSettingsSave = (site: string | undefined, settings: CronSettings | null) =>
+  invoke<void>("cron_settings_save", { site, settings });
 /** What makes the server itself run the tasks. */
 export const cronServerLine = (site: string) => invoke<string>("cron_server_line", { site });
 
@@ -288,6 +296,7 @@ export const onBackupsChanged = (listener: () => void) => listen("backups-change
 
 /** Also when one was deleted or settings changed, but not for progress. */
 export const onBackupEnded = (listener: () => void) => listen("backup-ended", listener);
+export const onCronChanged = (listener: () => void) => listen("cron-changed", listener);
 export const onUptimeChanged = (listener: () => void) => listen("uptime-changed", listener);
 
 /** A live site is judged differently from a copy, so the sites matter too. */
