@@ -14,7 +14,9 @@ use wpkeep_core::contracts::{
     AdapterKind, BackupId, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId,
     ProgressListener, SecretBytes, SiteId, WpKeepError,
 };
-use wpkeep_core::operations::{BackupSettings, FileSaved, FilesUploadInput};
+use wpkeep_core::operations::{
+    BackupSettings, CronSettings, FileSaved, FilesUploadInput, UpdateSettings,
+};
 
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot::error::RecvError;
@@ -30,9 +32,10 @@ use crate::{
     updates::{self, Updates},
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
-        ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView, OldFilesView,
-        OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
-        SoftwareView, TransferView, UpdateView, UptimeView, VaultView,
+        ChosenFileView, CronSettingsView, CronView, ErrorView, FoundFolderView, HostKeyView,
+        LogLineView, OldFilesView, OtherSiteView, RecoveryCodeView, RestoreView, RunView,
+        SiteBackupView, SiteForm, SiteUpdatesView, SiteView, SoftwareView, TransferView,
+        UpdateItem, UpdateRunView, UpdateSettingsView, UpdateView, UptimeView, VaultView,
     },
 };
 
@@ -404,6 +407,85 @@ pub async fn software_list(app: State<'_, Started>) -> Answer<Vec<SoftwareView>>
     Ok(app.backend()?.software().await?)
 }
 
+/// Only for updates that the user has agreed to.
+#[tauri::command]
+pub async fn site_updates_start(
+    app: State<'_, Started>,
+    site: SiteId,
+    items: Vec<UpdateItem>,
+) -> Answer {
+    Ok(app.backend()?.start_updates(site, items)?)
+}
+
+#[tauri::command]
+pub fn site_updates_list(app: State<'_, Started>) -> Answer<Vec<UpdateRunView>> {
+    Ok(app.backend()?.updates.list())
+}
+
+/// Answers once the updates of the site have ended.
+#[tauri::command]
+pub async fn site_updates_wait(app: State<'_, Started>, site: SiteId) -> Answer<UpdateRunView> {
+    Ok(app.backend()?.updates.wait(site).await?)
+}
+
+/// An update that has begun still finishes.
+#[tauri::command]
+pub fn site_updates_stop(app: State<'_, Started>, site: SiteId) -> Answer {
+    app.backend()?.updates.stop(site);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn auto_updates_overview(app: State<'_, Started>) -> Answer<Vec<SiteUpdatesView>> {
+    Ok(app.backend()?.updates.overview().await?)
+}
+
+/// Without a site, the settings of all sites that have none of their own.
+#[tauri::command]
+pub async fn auto_updates_settings(
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+) -> Answer<UpdateSettingsView> {
+    Ok(app.backend()?.updates.settings(site).await?)
+}
+
+/// The user agreed to have exactly these sites updated in this way.
+#[tauri::command]
+pub async fn auto_updates_save(
+    app: State<'_, Started>,
+    settings: UpdateSettings,
+    sites: Vec<SiteId>,
+) -> Answer {
+    Ok(app.backend()?.updates.set_shared(settings, sites).await?)
+}
+
+/// Without settings, the site uses those for all sites.
+#[tauri::command]
+pub async fn auto_updates_save_site(
+    app: State<'_, Started>,
+    site: SiteId,
+    settings: Option<UpdateSettings>,
+    covered: bool,
+) -> Answer {
+    let updates = &app.backend()?.updates;
+    Ok(updates.set_own(site, settings, covered).await?)
+}
+
+/// After the user has looked at a site that an update may have broken.
+#[tauri::command]
+pub async fn auto_updates_continue(app: State<'_, Started>, site: SiteId) -> Answer {
+    Ok(app.backend()?.updates.go_on(site).await?)
+}
+
+/// The newest first, with the ones that the user started.
+#[tauri::command]
+pub async fn auto_updates_history(
+    app: State<'_, Started>,
+    site: SiteId,
+) -> Answer<Vec<UpdateRunView>> {
+    Ok(app.backend()?.updates.history(site).await?)
+}
+
 /// The newest first.
 #[tauri::command]
 pub async fn backup_list(app: State<'_, Started>, site: SiteId) -> Answer<Vec<BackupView>> {
@@ -448,6 +530,45 @@ pub async fn uptime_check_change(
     site: SiteId,
 ) -> Answer<Option<UptimeView>> {
     Ok(app.backend()?.uptime.check_change(site).await?)
+}
+
+/// How WPKeep last asked the site to run its tasks. Nothing if it didn't.
+#[tauri::command]
+pub fn cron_last(app: State<'_, Started>, site: SiteId) -> Answer<Option<CronView>> {
+    Ok(app.backend()?.cron.last(site))
+}
+
+#[tauri::command]
+pub async fn cron_run(
+    app: State<'_, Started>,
+    site: SiteId,
+    confirmation: Option<ConfirmationToken>,
+) -> Answer<CronView> {
+    Ok(app.backend()?.run_cron(site, confirmation).await?)
+}
+
+#[tauri::command]
+pub async fn cron_settings(
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+) -> Answer<CronSettingsView> {
+    Ok(app.backend()?.cron.settings(site).await?)
+}
+
+/// Without settings, the site uses those for all live sites.
+#[tauri::command]
+pub async fn cron_settings_save(
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+    settings: Option<CronSettings>,
+) -> Answer {
+    Ok(app.backend()?.cron.set_settings(site, settings).await?)
+}
+
+/// What the user can add to the server's own cron.
+#[tauri::command]
+pub fn cron_server_line(app: State<'_, Started>, site: SiteId) -> Answer<String> {
+    Ok(app.backend()?.cron.server_line(site)?)
 }
 
 #[tauri::command]

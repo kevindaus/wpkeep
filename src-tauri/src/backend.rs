@@ -28,8 +28,8 @@ use wpkeep_core::{
         ServerAddress, SiteId, VaultStatus, WpKeepError,
     },
     operations::{
-        Dispatcher, FilePath, FileSaved, FilesDownload, FilesUpload, FilesUploadInput, PluginsList,
-        Registry, SiteCheck, SystemInfo, ThemesList,
+        CronStatus, Dispatcher, FilePath, FileSaved, FilesDownload, FilesUpload, FilesUploadInput,
+        PluginsList, Registry, SiteCheck, SystemInfo, ThemesList,
     },
 };
 use wpkeep_infra::{
@@ -41,13 +41,16 @@ use wpkeep_ssh::{Destination, unlock_key};
 
 use crate::{
     backups::Backups,
+    cron::Cron,
     download::Download,
+    update_runs::UpdateRuns,
     upload::Upload,
     uptime::{Pace, Uptime},
-    views::{HostKeyView, OtherSiteView, SoftwareView, VaultView},
+    views::{CronView, HostKeyView, OtherSiteView, SoftwareView, UpdateItem, VaultView},
 };
 
 const LOOK_AT_SCHEDULE_EVERY: Duration = Duration::from_secs(60);
+const LOOK_FOR_TASKS_EVERY: Duration = Duration::from_secs(15);
 const TIDY_OLD_FILES_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Includes logging in.
 const LOOK_FOR_SITES: Duration = Duration::from_secs(60);
@@ -61,6 +64,8 @@ pub struct Backend {
     /// Nothing if this computer can't make secure connections to websites.
     agents: Option<SiteAgents>,
     pub uptime: Arc<Uptime>,
+    pub updates: Arc<UpdateRuns>,
+    pub cron: Arc<Cron>,
     host_keys: Arc<HostKeys>,
     credentials: Arc<EncryptedCredentials>,
     dispatcher: Arc<Dispatcher>,
@@ -119,6 +124,20 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
                         (PluginsList::ID, plugins),
                         (ThemesList::ID, themes),
                         (SiteCheck::ID, json!({ "problem": null })),
+                        (
+                            CronStatus::ID,
+                            json!({
+                                "disabled": true,
+                                "address": null,
+                                "scheduled": 9,
+                                "overdue": 1,
+                                "overdue_tasks": [{
+                                    "hook": "publish_future_post",
+                                    "due_at": "2026-12-30T09:00:00Z"
+                                }],
+                                "next_at": null
+                            }),
+                        ),
                         (SiteBackup::ID, json!({ "changed_files": 0 })),
                         (SiteRestore::ID, json!({})),
                     ],
@@ -243,11 +262,30 @@ impl Backend {
             database.clone(),
             credentials.clone(),
         );
+        let cron = Cron::new(connections.clone(), dispatcher.clone(), database.clone());
+        for saved in database.saved_answers().await? {
+            if saved.operation == CronStatus::ID
+                && let Ok(status) = serde_json::from_value(saved.answer)
+            {
+                cron.learn(saved.site, &status);
+            }
+        }
+        let backups = Arc::new(backups.await?);
+        let uptime = Arc::new(Uptime::new(connections.clone(), Pace::default()));
+        let updates = UpdateRuns::open(
+            dispatcher.clone(),
+            connections.clone(),
+            backups.clone(),
+            uptime.clone(),
+            database.clone(),
+        );
         Ok(Self {
             credentials,
             old_files: old_files.await,
-            backups: Arc::new(backups.await?),
-            uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
+            updates: Arc::new(updates.await?),
+            backups,
+            uptime,
+            cron: Arc::new(cron),
             dispatcher,
             database,
             connections,
@@ -471,6 +509,12 @@ impl Backend {
             .insert(request.clone(), options.cancel.clone());
         let outcome = connection.execute_raw(&operation, input, options).await;
         self.running().remove(&request);
+        if operation == CronStatus::ID
+            && let Ok(answer) = &outcome.result
+            && let Ok(status) = serde_json::from_value(answer.clone())
+        {
+            self.cron.learn(site, &status);
+        }
         if let (true, Ok(answer)) = (is_kept(&operation), &outcome.result) {
             let saved = SavedAnswer {
                 site,
@@ -501,6 +545,9 @@ impl Backend {
     pub async fn software(&self) -> Result<Vec<SoftwareView>> {
         let mut sites = HashMap::<SiteId, SoftwareView>::new();
         for saved in self.database.saved_answers().await? {
+            if saved.operation == CronStatus::ID {
+                continue;
+            }
             sites
                 .entry(saved.site)
                 .or_insert_with(|| SoftwareView::new(saved.site, saved.read_at))
@@ -515,23 +562,58 @@ impl Backend {
         self.backups.start(site, by).await
     }
 
+    /// Starts updates and returns at once. See [`UpdateRuns::start`].
+    pub fn start_updates(&self, site: SiteId, items: Vec<UpdateItem>) -> Result<()> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        self.updates.start(site, items)
+    }
+
     /// Starts a restore and returns at once. See [`Backups::restore`].
     pub async fn restore_backup(&self, backup: BackupId, name: &str) -> Result<()> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
         self.backups.restore(backup, name).await
     }
 
-    /// Starts scheduled backups for as long as the app runs. One that was
-    /// missed, because it didn't run, starts now.
-    pub async fn keep_to_the_schedule(self: Arc<Self>) {
-        let mut ended = self.backups.outcomes();
-        let mut tidied = Instant::now();
+    /// Lets a site run its overdue tasks. See [`Cron::run`].
+    pub async fn run_cron(
+        &self,
+        site: SiteId,
+        confirmation: Option<ConfirmationToken>,
+    ) -> Result<CronView> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        self.cron.run(site, confirmation.as_ref()).await
+    }
+
+    /// Has sites run their overdue tasks for as long as the app runs.
+    pub async fn keep_running_tasks(self: Arc<Self>) {
         loop {
             // An app update waits for nothing new to start.
             if let Ok(_active) = self.activity.try_read()
-                && let Err(error) = self.backups.start_due(&ZonedDateTime::now()).await
+                && let Err(error) = self.cron.start_due().await
             {
-                tracing::warn!(code = ?error.code, "scheduled backups could not start");
+                tracing::warn!(code = ?error.code, "scheduled tasks could not be started");
+            }
+            tokio::time::sleep(LOOK_FOR_TASKS_EVERY).await;
+        }
+    }
+
+    /// Starts scheduled backups and updates for as long as the app runs. One
+    /// that was missed, because it didn't run, starts now.
+    pub async fn keep_to_the_schedule(self: Arc<Self>) {
+        let mut backup_ended = self.backups.outcomes();
+        let mut updates_ended = self.updates.outcomes();
+        let mut tidied = Instant::now();
+        loop {
+            // An app update waits for nothing new to start.
+            if let Ok(_active) = self.activity.try_read() {
+                let now = ZonedDateTime::now();
+                // A site that needs both is backed up first.
+                if let Err(error) = self.backups.start_due(&now).await {
+                    tracing::warn!(code = ?error.code, "scheduled backups could not start");
+                }
+                if let Err(error) = self.updates.start_due(&now).await {
+                    tracing::warn!(code = ?error.code, "scheduled updates could not start");
+                }
             }
             if tidied.elapsed() >= TIDY_OLD_FILES_EVERY {
                 self.old_files.remove_old().await;
@@ -539,7 +621,8 @@ impl Backend {
             }
             tokio::select! {
                 () = tokio::time::sleep(LOOK_AT_SCHEDULE_EVERY) => {}
-                _ = ended.recv() => {}
+                _ = backup_ended.recv() => {}
+                _ = updates_ended.recv() => {}
             }
         }
     }
@@ -659,6 +742,7 @@ fn is_kept(operation: &OperationId) -> bool {
         PluginsList::ID,
         ThemesList::ID,
         SiteCheck::ID,
+        CronStatus::ID,
     ]
     .contains(operation)
 }

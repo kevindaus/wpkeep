@@ -22,7 +22,8 @@ pub enum Seen {
 }
 
 /// Nothing if this computer can't check certificates.
-pub fn client(longest_answer: Duration) -> Option<Client> {
+/// `purpose` tells the site's owner why WPKeep comes.
+pub fn client(purpose: &str, longest_answer: Duration) -> Option<Client> {
     // It lacks post-quantum encryption, which protects secrets for the future.
     // These requests hold none.
     #[allow(deprecated)]
@@ -30,11 +31,7 @@ pub fn client(longest_answer: Duration) -> Option<Client> {
     // The updater does the same. The first one to come sets it for both.
     let _ = provider.install_default();
     Client::builder()
-        .user_agent(concat!(
-            "WPKeep/",
-            env!("CARGO_PKG_VERSION"),
-            " (checks whether this site is up)"
-        ))
+        .user_agent(format!("WPKeep/{} ({purpose})", env!("CARGO_PKG_VERSION")))
         .timeout(longest_answer)
         // An open connection could hide that the server's name is gone.
         .pool_max_idle_per_host(0)
@@ -118,7 +115,7 @@ fn judge(status: StatusCode, headers: &HeaderMap) -> Option<Seen> {
     })
 }
 
-fn no_answer(error: &reqwest::Error) -> &'static str {
+pub fn no_answer(error: &reqwest::Error) -> &'static str {
     if let Some(problem) = certificate_problem(error) {
         problem
     } else if error.is_timeout() {

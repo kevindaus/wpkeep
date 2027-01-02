@@ -17,6 +17,8 @@ const MIGRATIONS: &[M<'_>] = &[
     M::up(include_str!("migrations/007_site_backups.sql")),
     M::up(include_str!("migrations/008_backup_settings.sql")),
     M::up(include_str!("migrations/009_old_files.sql")),
+    M::up(include_str!("migrations/010_cron_settings.sql")),
+    M::up(include_str!("migrations/011_automatic_updates.sql")),
 ];
 
 /// WPKeep's own data file. Clones share one connection.
@@ -98,7 +100,7 @@ pub(crate) enum StorageError {
 }
 
 impl StorageError {
-    fn report(self) -> WpKeepError {
+    pub(crate) fn report(self) -> WpKeepError {
         match self {
             Self::Sqlite(error) => storage_failed(error),
             Self::Format => {

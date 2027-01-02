@@ -15,6 +15,7 @@ use wpkeep_core::{
 
 use crate::{
     SshConnection,
+    changes::Kind,
     command::Command,
     restore::RESTORE_FOLDERS,
     run::{Output, Stream, find},
@@ -51,6 +52,17 @@ pub(crate) struct Folders {
     wpkeep_root: String,
     pub content: String,
     parts: Parts,
+}
+
+impl Folders {
+    /// Where the plugins or the themes are.
+    pub fn of(&self, kind: Kind) -> Option<&str> {
+        let folder = match kind {
+            Kind::Plugin => &self.parts.plugins,
+            Kind::Theme => &self.parts.themes,
+        };
+        folder.as_str().filter(|path| path.starts_with('/'))
+    }
 }
 
 /// `false` for a folder that doesn't exist.

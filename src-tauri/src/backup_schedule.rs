@@ -1,22 +1,50 @@
-//! When a backup is due. In this computer's own time, so that "at 2:00" stays
+//! When a backup or a run of updates is due. In this computer's own time, so that "at 2:00" stays
 //! at 2:00 when the clocks change.
 
 use jiff::{ToSpan, ZonedDateTime, civil::Time};
 use time::{Duration, OffsetDateTime};
 use wpkeep_core::operations::BackupSchedule;
-use wpkeep_infra::{BackupRecord, BackupState};
+use wpkeep_infra::{BackupRecord, BackupState, UpdateRunRecord};
 
 /// After a failure, such as a computer that is offline.
 const TRY_AGAIN_AFTER: Duration = Duration::minutes(30);
 /// For one time in the schedule.
 const MOST_TRIES: usize = 3;
 
-/// Whether a site needs a backup now. `chosen_at` is when the user chose the
-/// schedule, and `attempts` are the site's backups so far.
+/// One that a schedule asked for, or that came in its place.
+#[derive(Clone, Copy, Debug)]
+pub struct Attempt {
+    started_at: OffsetDateTime,
+    ended_at: Option<OffsetDateTime>,
+    has_failed: bool,
+}
+
+impl From<&BackupRecord> for Attempt {
+    fn from(backup: &BackupRecord) -> Self {
+        Self {
+            started_at: backup.started_at,
+            ended_at: backup.ended_at,
+            has_failed: backup.state == BackupState::Failed,
+        }
+    }
+}
+
+impl From<&UpdateRunRecord> for Attempt {
+    fn from(run: &UpdateRunRecord) -> Self {
+        Self {
+            started_at: run.started_at,
+            ended_at: run.ended_at,
+            has_failed: run.has_failed,
+        }
+    }
+}
+
+/// Whether a site's turn has come. `chosen_at` is when the user chose the
+/// schedule, and `attempts` are those so far.
 pub fn is_due(
     schedule: BackupSchedule,
     chosen_at: OffsetDateTime,
-    attempts: &[&BackupRecord],
+    attempts: &[Attempt],
     now: &ZonedDateTime,
 ) -> bool {
     let Some(planned) = last_planned(schedule, now) else {
@@ -29,9 +57,7 @@ pub fn is_due(
         .iter()
         .filter(|attempt| attempt.started_at >= planned)
         .collect();
-    let all_failed = since
-        .iter()
-        .all(|attempt| attempt.state == BackupState::Failed);
+    let all_failed = since.iter().all(|attempt| attempt.has_failed);
     let last = since
         .iter()
         .map(|attempt| attempt.ended_at.unwrap_or(attempt.started_at))
@@ -147,7 +173,10 @@ mod tests {
     #[test]
     fn a_missed_backup_is_due_until_it_is_there() {
         let now = at("2026-12-30T09:00:00+00:00[UTC]");
-        let due = |attempts: &[&BackupRecord]| is_due(AT_TWO, LONG_AGO, attempts, &now);
+        let due = |backups: &[&BackupRecord]| {
+            let attempts: Vec<_> = backups.iter().map(|&one| one.into()).collect();
+            is_due(AT_TWO, LONG_AGO, &attempts, &now)
+        };
         assert!(due(&[]));
         let yesterday = attempt(BackupState::Complete, datetime!(2026-12-29 2:00 UTC));
         assert!(due(&[&yesterday]));
@@ -167,7 +196,10 @@ mod tests {
         let failed = |at| attempt(BackupState::Failed, at);
         let early = failed(datetime!(2026-12-30 2:00 UTC));
         let late = failed(datetime!(2026-12-30 8:45 UTC));
-        let due = |attempts: &[&BackupRecord]| is_due(AT_TWO, LONG_AGO, attempts, &now);
+        let due = |backups: &[&BackupRecord]| {
+            let attempts: Vec<_> = backups.iter().map(|&one| one.into()).collect();
+            is_due(AT_TWO, LONG_AGO, &attempts, &now)
+        };
         assert!(due(&[&early]));
         assert!(!due(&[&late, &early]));
         assert!(due(&[&early, &early]));

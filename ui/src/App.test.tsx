@@ -62,6 +62,8 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
     software_list: () => [],
     backup_list: () => [],
     backup_overview: () => [],
+    auto_updates_overview: () => [],
+    auto_updates_history: () => [],
     uptime_list: () => [],
     backup_start: (args) => `backup of ${(args as { site: string }).site}`,
     backup_wait: () => null,
@@ -73,6 +75,8 @@ function core(answers: Record<string, (args: unknown) => unknown> = {}): Calls {
         wordpress_update: null,
         php_version: "8.3.6",
         php_source: "website",
+        wordpress_small_update: null,
+        wordpress_updates_itself: null,
         multisite: false,
         plugins: [],
         themes: [],
@@ -446,6 +450,8 @@ test("shows versions, plugins and themes as plain text as soon as a site opens",
               wordpress_update: "7.1",
               php_version: "8.3.6",
               php_source: "command_line",
+              wordpress_small_update: null,
+              wordpress_updates_itself: null,
               multisite: false,
             }
           : operation === "plugins.list"
@@ -485,7 +491,12 @@ test("shows versions, plugins and themes as plain text as soon as a site opens",
   expect(figure("Themes")).toBe("Themes1 installedNo updates known");
 
   // Another tab in front, or a second look, doesn't read the site again.
-  const reads = () => calls.filter(([command]) => command === "operation_run").length;
+  const reads = () =>
+    calls.filter(
+      ([command, args]) =>
+        command === "operation_run" &&
+        (args as { operation: string }).operation !== "cron.status",
+    ).length;
   const before = reads();
   fireEvent.click(screen.getByRole("button", { name: "Sites" }));
   fireEvent.click(screen.getAllByRole("button", { name: /^Bakery/ })[0]!);
@@ -956,6 +967,87 @@ const backedUp = (site: string, days: number | null, before_update = true): Site
   site,
   last_at: days === null ? null : new Date(Date.now() - days * 86_400_000).toISOString(),
   before_update,
+});
+
+test("updates WordPress itself, and doesn't hide a database that stayed old", async () => {
+  const now = new Map([["Half", "7.0"], ["Shop", "7.0"]]);
+  const software = (name: string) => ({
+    ...lists(name),
+    plugins: [],
+    info: {
+      wordpress_version: now.get(name),
+      wordpress_update: now.get(name) === "7.0" ? "7.1" : null,
+      php_version: "8.3",
+      php_source: "command_line",
+      wordpress_small_update: null,
+      wordpress_updates_itself: null,
+      multisite: false,
+    },
+    problem: null,
+  });
+  const updates: unknown[] = [];
+  const calls = core({
+    site_list: () => [...now.keys()].map((name) => ({ ...site, id: name, name })),
+    software_list: () => [...now.keys()].map(software),
+    operation_confirm: () => "token",
+    operation_run: (args) => {
+      const { site = "", operation, input } = args as Record<string, string>;
+      if (operation === "system.info") return { result: software(site).info };
+      if (operation !== "wordpress.update") return { result: software(site) };
+      updates.push([site, input]);
+      now.set(site, "7.1");
+      if (site === "Half") failWith("PARTIAL_FAILURE", "Its database may be old.")();
+      return { result: {} };
+    },
+  });
+  await selectAll("example");
+  click("Update WordPress (2)");
+  expect(screen.getByText(/2 sites will get a big release/)).toBeTruthy();
+  click("Update on 2 sites");
+  expect(await screen.findByText("Updated WordPress on 1 site")).toBeTruthy();
+  const input = { from: "7.0", to: "7.1" };
+  expect(updates).toEqual([["Half", input], ["Shop", input]]);
+  expect(results()).toEqual(["HalfPlease check. Its database may be old.", "ShopDone"]);
+  expect(calls.filter(([command]) => command === "backup_start")).toHaveLength(2);
+});
+
+test("updates everything on several sites and says what stopped it", async () => {
+  const items = [{ label: "Yoast SEO", state: "done", message: null }];
+  const calls = core({
+    site_list: three,
+    software_list: () =>
+      three().map(({ id }) => ({
+        ...lists(id),
+        plugins: [{ ...yoast, version: "24.1", update: "25", active: true }],
+        problem: null,
+      })),
+    site_updates_start: () => null,
+    site_updates_list: () => [],
+    site_updates_wait: (args) => {
+      const { site } = args as { site: string };
+      if (site === "site-1") return { site, stage: "done", items, problem: null };
+      if (site === "site-2") {
+        return { site, stage: "failed", items, problem: "Its home page doesn't work." };
+      }
+      return {
+        site,
+        stage: "failed",
+        items: [{ ...items[0], state: "not_started" }],
+        problem: "The disk is full.",
+      };
+    },
+  });
+  await selectAll("example");
+  click("Update everything (3)");
+  expect(screen.getByText(/WPKeep backs up each site first/)).toBeTruthy();
+  click("Update on 3 sites");
+  expect(await screen.findByText("Updated everything on 1 site")).toBeTruthy();
+  const all = results().join("|");
+  expect(all).toContain("Please check. 1 of 1 updated. Its home page doesn't work.");
+  expect(all).toContain("Nothing changed. The disk is full.");
+  expect(calls.filter(([command]) => command === "site_updates_start")).toHaveLength(3);
+  // The core makes the one backup itself.
+  expect(calls.filter(([command]) => command === "backup_start")).toHaveLength(0);
 });
 
 test("leaves a site alone when its backup fails", async () => {

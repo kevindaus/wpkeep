@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-site-updates-stop"
+description = "Enables the site_updates_stop command without any pre-configured scope."
+commands.allow = ["site_updates_stop"]
+
+[[permission]]
+identifier = "deny-site-updates-stop"
+description = "Denies the site_updates_stop command without any pre-configured scope."
+commands.deny = ["site_updates_stop"]

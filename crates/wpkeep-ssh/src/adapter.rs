@@ -16,9 +16,10 @@ use wpkeep_core::{
         KeySetup, Operation, OperationId, Result, RunContext, SecretBytes, WpKeepError,
     },
     operations::{
-        PluginsActivate, PluginsActivateInput, PluginsDeactivate, PluginsDeactivateInput,
-        PluginsList, PluginsUpdate, SiteBackup, SiteCheck, SiteRestore, SystemInfo, ThemesActivate,
-        ThemesList, ThemesUpdate,
+        CronRun, CronStatus, PluginsActivate, PluginsActivateInput, PluginsDeactivate,
+        PluginsDeactivateInput, PluginsList, PluginsPutBack, PluginsUpdate, SiteBackup, SiteCheck,
+        SiteHealth, SiteRestore, SystemInfo, ThemesActivate, ThemesList, ThemesPutBack,
+        ThemesUpdate, WordpressUpdate,
     },
 };
 
@@ -49,6 +50,9 @@ impl SshAdapter {
                 PluginsList::ID,
                 ThemesList::ID,
                 SiteCheck::ID,
+                CronStatus::ID,
+                CronRun::ID,
+                SiteHealth::ID,
                 SiteBackup::ID,
                 SiteRestore::ID,
                 PluginsActivate::ID,
@@ -56,6 +60,9 @@ impl SshAdapter {
                 ThemesActivate::ID,
                 PluginsUpdate::ID,
                 ThemesUpdate::ID,
+                WordpressUpdate::ID,
+                PluginsPutBack::ID,
+                ThemesPutBack::ID,
             ]),
         }
     }
@@ -209,6 +216,12 @@ impl AdapterSession for SshSession {
             answer(site.themes(&self.connection, context).await?)
         } else if *operation == SiteCheck::ID {
             answer(site.check(&self.connection, context).await?)
+        } else if *operation == CronStatus::ID {
+            answer(site.cron(&self.connection, context).await?)
+        } else if *operation == CronRun::ID {
+            answer(site.run_cron(&self.connection, context).await?)
+        } else if *operation == SiteHealth::ID {
+            answer(site.health(&self.connection, context).await?)
         } else if *operation == SiteBackup::ID {
             let sink = context.backup.as_deref().ok_or_else(|| {
                 WpKeepError::harmless(
@@ -222,12 +235,7 @@ impl AdapterSession for SshSession {
                     .await?,
             )
         } else if *operation == SiteRestore::ID {
-            let source = context.restore.as_deref().ok_or_else(|| {
-                WpKeepError::harmless(
-                    ErrorCode::InvalidInput,
-                    "There is no backup to restore from.",
-                )
-            })?;
+            let source = context.restore.as_deref().ok_or_else(no_source)?;
             let wanted = question(input)?;
             answer(
                 site.restore(&wanted, source, &self.connection, context)
@@ -255,6 +263,24 @@ impl AdapterSession for SshSession {
                 site.update(kind, &wanted, &self.connection, context)
                     .await?,
             )
+        } else if *operation == PluginsPutBack::ID || *operation == ThemesPutBack::ID {
+            let kind = if *operation == PluginsPutBack::ID {
+                Kind::Plugin
+            } else {
+                Kind::Theme
+            };
+            let source = context.restore.as_deref().ok_or_else(no_source)?;
+            let wanted = question(input)?;
+            answer(
+                site.put_one_back(kind, &wanted, source, &self.connection, context)
+                    .await?,
+            )
+        } else if *operation == WordpressUpdate::ID {
+            let wanted = question(input)?;
+            answer(
+                site.update_wordpress(&wanted, &self.connection, context)
+                    .await?,
+            )
         } else {
             answer(site.plugins(&self.connection, context).await?)
         }
@@ -267,6 +293,13 @@ impl AdapterSession for SshSession {
     async fn close(&self) {
         self.connection.close().await;
     }
+}
+
+fn no_source() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::InvalidInput,
+        "There is no backup to restore from.",
+    )
 }
 
 fn question<T: DeserializeOwned>(input: Value) -> Result<T> {

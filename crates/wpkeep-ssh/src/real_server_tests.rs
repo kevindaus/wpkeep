@@ -13,14 +13,17 @@ use wpkeep_core::{
     contracts::{
         Adapter, AdapterKind, AdapterSession, BackupId, BackupPart, BackupSink, BackupSource,
         CapabilityState, ConnectionExt, CredentialKind, Effect, Environment, ErrorCode,
-        ExecuteOptions, IdentityStrength, KeySetup, Operation, Result, RunContext, SecretBytes,
-        WpKeepError,
+        ExecuteOptions, IdentityStrength, KeySetup, Operation, OperationId, Result, RunContext,
+        SecretBytes, WpKeepError,
     },
+    health::{Check, Finding, Known, examine},
     operations::{
-        BackupScope, Dispatcher, NoInput, PhpSource, PluginsActivate, PluginsDeactivate,
-        PluginsList, PluginsListOutput, PluginsUpdate, RESTORE_BEGINS, Registry, SiteBackup,
-        SiteBackupInput, SiteCheck, SiteRestore, SiteRestoreInput, SystemInfo, SystemInfoOutput,
-        ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate,
+        BackupScope, CronRun, CronRunOutput, CronStatus, CronStatusOutput, Dispatcher, ErrorLog,
+        NoInput, PhpSource, PluginsActivate, PluginsDeactivate, PluginsList, PluginsListOutput,
+        PluginsPutBack, PluginsUpdate, RESTORE_BEGINS, Registration, Registry, SiteBackup,
+        SiteBackupInput, SiteCheck, SiteHealth, SiteHealthOutput, SiteRestore, SiteRestoreInput,
+        SystemInfo, SystemInfoOutput, ThemeState, ThemesActivate, ThemesList, ThemesListOutput,
+        ThemesPutBack, ThemesUpdate, WordpressUpdate,
     },
 };
 use wpkeep_infra::{
@@ -172,6 +175,8 @@ async fn real_server_recognizes_a_network() {
     assert_eq!(info["multisite"], true);
     // A new site has not looked for updates yet.
     assert_eq!(info["wordpress_update"], json!(null));
+    assert_eq!(info["wordpress_small_update"], json!(null));
+    assert_eq!(info["wordpress_updates_itself"], "small");
 }
 
 #[tokio::test]
@@ -632,7 +637,11 @@ async fn real_server_updates_plugins_and_themes() {
             .0
             .run(&SystemInfo::ID, json!({}), &context(LIMIT))
             .await;
-        assert_eq!(info.unwrap()["wordpress_update"], "7.0.9");
+        let info = info.unwrap();
+        assert_eq!(info["wordpress_update"], "7.0.9");
+        assert_eq!(info["wordpress_small_update"], "7.0.9");
+        // WordPress switches that on for a new site, but not for a network.
+        assert_eq!(info["wordpress_updates_itself"], "all");
         let update = |name: &str, from: &str, to: &str| {
             let file = format!("{name}/{name}.php");
             json!({ "name": file, "from": from, "to": to })
@@ -647,6 +656,16 @@ async fn real_server_updates_plugins_and_themes() {
         let old = ("1.0".to_owned(), Some("2.0".to_owned()));
         let new = ("2.0".to_owned(), None);
         assert_eq!(version(&site, "good").await, old);
+
+        let copies = tempfile::tempdir().unwrap();
+        let copy = copies.path().join(user);
+        let code = RecoveryCode::random().text();
+        let file = backup_file(&copy, &code).await;
+        let account = client(user, &folder).await;
+        back_up(&account, BackupScope::Content, file.clone())
+            .await
+            .unwrap();
+        file.finish().await.unwrap();
 
         // Only the versions that the user saw.
         for input in [
@@ -728,7 +747,66 @@ async fn real_server_updates_plugins_and_themes() {
         assert_eq!(version(&site, "breaks").await, new);
         let problem = site.problem().await.unwrap();
         assert!(problem.contains("missing_in_new_version()"), "{problem}");
-        site.off(&["breaks/breaks.php"], false).await.unwrap();
+
+        // The old versions come back from the backup.
+        let put_back = async |operation: OperationId, name: &str, version: &str| {
+            let folder = if operation == PluginsPutBack::ID {
+                "plugins"
+            } else {
+                "themes"
+            };
+            let item = name.split('/').next().unwrap();
+            let code = RecoveryCode::parse(&code).unwrap();
+            let mut context = context(LIMIT);
+            context.restore = Some(Arc::new(BackupContent::open_one(&copy, code, folder, item)));
+            let input = json!({ "name": name, "version": version });
+            site.0.run(&operation, input, &context).await
+        };
+        put_back(PluginsPutBack::ID, "breaks/breaks.php", "1.0")
+            .await
+            .unwrap();
+        // WordPress offers the update again once it next asks for updates.
+        assert_eq!(version(&site, "breaks").await.0, old.0);
+        assert_eq!(site.problem().await, None);
+        put_back(ThemesPutBack::ID, "look", "1.0").await.unwrap();
+        let error = put_back(PluginsPutBack::ID, "gone/gone.php", "1.0")
+            .await
+            .unwrap_err();
+        assert_eq!(error.effect, Effect::None);
+        assert!(error.message.contains("doesn't have it"), "{error:?}");
+        let left = Command::tool("find")
+            .value("", &format!("{folder}/wp-content"))
+            .unwrap()
+            .option("-name")
+            .option(".wpkeep-*");
+        assert_eq!(as_root(left).await, "");
+
+        // WordPress itself.
+        let version = async |site: &Changing| {
+            let context = context(LIMIT);
+            let info = site.0.run(&SystemInfo::ID, json!({}), &context).await;
+            info.unwrap()["wordpress_version"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let wordpress =
+            |from: &str, to: &str| site.run::<WordpressUpdate>(json!({ "from": from, "to": to }));
+        for (from, to) in [("6.9", "7.0.9"), ("7.0", "7.0.5")] {
+            let error = wordpress(from, to).await.unwrap_err();
+            assert_eq!(
+                (error.code, error.effect),
+                (ErrorCode::InvalidInput, Effect::None)
+            );
+        }
+        let error = wordpress("7.0", "7.9").await.unwrap_err();
+        assert_eq!(error.effect, Effect::None, "{}", error.message);
+        assert!(error.message.contains("newer PHP"), "{}", error.message);
+        assert_eq!(version(&site).await, "7.0");
+
+        // The database comes along too, or this would fail.
+        wordpress("7.0", "7.0.9").await.unwrap();
+        assert_eq!(version(&site).await, "7.0.9");
         assert_eq!(site.problem().await, None);
     };
     tokio::join!(test("site"), test("root"));
@@ -1072,4 +1150,141 @@ async fn real_server_finishes_a_restore_without_a_connection() {
     });
     assert!(finished.await.is_ok());
     compare("same", site);
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_lists_overdue_tasks() {
+    for (folder, disabled, address) in [
+        (TRICKY, false, "https://tricky.test"),
+        ("/home/site/late", true, "https://late.test/wp"),
+    ] {
+        let session = open(&client("site", folder).await).await.unwrap();
+        let status = session
+            .run(&CronStatus::ID, json!({}), &context(LIMIT))
+            .await
+            .unwrap();
+        let status: CronStatusOutput = serde_json::from_value(status).unwrap();
+        assert_eq!(status.disabled, Some(disabled));
+        assert_eq!(status.address.as_deref(), Some(address));
+        // WordPress plans some tasks of its own.
+        assert!(status.scheduled > status.overdue);
+        let late = status
+            .overdue_tasks
+            .iter()
+            .filter(|task| task.hook == "wpkeep_late");
+        assert_eq!(late.count(), usize::from(disabled));
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_runs_overdue_tasks() {
+    let session = open(&client("site", "/home/site/cron").await)
+        .await
+        .unwrap();
+    let run = async || {
+        session
+            .run(&CronRun::ID, json!({}), &context(LIMIT))
+            .await
+            .map(|answer| serde_json::from_value::<CronRunOutput>(answer).unwrap())
+    };
+    let late = async || {
+        let status = session
+            .run(&CronStatus::ID, json!({}), &context(LIMIT))
+            .await
+            .unwrap();
+        let status: CronStatusOutput = serde_json::from_value(status).unwrap();
+        let tasks = status.overdue_tasks.iter().map(|task| task.hook.clone());
+        tasks
+            .filter(|hook| hook.starts_with("wpkeep_"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        late().await,
+        ["wpkeep_first", "wpkeep_crash", "wpkeep_last"]
+    );
+    // Reading didn't start the tasks or set WordPress's lock.
+    let first = run().await.unwrap_err();
+    if first.code == ErrorCode::Unsupported {
+        // The server with the older WP-CLI. Nothing ran.
+        assert_eq!(late().await.len(), 3);
+        return;
+    }
+    assert_eq!(first.effect, Effect::Partial, "{first:?}");
+    assert!(first.message.contains("missing_in_task()"), "{first:?}");
+    assert_eq!(late().await, ["wpkeep_last"]);
+    // The crashed run left WordPress's lock behind.
+    assert_eq!(run().await, Ok(CronRunOutput::Locked));
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert_eq!(run().await, Ok(CronRunOutput::Ran));
+    assert_eq!(late().await, Vec::<String>::new());
+}
+
+/// Everything that the database of this site holds.
+async fn stored(database: &'static str) -> String {
+    let dump = Command::tool("mysqldump")
+        .option("--skip-dump-date")
+        .option("--skip-extended-insert")
+        .option(database);
+    let text = as_root(dump).await;
+    assert!(text.contains("users_can_register"));
+    text
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_reads_health_and_changes_nothing() {
+    const UNWELL: &str = "/home/site/unwell";
+    let before = stored("unwell").await;
+    for user in ["site", "root"] {
+        let session = open(&client(user, UNWELL).await).await.unwrap();
+        let read = async |operation: OperationId| {
+            let answer = session.run(&operation, json!({}), &context(LIMIT)).await;
+            answer.unwrap()
+        };
+        let settings = read(SiteHealth::ID).await;
+        assert!(!settings.to_string().contains(password().as_str()));
+        let settings: SiteHealthOutput = serde_json::from_value(settings).unwrap();
+        assert_eq!(settings.error_log, Some(ErrorLog::Usual));
+        let info: SystemInfoOutput = serde_json::from_value(read(SystemInfo::ID).await).unwrap();
+        let tasks: CronStatusOutput = serde_json::from_value(read(CronStatus::ID).await).unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        let known = Known {
+            environment: Environment::Production,
+            info: Some(&info),
+            settings: Some(&settings),
+            tasks: Some((&tasks, now)),
+        };
+        let report = examine(known, now);
+        assert!(report.unknown.is_empty(), "{:?}", report.unknown);
+        let found: Vec<_> = report.findings.iter().map(Finding::check).collect();
+        let mut expected = vec![Check::ErrorsShown, Check::OpenRegistration, Check::Https];
+        // One of the two test servers has PHP 7.4.
+        if info.php_version.starts_with("7.") {
+            expected.push(Check::PhpSupport);
+        }
+        expected.extend([Check::LateTasks, Check::HiddenFromSearch]);
+        assert_eq!(found, expected);
+    }
+    assert!(before == stored("unwell").await, "reading changed the site");
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_reads_the_health_of_ordinary_and_noisy_sites() {
+    for (user, folder) in [("site", TRICKY), ("other", NETWORK)] {
+        let session = open(&client(user, folder).await).await.unwrap();
+        let settings = session
+            .run(&SiteHealth::ID, json!({}), &context(LIMIT))
+            .await
+            .unwrap();
+        let settings: SiteHealthOutput = serde_json::from_value(settings).unwrap();
+        assert_eq!(settings.errors_shown, Some(false), "{folder}");
+        assert_eq!(settings.error_log, Some(ErrorLog::Off));
+        assert_eq!(settings.registration, Some(Registration::Closed));
+        assert_eq!(settings.hidden_from_search, Some(false));
+        assert!(settings.home.unwrap().starts_with("https://"));
+        assert!(settings.address.unwrap().starts_with("https://"));
+    }
 }

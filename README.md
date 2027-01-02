@@ -39,16 +39,20 @@ These are the goals that we build towards, and not all of them are finished. The
 | | SSH | SFTP | WPKeep Agent |
 |---|---|---|---|
 | Show versions, plugins, themes and known updates | Yes | No | Yes |
-| Update plugins and themes, on several sites at once | Yes | No | Not yet |
+| Update WordPress, plugins and themes, on several sites at once | Yes | No | Not yet |
+| Install updates by itself, daily or weekly, on the sites you choose | Yes | No | Not yet |
 | Switch plugins on and off, and change the theme | Yes | No | Not yet |
 | Back up and restore a site | Yes | Not yet | Not yet |
+| Show WordPress's overdue scheduled tasks | Yes | No | Not yet |
 | Browse, upload, download, edit, rename and delete files | No | Yes | No |
 
-A site can use several of these together. WPKeep also checks whether each website is up while WPKeep is open, without logging in.
+A site can use several of these together. Without logging in, WPKeep also checks whether each website is up, and can ask WordPress to run its overdue tasks.
 
-WordPress core updates and database tools aren't available yet.
+Whatever WPKeep does by itself happens only while it is open. Automatic updates, scheduled backups and running tasks automatically are off until you switch them on.
 
-- **SSH** needs WP-CLI 2.10 or newer on the server, and an account that can run commands.
+Database tools aren't available yet.
+
+- **SSH** needs WP-CLI 2.10 or newer on the server, and an account that can run commands. WPKeep looks for WP-CLI and the site's folder by itself.
 - **SFTP** needs no commands on the server. WPKeep keeps what it replaces or deletes for 30 days, so you can put it back. It asks first if a change is too large for that. With a `root` login, it only shows and downloads files.
 - **The WPKeep Agent** is a small PHP program for sites without SSH. WPKeep can put it on a site over SSH or SFTP, or you upload it yourself. It needs HTTPS, PHP 7.4 and WordPress 6.0 or newer.
 

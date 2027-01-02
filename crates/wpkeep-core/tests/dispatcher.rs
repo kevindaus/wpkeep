@@ -9,14 +9,15 @@ use tokio::time::{Instant, sleep};
 use wpkeep_core::{
     connections::{ConnectionManager, Services, SiteDetails},
     contracts::{
-        Adapter, AdapterKind, CapabilityId, CapabilityService, CapabilityState, Connection,
-        ConnectionExt, CredentialKind, Effect, Environment, ErrorCode, ExecuteOptions, Operation,
-        OperationId, OperationRun, ProfileId, RetryPolicy, Risk, RunState, RunStore, SecretBytes,
-        SiteId, Validate, WpKeepError,
+        Adapter, AdapterKind, CapabilityId, CapabilityService, CapabilityState, ConfirmationToken,
+        Connection, ConnectionExt, CredentialKind, Effect, Environment, ErrorCode, ExecuteOptions,
+        Operation, OperationId, OperationRun, ProfileId, RetryPolicy, Risk, RunState, RunStore,
+        SecretBytes, SiteId, Validate, WpKeepError,
     },
     operations::{
-        Dispatcher, FilePath, FilesList, FilesUpload, FilesUploadInput, NoInput, PluginsList,
-        Registry, RegistryError, SiteConnection, SystemInfo,
+        Agreement, Beside, CronRun, CronRunOutput, Dispatcher, FilePath, FilesList, FilesUpload,
+        FilesUploadInput, NoInput, PluginsList, Registry, RegistryError, SiteConnection,
+        SystemInfo,
     },
 };
 use wpkeep_testkit::{FakeAdapter, FakeAuthentication, FakeStore};
@@ -74,6 +75,7 @@ impl World {
                     (SystemInfo::ID, info(php)),
                     (PluginsList::ID, json!({ "plugins": [] })),
                     (Update::ID, json!({})),
+                    (CronRun::ID, json!("ran")),
                     (
                         FilesUpload::ID,
                         json!({ "hash": "0".repeat(64), "old": null }),
@@ -552,4 +554,150 @@ async fn a_folder_that_may_not_be_opened_does_not_block_the_others() {
     let error = list().await.result.unwrap_err();
     assert_eq!(error.code, ErrorCode::PermissionDenied);
     assert!(list().await.result.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn work_that_holds_a_site_keeps_every_other_change_out() {
+    let world = World::new(Environment::Production).await;
+    let connection = world.dispatcher.connection(world.site).unwrap();
+    let change = async |hold| {
+        let input = UpdateInput {
+            plugin: "a".to_owned(),
+        };
+        let value = serde_json::to_value(&input).unwrap();
+        let options = ExecuteOptions {
+            confirmation: Some(
+                world
+                    .dispatcher
+                    .confirm(world.site, &Update::ID, value)
+                    .unwrap(),
+            ),
+            hold,
+            ..ExecuteOptions::default()
+        };
+        let outcome = connection.execute::<Update>(input, options).await;
+        outcome.result.map_err(|error| error.code)
+    };
+    let hold = world.dispatcher.hold(world.site).unwrap();
+    assert!(world.dispatcher.hold(world.site).is_err());
+    assert_eq!(change(None).await.unwrap_err(), ErrorCode::PolicyBlocked);
+    assert!(change(Some(hold.id())).await.is_ok());
+    let read = connection.execute::<SystemInfo>(NoInput {}, ExecuteOptions::default());
+    assert!(read.await.result.is_ok());
+
+    let old = hold.id();
+    drop(hold);
+    assert!(change(None).await.is_ok());
+    let _next = world.dispatcher.hold(world.site).unwrap();
+    assert!(change(Some(old)).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn work_beside_the_connections_follows_the_same_rules() {
+    let world = World::new(Environment::Production).await;
+    let run = async |token: Option<&ConfirmationToken>| {
+        let work = async {
+            sleep(Duration::from_secs(5)).await;
+            Ok(Beside::Done(CronRunOutput::Asked))
+        };
+        world
+            .dispatcher
+            .run_beside::<CronRun>(world.site, Agreement::Now(token), work)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.code)
+    };
+    let agree = || {
+        let confirm = world
+            .dispatcher
+            .confirm(world.site, &CronRun::ID, json!({}));
+        confirm.unwrap()
+    };
+    assert_eq!(run(None).await, Err(ErrorCode::ConfirmationRequired));
+    assert!(world.store.recent_runs(1).await.unwrap().is_empty());
+
+    let token = agree();
+    assert_eq!(run(Some(&token)).await, Ok(()));
+    assert_eq!(world.last_run().await.operation, CronRun::ID);
+    assert_eq!(world.last_run().await.state, RunState::Succeeded);
+    // It works once.
+    assert_eq!(
+        run(Some(&token)).await,
+        Err(ErrorCode::ConfirmationRequired)
+    );
+
+    // A change keeps it away, and doesn't use up the user's agreement.
+    world.dispatcher.refresh(world.site).await.unwrap();
+    world.ssh.set_delay(Duration::from_secs(10));
+    let token = agree();
+    let site = world.connection();
+    let change = site.execute::<Update>(update("a"), world.agree("a"));
+    let meanwhile = async {
+        sleep(Duration::from_secs(1)).await;
+        run(Some(&token)).await
+    };
+    let (changed, refused) = tokio::join!(change, meanwhile);
+    assert!(changed.result.is_ok());
+    assert_eq!(refused, Err(ErrorCode::PolicyBlocked));
+    assert_eq!(run(Some(&token)).await, Ok(()));
+
+    // What the user agreed to once keeps away too, and leaves no record.
+    let unattended = async || {
+        world
+            .dispatcher
+            .run_beside::<CronRun>(world.site, Agreement::Standing, async {
+                Ok(Beside::Done(CronRunOutput::Asked))
+            })
+            .await
+    };
+    let change = site.execute::<Update>(update("a"), world.agree("a"));
+    let meanwhile = async {
+        sleep(Duration::from_secs(1)).await;
+        unattended().await.map_err(|error| error.code)
+    };
+    let (_, refused) = tokio::join!(change, meanwhile);
+    assert_eq!(refused, Err(ErrorCode::PolicyBlocked));
+    let before = world.store.recent_runs(100).await.unwrap().len();
+    unattended().await.unwrap();
+    assert_eq!(world.store.recent_runs(100).await.unwrap().len(), before);
+
+    // Nobody has to wait for a read.
+    let token = agree();
+    let read = site.execute::<SystemInfo>(NoInput {}, ExecuteOptions::default());
+    let (read, ran) = tokio::join!(read, run(Some(&token)));
+    assert!(read.result.is_ok() && ran.is_ok());
+
+    // Work that holds the site keeps it away too.
+    let hold = world.dispatcher.hold(world.site).unwrap();
+    let token = agree();
+    assert_eq!(run(Some(&token)).await, Err(ErrorCode::PolicyBlocked));
+    drop(hold);
+    assert_eq!(run(Some(&token)).await, Ok(()));
+
+    world.manager.set_paused(world.site, true).await.unwrap();
+    assert_eq!(run(None).await, Err(ErrorCode::PolicyBlocked));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_helps_when_work_beside_it_finds_no_way_in() {
+    let world = World::new(Environment::Production).await;
+    let run = async || {
+        let work = async {
+            let refused = WpKeepError::harmless(ErrorCode::RequestRejected, "Refused.");
+            Ok(Beside::NoWayIn(refused))
+        };
+        world
+            .dispatcher
+            .run_beside::<CronRun>(world.site, Agreement::Standing, work)
+            .await
+    };
+    assert_eq!(run().await, Ok(CronRunOutput::Ran));
+    let old = WpKeepError::harmless(ErrorCode::WpCliFailed, "Too old.");
+    world.ssh.fail_next_run(old.clone());
+    world.agent.fail_next_run(old);
+    assert_eq!(run().await.unwrap_err().message, "Refused. Too old.");
+    // The agent would do it too, but a crash isn't repeated elsewhere.
+    let crash = WpKeepError::new(ErrorCode::WordpressError, Effect::Partial, "It crashed.");
+    world.ssh.fail_next_run(crash);
+    assert_eq!(run().await.unwrap_err().message, "It crashed.");
 }

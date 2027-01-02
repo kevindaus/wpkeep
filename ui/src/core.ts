@@ -10,6 +10,10 @@ import type { BackupSettings } from "./generated/BackupSettings";
 import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
 import type { ChosenFileView } from "./generated/ChosenFileView";
+import type { CronSettings } from "./generated/CronSettings";
+import type { CronSettingsView } from "./generated/CronSettingsView";
+import type { CronStatusOutput } from "./generated/CronStatusOutput";
+import type { CronView } from "./generated/CronView";
 import type { CredentialKind } from "./generated/CredentialKind";
 import type { ErrorView } from "./generated/ErrorView";
 import type { FileSaved } from "./generated/FileSaved";
@@ -35,12 +39,17 @@ import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
 import type { RestoreView } from "./generated/RestoreView";
 import type { SiteBackupView } from "./generated/SiteBackupView";
+import type { SiteUpdatesView } from "./generated/SiteUpdatesView";
 import type { SiteView } from "./generated/SiteView";
 import type { SiteCheckOutput } from "./generated/SiteCheckOutput";
 import type { SoftwareView } from "./generated/SoftwareView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { ThemesListOutput } from "./generated/ThemesListOutput";
 import type { TransferView } from "./generated/TransferView";
+import type { UpdateItem } from "./generated/UpdateItem";
+import type { UpdateRunView } from "./generated/UpdateRunView";
+import type { UpdateSettings } from "./generated/UpdateSettings";
+import type { UpdateSettingsView } from "./generated/UpdateSettingsView";
 import type { UpdateView } from "./generated/UpdateView";
 import type { UptimeView } from "./generated/UptimeView";
 import type { VaultView } from "./generated/VaultView";
@@ -206,6 +215,44 @@ export const onFilesAbove = (listener: (above: boolean) => void) => {
 export const softwareList = () => invoke<SoftwareView[]>("software_list");
 export const operationCancel = (request: string) => invoke<void>("operation_cancel", { request });
 
+/** Installs these updates one after the other, with one backup before. Only call
+ * this once the user has agreed to them. */
+export const siteUpdatesStart = (site: string, items: UpdateItem[]) =>
+  invoke<void>("site_updates_start", { site, items });
+export const siteUpdatesList = () => invoke<UpdateRunView[]>("site_updates_list");
+/** Answers once they have ended. */
+export const siteUpdatesWait = (site: string) =>
+  invoke<UpdateRunView>("site_updates_wait", { site });
+/** An update that has begun still finishes. */
+export const siteUpdatesStop = (site: string) => invoke<void>("site_updates_stop", { site });
+export const onSiteUpdatesChanged = (listener: () => void) =>
+  listen("update-runs-changed", listener);
+
+/** Which sites WPKeep updates by itself, and which of them need a look. */
+export const autoUpdatesOverview = () => invoke<SiteUpdatesView[]>("auto_updates_overview");
+/** Without a site, the settings of all sites that have none of their own. */
+export const autoUpdatesSettings = (site?: string) =>
+  invoke<UpdateSettingsView>("auto_updates_settings", { site });
+/** From then on, exactly these sites are updated. Only call this once the user
+ * has agreed to them. */
+export const autoUpdatesSave = (settings: UpdateSettings, sites: string[]) =>
+  invoke<void>("auto_updates_save", { settings, sites });
+/** Without settings, the site uses those for all sites. */
+export const autoUpdatesSaveSite = (
+  site: string,
+  settings: UpdateSettings | null,
+  covered: boolean,
+) => invoke<void>("auto_updates_save_site", { site, settings, covered });
+/** After the user has looked at a site that an update may have broken. */
+export const autoUpdatesContinue = (site: string) =>
+  invoke<void>("auto_updates_continue", { site });
+/** The newest first, with the ones that the user started. */
+export const autoUpdatesHistory = (site: string) =>
+  invoke<UpdateRunView[]>("auto_updates_history", { site });
+/** A run ended, or a setting changed. */
+export const onAutoUpdatesChanged = (listener: () => void) =>
+  listen("auto-updates-changed", listener);
+
 /** Whether each website is up, as far as WPKeep has checked. */
 export const uptimeList = () => invoke<UptimeView[]>("uptime_list");
 /** Answers once the website was checked. The list then has the result. */
@@ -213,6 +260,26 @@ export const uptimeCheck = (site: string) => invoke<void>("uptime_check", { site
 /** Checks a site a few seconds after its code changed. Nothing if it is paused. */
 export const uptimeCheckChange = (site: string) =>
   invoke<UptimeView | null>("uptime_check_change", { site });
+
+/** Which of WordPress's own tasks are overdue. Runs none of them. */
+export const cronStatus = (site: string) =>
+  read<CronStatusOutput>("cron.status", site, crypto.randomUUID());
+/** How WPKeep last asked the site to run its tasks. */
+export const cronLast = (site: string) => invoke<CronView | null>("cron_last", { site });
+/** Runs what is overdue. Only call this once the user has agreed to it. */
+export async function cronRun(site: string): Promise<CronView> {
+  const operation = "cron.run";
+  const confirmation = await invoke<string>("operation_confirm", { site, operation, input: {} });
+  return invoke<CronView>("cron_run", { site, confirmation });
+}
+/** For all live sites, if no site is given. */
+export const cronSettings = (site?: string) =>
+  invoke<CronSettingsView>("cron_settings", { site });
+/** Without settings, the site uses those for all live sites. */
+export const cronSettingsSave = (site: string | undefined, settings: CronSettings | null) =>
+  invoke<void>("cron_settings_save", { site, settings });
+/** What makes the server itself run the tasks. */
+export const cronServerLine = (site: string) => invoke<string>("cron_server_line", { site });
 
 /** The newest first. */
 export const backupList = (site: string) => invoke<BackupView[]>("backup_list", { site });
@@ -262,6 +329,7 @@ export const onBackupsChanged = (listener: () => void) => listen("backups-change
 
 /** Also when one was deleted or settings changed, but not for progress. */
 export const onBackupEnded = (listener: () => void) => listen("backup-ended", listener);
+export const onCronChanged = (listener: () => void) => listen("cron-changed", listener);
 export const onUptimeChanged = (listener: () => void) => listen("uptime-changed", listener);
 
 export const updateCheck = () => invoke<UpdateView | null>("update_check");

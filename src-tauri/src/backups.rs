@@ -20,19 +20,19 @@ use wpkeep_core::{
         Result, SiteId, Validate, WpKeepError,
     },
     operations::{
-        BackupSchedule, BackupSettings, Dispatcher, NoInput, PluginsList, SiteBackup,
+        BackupSchedule, BackupScope, BackupSettings, Dispatcher, NoInput, PluginsList, SiteBackup,
         SiteBackupInput, SystemInfo,
     },
 };
 use wpkeep_infra::{
-    BackupAbout, BackupContents, BackupFile, BackupRecord, BackupState, Database,
+    BackupAbout, BackupContent, BackupContents, BackupFile, BackupRecord, BackupState, Database,
     EncryptedCredentials, RecoveryCode, SavedBackupSettings, StartedBy, about_backup, check_backup,
     free_space, not_a_code, remove_backup_file, save_backup_as_zip,
 };
 use wpkeep_ssh::SshSettings;
 
 use crate::{
-    backup_schedule::is_due,
+    backup_schedule::{Attempt, is_due},
     views::{
         BackupProgress, BackupSettingsView, BackupStage, BackupView, RecoveryCodeView,
         SiteBackupView,
@@ -137,8 +137,62 @@ impl Backups {
         if self.is_restoring(site) {
             return Err(refused("WPKeep is restoring this site."));
         }
+        if self.dispatcher.is_held(site) {
+            return Err(refused("WPKeep is updating this site."));
+        }
         let saved = self.settings_for(site).await?;
         self.start_with(site, by, saved).await
+    }
+
+    /// One for all updates of a run, which has the site to itself. Nothing if
+    /// the user turned backups before updates off.
+    pub async fn start_for_updates(self: &Arc<Self>, site: SiteId) -> Result<Option<BackupId>> {
+        let saved = self.settings_for(site).await?;
+        if !saved.settings.before_update {
+            return Ok(None);
+        }
+        self.start_with(site, StartedBy::Update, saved)
+            .await
+            .map(Some)
+    }
+
+    /// One plugin or theme as a finished backup has it. `folder` is `plugins`
+    /// or `themes`.
+    pub(crate) async fn one_of(
+        &self,
+        id: BackupId,
+        folder: &'static str,
+        item: &str,
+    ) -> Result<BackupContent> {
+        let backup = self.finished(id).await?;
+        if backup.state != BackupState::Complete {
+            return Err(refused("The backup isn't complete."));
+        }
+        let code = || async { Ok::<_, WpKeepError>(self.credentials.recovery_code().await?.code) };
+        let copied = about_backup(&backup.file, code().await?).await?.copied;
+        if copied.scope == BackupScope::Database {
+            return Err(refused("The backup has only the database."));
+        }
+        let place = format!("{folder}/{item}");
+        if copied
+            .leave_out
+            .iter()
+            .any(|pattern| may_match_in(pattern, &place))
+        {
+            return Err(refused("The backup settings leave out a part of it."));
+        }
+        Ok(BackupContent::open_one(
+            &backup.file,
+            code().await?,
+            folder,
+            item,
+        ))
+    }
+
+    /// Whether a backup or a restore of this site waits or runs.
+    #[must_use]
+    pub fn is_busy(&self, site: SiteId) -> bool {
+        self.is_restoring(site) || self.running().values().any(|one| one.site == site)
     }
 
     async fn start_with(
@@ -371,9 +425,12 @@ impl Backups {
             return Ok(());
         }
         let backups = self.database.all_backups().await?;
-        let mut attempts = HashMap::<SiteId, Vec<&BackupRecord>>::new();
+        let mut attempts = HashMap::<SiteId, Vec<Attempt>>::new();
         for backup in &backups {
-            attempts.entry(backup.site_id).or_default().push(backup);
+            attempts
+                .entry(backup.site_id)
+                .or_default()
+                .push(backup.into());
         }
         let mut due = Vec::new();
         for snapshot in self.connections.sites() {
@@ -387,23 +444,15 @@ impl Backups {
             let so_far = attempts.get(&site).map_or(&[][..], Vec::as_slice);
             if !snapshot.site.paused
                 && !self.is_restoring(site)
+                && !self.dispatcher.is_held(site)
                 && can_be_copied
                 && is_due(saved.settings.schedule, saved.scheduled_at, so_far, now)
             {
                 due.push(site);
             }
         }
-        if due.is_empty() || !self.vault_may_answer() {
+        if due.is_empty() || !self.may_start_alone().await? {
             return Ok(());
-        }
-        match self.credentials.recovery_code().await {
-            // Without a saved code, nobody could open the backups.
-            Ok(code) if !code.is_saved => return Ok(()),
-            Ok(_) => {}
-            Err(error) => {
-                *self.vault_refused() = Some(Instant::now());
-                return Err(error);
-            }
         }
         for site in due {
             let server = self.server(site);
@@ -424,6 +473,41 @@ impl Backups {
             }
         }
         Ok(())
+    }
+
+    /// Whether work can start that nobody watches: the vault is open, and the
+    /// user has the code that opens the backups.
+    pub(crate) async fn may_start_alone(&self) -> Result<bool> {
+        if !self.vault_may_answer() {
+            return Ok(false);
+        }
+        self.credentials
+            .recovery_code()
+            .await
+            .map(|code| code.is_saved)
+            .inspect_err(|_| *self.vault_refused() = Some(Instant::now()))
+    }
+
+    /// Whether a backup runs on this server, or waits for it.
+    pub(crate) fn uses_server(&self, server: &str) -> bool {
+        self.running().values().any(|one| one.server == server)
+    }
+
+    /// The sites whose updates make a backup with the plugins and themes in it.
+    pub(crate) async fn can_put_back(&self) -> Result<HashMap<SiteId, bool>> {
+        let settings = self.database.backup_settings().await?;
+        let usual = SavedBackupSettings::default();
+        let shared = settings.get(&None).unwrap_or(&usual);
+        let can = |site: SiteId| {
+            let BackupSettings {
+                scope,
+                before_update,
+                ..
+            } = settings.get(&Some(site)).unwrap_or(shared).settings;
+            (site, before_update && scope != BackupScope::Database)
+        };
+        let sites = self.connections.sites();
+        Ok(sites.iter().map(|one| can(one.site.id)).collect())
     }
 
     pub fn vault_unlocked(&self) {
@@ -726,7 +810,7 @@ impl Backups {
     }
 
     /// The server's name, or something else that no other site shares.
-    fn server(&self, site: SiteId) -> String {
+    pub(crate) fn server(&self, site: SiteId) -> String {
         self.connections
             .site(site)
             .ok()
@@ -815,6 +899,22 @@ fn plain_name(name: &str) -> String {
 
 fn refused(message: &str) -> WpKeepError {
     WpKeepError::harmless(ErrorCode::InvalidInput, message)
+}
+
+/// Whether a pattern of what a backup leaves out can mean `place` or something
+/// in it. Says yes if in doubt.
+fn may_match_in(pattern: &str, place: &str) -> bool {
+    let start = pattern.split('*').next().unwrap_or_default();
+    let has_star = start.len() < pattern.len();
+    let is_in = |outer: &str, inner: &str| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    is_in(place, start)
+        || is_in(start, place)
+        || (has_star && place.starts_with(start))
+        || (has_star && start.starts_with(place))
 }
 
 #[cfg(test)]
