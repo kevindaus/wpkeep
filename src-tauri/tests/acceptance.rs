@@ -2,15 +2,7 @@
 //! Only the vault and the two connections are fakes.
 #![allow(clippy::unwrap_used)]
 
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use jiff::{ToSpan, ZonedDateTime};
 use serde_json::json;
@@ -31,8 +23,8 @@ use wpkeep_core::{
         FileChange, OldFiles, Operation, ProfileId, SecretBytes, SiteId, VaultStatus,
     },
     operations::{
-        BackupSchedule, BackupScope, BackupSettings, PluginsDeactivate, PluginsList, PluginsUpdate,
-        SiteBackup, SiteCheck, SiteRestore, SystemInfo, ThemesList,
+        BackupSchedule, BackupScope, BackupSettings, PluginsDeactivate, PluginsList,
+        PluginsPutBack, PluginsUpdate, SiteBackup, SiteCheck, SiteRestore, SystemInfo, ThemesList,
     },
 };
 use wpkeep_infra::{BackupState, StartedBy};
@@ -67,6 +59,7 @@ impl Computer {
                 (SiteCheck::ID, json!({ "problem": "It broke." })),
                 (PluginsDeactivate::ID, json!({ "before": ["a/a.php"] })),
                 (PluginsUpdate::ID, json!({})),
+                (PluginsPutBack::ID, json!({})),
                 (SiteBackup::ID, json!({ "changed_files": 2 })),
                 (SiteRestore::ID, json!({})),
             ];
@@ -80,8 +73,7 @@ impl Computer {
                         BackupPart::Database,
                         format!("{SECRET_MARKER}-row").into_bytes(),
                     ),
-                    // An archive with nothing in it.
-                    (files, vec![0; 1024]),
+                    (files, files_with_a_plugin()),
                 ])
         };
         Self {
@@ -443,7 +435,7 @@ async fn a_backup_is_encrypted_checked_and_can_be_exported_and_deleted() {
     let id = app.start_backup(site, StartedBy::Hand).await.unwrap();
     let done = ended(&app, site).await;
     assert_eq!((done.id, done.state), (id, BackupState::Complete));
-    assert_eq!((done.files, done.changed_files), (0, 2));
+    assert_eq!((done.files, done.changed_files), (1, 2));
     assert_eq!(done.wordpress_version.as_deref(), Some("7.0"));
     assert_eq!(done.plugins, Some(1));
     assert!(done.size > 0 && done.ended_at.is_some() && !done.is_missing);
@@ -835,23 +827,31 @@ async fn nothing_is_restored_without_a_fresh_backup_or_after_a_cancel() {
     assert_eq!(restores(), 0);
 }
 
-/// A home page that works. With `breaks`, the site has a problem from the next
-/// visit on, which is the one before the updates.
-async fn home_page(site: FakeAdapter, breaks: Arc<AtomicBool>) -> String {
+/// A home page that works.
+async fn home_page() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let _ = stream.read(&mut [0; 4096]).await;
-            if breaks.load(Ordering::SeqCst) {
-                site.set_answer(SiteCheck::ID, json!({ "problem": "It broke." }));
-            }
             let page = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nHello";
             let _ = stream.write_all(page).await;
         }
     });
     address
+}
+
+/// An archive of `wp-content` with one plugin.
+fn files_with_a_plugin() -> Vec<u8> {
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(3);
+    header.set_mode(0o644);
+    archive
+        .append_data(&mut header, "./plugins/a/a.php", &b"old"[..])
+        .unwrap();
+    archive.into_inner().unwrap()
 }
 
 fn updates(names: &[&str]) -> Vec<UpdateItem> {
@@ -872,10 +872,9 @@ async fn several_updates_share_one_backup_and_end_at_a_broken_site() {
     let computer = Computer::new();
     let app = computer.start().await;
     let (site, _) = add(&app, "a", &computer.ssh).await;
-    let breaks = Arc::new(AtomicBool::new(false));
     let details = SiteDetails {
         name: "a".to_owned(),
-        url: home_page(computer.ssh.clone(), breaks.clone()).await,
+        url: home_page().await,
         environment: Environment::Production,
         linked_site: None,
         category: None,
@@ -915,19 +914,33 @@ async fn several_updates_share_one_backup_and_end_at_a_broken_site() {
     // The lists know what is there now.
     assert!(app.software().await.unwrap()[0].plugins.is_some());
 
-    // The first update breaks the site, so the second never starts.
-    breaks.store(true, Ordering::SeqCst);
-    app.start_updates(site, updates(&["a", "b"])).unwrap();
-    let run = app.updates.wait(site).await.unwrap();
-    assert_eq!(run.stage, UpdateRunStage::Failed);
-    assert!(run.problem.unwrap().contains("since the update of a"));
-    let states: Vec<_> = run.items.iter().map(|item| item.state).collect();
-    assert_eq!(states, [UpdateState::Done, UpdateState::NotStarted]);
-    assert_eq!(updated(), 3);
-    breaks.store(false, Ordering::SeqCst);
-    computer
-        .ssh
-        .set_answer(SiteCheck::ID, json!({ "problem": null }));
+    // An update breaks the site, so the next one never starts. Only the first
+    // is in the backup.
+    let check = |problem: serde_json::Value| (SiteCheck::ID, json!({ "problem": problem }));
+    for (name, state, says) in [
+        ("a", UpdateState::PutBack, "the site works again"),
+        ("b", UpdateState::Done, "The backup doesn't have it."),
+    ] {
+        let (operation, broken) = check(json!("It broke."));
+        computer
+            .ssh
+            .set_answer_after(PluginsUpdate::ID, operation, broken);
+        let (operation, works) = check(json!(null));
+        computer
+            .ssh
+            .set_answer_after(PluginsPutBack::ID, operation, works);
+        app.start_updates(site, updates(&[name, "c"])).unwrap();
+        let run = app.updates.wait(site).await.unwrap();
+        assert_eq!(run.stage, UpdateRunStage::Failed);
+        let problem = run.problem.unwrap();
+        assert!(problem.contains("since the update of"), "{problem}");
+        assert!(problem.contains(says), "{problem}");
+        let states: Vec<_> = run.items.iter().map(|item| item.state).collect();
+        assert_eq!(states, [state, UpdateState::NotStarted]);
+        let (operation, works) = check(json!(null));
+        computer.ssh.set_answer(operation, works);
+    }
+    assert_eq!(updated(), 4);
 
     // Stopped before it began.
     app.start_updates(site, updates(&["a"])).unwrap();
@@ -942,7 +955,7 @@ async fn several_updates_share_one_backup_and_end_at_a_broken_site() {
     let run = app.updates.wait(site).await.unwrap();
     assert_eq!(run.stage, UpdateRunStage::Failed);
     assert!(run.problem.unwrap().contains("couldn't be backed up"));
-    assert_eq!(updated(), 3);
+    assert_eq!(updated(), 4);
 
     // WordPress goes last, and only usable names go to a server.
     let mut wrong = updates(&["a", "b"]);

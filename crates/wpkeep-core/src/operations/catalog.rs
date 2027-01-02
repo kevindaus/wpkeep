@@ -476,7 +476,7 @@ fn plugin_files(files: &[String]) -> Result<(), String> {
 
 /// A name that an adapter may pass to a program. One that starts with a hyphen
 /// would be read as an option.
-fn argument(what: &str, text: &str) -> Result<(), String> {
+pub(super) fn argument(what: &str, text: &str) -> Result<(), String> {
     short_text(what, text, 255)?;
     if text.starts_with('-') {
         return Err(format!("{what} is not usable"));
@@ -484,7 +484,7 @@ fn argument(what: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn short_text(what: &str, text: &str, longest: usize) -> Result<(), String> {
+pub(super) fn short_text(what: &str, text: &str, longest: usize) -> Result<(), String> {
     if text.is_empty() || text.chars().count() > longest || text.chars().any(char::is_control) {
         Err(format!("{what} is not usable"))
     } else {

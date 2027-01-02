@@ -10,6 +10,7 @@ mod errors;
 mod host_key;
 mod keys;
 mod login;
+mod put_back;
 mod restore;
 mod run;
 mod settings;

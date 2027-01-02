@@ -453,6 +453,8 @@ pub enum UpdateState {
     /// Nothing changed.
     Failed,
     Unsure,
+    /// It broke the site, so its old version is there again.
+    PutBack,
     NotStarted,
 }
 

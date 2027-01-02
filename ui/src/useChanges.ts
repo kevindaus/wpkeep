@@ -109,7 +109,7 @@ function ended({ stage, items, problem }: UpdateRunView): Result {
   ]
     .filter(Boolean)
     .join(" ");
-  const changed = done > 0 || bad.some(({ state }) => state === "unsure");
+  const changed = items.some(({ state }) => ["done", "unsure", "put_back"].includes(state));
   if (changed) return { state: "unsure", message };
   return { state: stage === "stopped" ? "not_started" : "failed", message };
 }

@@ -148,7 +148,8 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
           {change.target === "everything" && tasks.length > 0 && (
             <p>
               WPKeep checks each site after every update, and goes no further on a site that has a
-              problem.
+              problem. {unsafe < tasks.length &&
+                "If a plugin or theme broke it, WPKeep puts the old version back from the backup."}
             </p>
           )}
           {tasks.some(({ goal }) => updatesWordpress(goal)) && (

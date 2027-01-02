@@ -8,6 +8,7 @@ mod confirmations;
 mod dispatcher;
 mod file_changes;
 mod files;
+mod put_back;
 mod registry;
 mod restore;
 
@@ -17,5 +18,6 @@ pub use catalog::*;
 pub use dispatcher::{Dispatcher, Hold, SiteConnection};
 pub use file_changes::*;
 pub use files::*;
+pub use put_back::*;
 pub use registry::{Registry, RegistryError};
 pub use restore::*;
