@@ -25,6 +25,8 @@ use wpkeep_infra::{
 };
 use wpkeep_sftp::FoundFolder;
 
+use crate::claude::RequestState;
+
 #[derive(Debug, Serialize, TS)]
 pub struct AppInfo {
     pub name: String,
@@ -650,6 +652,25 @@ pub struct ClaudeView {
     pub can_connect: bool,
     /// The newest first.
     pub asked: Vec<ClaudeAskedView>,
+    /// Changes that Claude asked for since WPKeep started, the oldest first.
+    pub requests: Vec<ClaudeRequestView>,
+}
+
+/// A change that Claude asked for.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ClaudeRequestView {
+    #[ts(type = "string")]
+    pub id: Uuid,
+    pub site_name: String,
+    /// Visitors use this site.
+    pub is_live: bool,
+    pub title: String,
+    pub details: Vec<String>,
+    pub state: RequestState,
+    pub problem: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
@@ -661,11 +682,19 @@ pub struct ClaudeAskedView {
     /// Empty when it was about all shared sites.
     pub site_names: Vec<String>,
     pub was_answered: bool,
+    /// What Claude wanted to change.
+    pub change: Option<String>,
+    /// `allowed`, `denied`, `done` or `failed`. Empty without an answer.
+    pub outcome: Option<String>,
 }
 
 impl ClaudeView {
     #[must_use]
-    pub fn new(access: ClaudeAccess, asked: Vec<ClaudeAsked>) -> Self {
+    pub fn new(
+        access: ClaudeAccess,
+        asked: Vec<ClaudeAsked>,
+        requests: Vec<ClaudeRequestView>,
+    ) -> Self {
         Self {
             is_on: access.is_on,
             sites: access.sites.into_iter().collect(),
@@ -677,8 +706,11 @@ impl ClaudeView {
                     tool: one.tool,
                     site_names: one.site_names,
                     was_answered: one.was_answered,
+                    change: one.change,
+                    outcome: one.outcome,
                 })
                 .collect(),
+            requests,
         }
     }
 }

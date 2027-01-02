@@ -570,8 +570,12 @@ impl Backend {
         self.database.claude_asked().await
     }
 
-    pub async fn save_claude_asked(&self, asked: ClaudeAsked) -> Result<()> {
+    pub async fn save_claude_asked(&self, asked: ClaudeAsked) -> Result<i64> {
         self.database.save_claude_asked(asked).await
+    }
+
+    pub async fn save_claude_outcome(&self, id: i64, outcome: String) -> Result<()> {
+        self.database.save_claude_outcome(id, outcome).await
     }
 
     /// Starts a backup and returns at once. See [`Backups::start`].

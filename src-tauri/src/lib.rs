@@ -20,7 +20,7 @@ pub mod views;
 
 use std::sync::Arc;
 
-use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, UserAttentionType, WindowEvent};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use backend::Backend;
@@ -96,6 +96,7 @@ pub fn run() -> tauri::Result<()> {
             });
             if let Ok(claude) = &claude {
                 announce(app.handle(), claude.questions(), CLAUDE_ASKED);
+                tauri::async_runtime::spawn(call_the_user(app.handle().clone(), claude.waiting()));
                 let (claude, folder) = (claude.clone(), folder.clone());
                 // Does nothing until the user switches the connection on.
                 tauri::async_runtime::spawn(async move { claude.keep_answering(&folder).await });
@@ -202,11 +203,21 @@ pub fn run() -> tauri::Result<()> {
             commands::recovery_code_replace,
             commands::claude_status,
             commands::claude_save,
+            commands::claude_decide,
             commands::claude_connect,
             commands::update_check,
             commands::update_install,
         ])
         .run(tauri::generate_context!())
+}
+
+/// The user is in the Claude app when Claude asks for a change.
+async fn call_the_user(app: tauri::AppHandle, mut waiting: Receiver<()>) {
+    while !matches!(waiting.recv().await, Err(RecvError::Closed)) {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.request_user_attention(Some(UserAttentionType::Critical));
+        }
+    }
 }
 
 fn announce<T: Clone + Send + 'static>(

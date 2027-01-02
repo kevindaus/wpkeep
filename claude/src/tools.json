@@ -133,5 +133,181 @@
     },
     "name": "read_site_again",
     "title": "Read sites again"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Ask to install updates"
+    },
+    "description": "Asks the user to let WPKeep install updates of plugins or themes on one shared site. Changes nothing until they click Allow in WPKeep. WPKeep makes a backup first, unless the user switched that off. Can't update WordPress itself.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "site_id": {
+          "description": "The id from list_sites.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "updates": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "The id from get_site.",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "plugin",
+                  "theme"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "site_id",
+        "updates"
+      ],
+      "type": "object"
+    },
+    "name": "ask_to_update",
+    "title": "Ask to install updates"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Ask to switch plugins"
+    },
+    "description": "Asks the user to let WPKeep switch plugins on or off on one shared site. Changes nothing until they click Allow in WPKeep.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "description": "True to switch them on.",
+          "type": "boolean"
+        },
+        "plugins": {
+          "items": {
+            "description": "The plugin's id from get_site.",
+            "type": "string"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        },
+        "site_id": {
+          "description": "The id from list_sites.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site_id",
+        "plugins",
+        "active"
+      ],
+      "type": "object"
+    },
+    "name": "ask_to_switch_plugins",
+    "title": "Ask to switch plugins"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Ask to switch the theme"
+    },
+    "description": "Asks the user to let WPKeep use another installed theme on one shared site. Changes nothing until they click Allow in WPKeep.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "site_id": {
+          "description": "The id from list_sites.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "theme": {
+          "description": "The theme's id from get_site.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site_id",
+        "theme"
+      ],
+      "type": "object"
+    },
+    "name": "ask_to_switch_theme",
+    "title": "Ask to switch the theme"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Ask for a backup"
+    },
+    "description": "Asks the user to let WPKeep back up one shared site to this computer. Starts nothing until they click Allow in WPKeep.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "site_id": {
+          "description": "The id from list_sites.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site_id"
+      ],
+      "type": "object"
+    },
+    "name": "ask_to_back_up",
+    "title": "Ask for a backup"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Check a request"
+    },
+    "description": "Says whether the user allowed a request and how it went.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "type": "object"
+    },
+    "name": "check_request",
+    "title": "Check a request"
   }
 ]

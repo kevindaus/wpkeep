@@ -35,26 +35,44 @@ pub struct ClaudeAsked {
     /// The sites it was about. Empty when it was about all shared sites.
     pub site_names: Vec<String>,
     pub was_answered: bool,
+    /// What Claude wanted to change, if it wanted that.
+    pub change: Option<String>,
+    /// Empty while nobody has answered.
+    pub outcome: Option<String>,
 }
 
 impl Database {
-    /// Keeps the newest ones only.
-    pub async fn save_claude_asked(&self, asked: ClaudeAsked) -> Result<()> {
+    /// Keeps the newest ones only. Answers the number of the new one.
+    pub async fn save_claude_asked(&self, asked: ClaudeAsked) -> Result<i64> {
         self.with(move |sql| {
             sql.execute(
-                "INSERT INTO claude_asked (at, tool, site_names, was_answered)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO claude_asked (at, tool, site_names, was_answered, change, outcome)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     time(asked.at)?,
                     asked.tool,
                     serde_json::to_string(&asked.site_names).map_err(|_| StorageError::Format)?,
-                    asked.was_answered
+                    asked.was_answered,
+                    asked.change,
+                    asked.outcome,
                 ],
             )?;
+            let id = sql.last_insert_rowid();
             sql.execute(
                 "DELETE FROM claude_asked WHERE id NOT IN
                      (SELECT id FROM claude_asked ORDER BY id DESC LIMIT ?1)",
                 [ASKED_KEPT],
+            )?;
+            Ok(id)
+        })
+        .await
+    }
+
+    pub async fn save_claude_outcome(&self, id: i64, outcome: String) -> Result<()> {
+        self.with(move |sql| {
+            sql.execute(
+                "UPDATE claude_asked SET outcome = ?2 WHERE id = ?1",
+                params![id, outcome],
             )?;
             Ok(())
         })
@@ -65,7 +83,8 @@ impl Database {
     pub async fn claude_asked(&self) -> Result<Vec<ClaudeAsked>> {
         self.with(|sql| {
             let mut statement = sql.prepare(
-                "SELECT at, tool, site_names, was_answered FROM claude_asked ORDER BY id DESC",
+                "SELECT at, tool, site_names, was_answered, change, outcome
+                 FROM claude_asked ORDER BY id DESC",
             )?;
             let mut rows = statement.query([])?;
             let mut all = Vec::new();
@@ -76,6 +95,8 @@ impl Database {
                     site_names: serde_json::from_str(&row.get::<_, String>(2)?)
                         .map_err(|_| StorageError::Format)?,
                     was_answered: row.get(3)?,
+                    change: row.get(4)?,
+                    outcome: row.get(5)?,
                 });
             }
             Ok(all)

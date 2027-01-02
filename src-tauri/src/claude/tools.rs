@@ -5,10 +5,10 @@ use serde_json::{Map, Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use wpkeep_core::{
     contracts::{ConnectionStatus, Site, SiteId},
-    operations::ThemeState,
+    operations::{Plugin, Theme, ThemeState},
 };
 
-use super::{READ_AT_ONCE, Refusal, text::plain};
+use super::{READ_AT_ONCE, Refusal, requests, text::plain};
 use crate::views::{BackupView, SoftwareView, UptimeView};
 
 pub const LIST_SITES: &str = "list_sites";
@@ -16,7 +16,18 @@ pub const FIND_SOFTWARE: &str = "find_plugins_and_themes";
 pub const GET_SITE: &str = "get_site";
 pub const READ_SITE_AGAIN: &str = "read_site_again";
 
-pub const NAMES: [&str; 4] = [LIST_SITES, FIND_SOFTWARE, GET_SITE, READ_SITE_AGAIN];
+/// The tools that the user's history lists. Asking how a request went isn't
+/// news for the user.
+pub const NOTED: [&str; 8] = [
+    LIST_SITES,
+    FIND_SOFTWARE,
+    GET_SITE,
+    READ_SITE_AGAIN,
+    requests::UPDATE,
+    requests::SWITCH_PLUGINS,
+    requests::SWITCH_THEME,
+    requests::BACK_UP,
+];
 
 const SITES_AT_ONCE: usize = 100;
 const FOUND_AT_ONCE: usize = 200;
@@ -37,6 +48,7 @@ pub fn definitions() -> Value {
         json!({ "type": "string", "format": "uuid", "description": "The id from list_sites." });
     let tool =
         |name: &str, title: &str, description: &str, properties: Value, required: &[&str]| {
+            let asks = name.starts_with("ask_to_");
             json!({
                 "name": name,
                 "title": title,
@@ -49,10 +61,10 @@ pub fn definitions() -> Value {
                 },
                 "annotations": {
                     "title": title,
-                    "readOnlyHint": true,
-                    "destructiveHint": false,
-                    "idempotentHint": true,
-                    "openWorldHint": name == READ_SITE_AGAIN
+                    "readOnlyHint": !asks,
+                    "destructiveHint": asks,
+                    "idempotentHint": !asks,
+                    "openWorldHint": asks || name == READ_SITE_AGAIN
                 }
             })
         };
@@ -102,6 +114,69 @@ pub fn definitions() -> Value {
                 }
             }),
             &["site_ids"]
+        ),
+        tool(
+            requests::UPDATE,
+            "Ask to install updates",
+            "Asks the user to let WPKeep install updates of plugins or themes on one shared site. Changes nothing until they click Allow in WPKeep. WPKeep makes a backup first, unless the user switched that off. Can't update WordPress itself.",
+            json!({
+                "site_id": site,
+                "updates": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["plugin", "theme"] },
+                            "id": { "type": "string", "description": "The id from get_site." }
+                        },
+                        "required": ["kind", "id"],
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            &["site_id", "updates"]
+        ),
+        tool(
+            requests::SWITCH_PLUGINS,
+            "Ask to switch plugins",
+            "Asks the user to let WPKeep switch plugins on or off on one shared site. Changes nothing until they click Allow in WPKeep.",
+            json!({
+                "site_id": site,
+                "plugins": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": { "type": "string", "description": "The plugin's id from get_site." }
+                },
+                "active": { "type": "boolean", "description": "True to switch them on." }
+            }),
+            &["site_id", "plugins", "active"]
+        ),
+        tool(
+            requests::SWITCH_THEME,
+            "Ask to switch the theme",
+            "Asks the user to let WPKeep use another installed theme on one shared site. Changes nothing until they click Allow in WPKeep.",
+            json!({
+                "site_id": site,
+                "theme": { "type": "string", "description": "The theme's id from get_site." }
+            }),
+            &["site_id", "theme"]
+        ),
+        tool(
+            requests::BACK_UP,
+            "Ask for a backup",
+            "Asks the user to let WPKeep back up one shared site to this computer. Starts nothing until they click Allow in WPKeep.",
+            json!({ "site_id": site }),
+            &["site_id"]
+        ),
+        tool(
+            requests::CHECK,
+            "Check a request",
+            "Says whether the user allowed a request and how it went.",
+            json!({ "request_id": { "type": "string", "format": "uuid" } }),
+            &["request_id"]
         ),
     ])
 }
@@ -229,6 +304,18 @@ impl Installed<'_> {
 impl SiteFacts {
     pub fn id(&self) -> SiteId {
         self.site.id
+    }
+
+    pub fn plugins(&self) -> impl Iterator<Item = &Plugin> {
+        self.software
+            .iter()
+            .flat_map(|one| one.plugins.iter().flatten())
+    }
+
+    pub fn themes(&self) -> impl Iterator<Item = &Theme> {
+        self.software
+            .iter()
+            .flat_map(|one| one.themes.iter().flatten())
     }
 
     fn installed(&self) -> Vec<Installed<'_>> {

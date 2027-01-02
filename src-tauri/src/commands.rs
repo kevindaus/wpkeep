@@ -62,7 +62,7 @@ impl Started {
         }
     }
 
-    fn claude(&self) -> Answer<&Claude> {
+    fn claude(&self) -> Answer<&Arc<Claude>> {
         match &self.claude {
             Ok(claude) => Ok(claude),
             Err(error) => Err(error.clone().into()),
@@ -895,6 +895,12 @@ pub async fn claude_save(app: State<'_, Started>, is_on: bool, sites: Vec<SiteId
         .claude()?
         .set_access(ClaudeAccess { is_on, sites })
         .await?)
+}
+
+/// The user's click on a change that Claude asked for.
+#[tauri::command]
+pub async fn claude_decide(app: State<'_, Started>, request: Uuid, is_allowed: bool) -> Answer {
+    Ok(app.claude()?.decide(request, is_allowed).await?)
 }
 
 /// Hands the extension to the Claude app, which asks the user about it.

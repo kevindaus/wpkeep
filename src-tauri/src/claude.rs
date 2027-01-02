@@ -1,12 +1,18 @@
-//! Lets Claude use WPKeep, for the sites that the user picked. ADR 40 has the
+//! Lets Claude use WPKeep, for the sites that the user picked. ADR 40 and 42 have the
 //! rules. The extension in the folder `claude` is the other half.
 
 mod door;
 mod extension;
+mod requests;
 mod text;
 mod tools;
 
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -28,6 +34,8 @@ use tools::{Asked, FindSoftware, GetSite, ListSites, ReadAgain, SiteFacts};
 
 pub use door::address;
 pub use extension::{CAN_CONNECT, open_extension, package};
+use requests::Request;
+pub use requests::RequestState;
 pub use tools::definitions;
 
 /// Goes up when an older extension can't work with this version any more.
@@ -53,6 +61,9 @@ pub struct Claude {
     reading: Semaphore,
     is_on: watch::Sender<bool>,
     asked: broadcast::Sender<()>,
+    /// Says that a change waits for the user.
+    waiting: broadcast::Sender<()>,
+    requests: Mutex<Vec<Request>>,
 }
 
 impl Claude {
@@ -63,6 +74,8 @@ impl Claude {
             reading: Semaphore::new(READ_AT_ONCE),
             is_on: watch::Sender::new(is_on),
             asked: broadcast::Sender::new(16),
+            waiting: broadcast::Sender::new(16),
+            requests: Mutex::default(),
         })
     }
 
@@ -73,7 +86,11 @@ impl Claude {
     /// Everything the user sees about the connection.
     pub async fn view(&self) -> Result<ClaudeView, WpKeepError> {
         let access = self.access().await?;
-        Ok(ClaudeView::new(access, self.backend.claude_asked().await?))
+        Ok(ClaudeView::new(
+            access,
+            self.backend.claude_asked().await?,
+            self.request_views(),
+        ))
     }
 
     /// Tells when Claude asked for something.
@@ -82,10 +99,20 @@ impl Claude {
         self.asked.subscribe()
     }
 
+    #[must_use]
+    pub fn waiting(&self) -> broadcast::Receiver<()> {
+        self.waiting.subscribe()
+    }
+
+    fn requests(&self) -> MutexGuard<'_, Vec<Request>> {
+        self.requests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Takes effect at once, also for a question that is being answered.
     pub async fn set_access(&self, access: ClaudeAccess) -> Result<(), WpKeepError> {
         let is_on = access.is_on;
-        self.backend.save_claude_access(access).await?;
+        self.backend.save_claude_access(access.clone()).await?;
+        self.drop_requests(&access);
         self.is_on.send_replace(is_on);
         Ok(())
     }
@@ -99,19 +126,34 @@ impl Claude {
     /// Does what one tool promises, and notes it for the user.
     pub async fn answer(&self, tool: &str, arguments: Value) -> Result<Value, Refusal> {
         let site_names = self.shared_names(&arguments).await;
-        let answer = self.find_answer(tool, arguments).await;
-        if tools::NAMES.contains(&tool) {
+        let (answer, request) = match self.find_answer(tool, arguments).await {
+            Ok((answer, request)) => (Ok(answer), request),
+            Err(refusal) => (Err(refusal), None),
+        };
+        if tools::NOTED.contains(&tool) {
             let asked = ClaudeAsked {
                 at: OffsetDateTime::now_utc(),
                 tool: tool.to_owned(),
                 site_names,
                 was_answered: answer.is_ok(),
+                change: request.and_then(|id| self.describe(id)),
+                outcome: None,
             };
             // Nothing leaves without a trace.
-            if self.backend.save_claude_asked(asked).await.is_err() {
-                return Err(own_data());
+            match (self.backend.save_claude_asked(asked).await, request) {
+                (Ok(line), Some(id)) => self.set_line(id, line),
+                (Ok(_), None) => {}
+                (Err(_), request) => {
+                    if let Some(id) = request {
+                        self.forget_request(id);
+                    }
+                    return Err(own_data());
+                }
             }
             let _ = self.asked.send(());
+            if request.is_some() {
+                let _ = self.waiting.send(());
+            }
         }
         answer
     }
@@ -134,14 +176,28 @@ impl Claude {
             .collect()
     }
 
-    async fn find_answer(&self, tool: &str, arguments: Value) -> Result<Value, Refusal> {
+    /// With the id of a new request, if the tool made one.
+    async fn find_answer(
+        &self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<(Value, Option<Uuid>), Refusal> {
         let allowed = self.allowed().await?;
         match self.backend.vault_status().await {
             Ok(VaultView::Ready) => {}
             Ok(_) => return Err("WPKeep is locked. The user has to unlock it first.".into()),
             Err(_) => return Err(own_data()),
         }
-        match tool {
+        let answer = match tool {
+            requests::UPDATE
+            | requests::SWITCH_PLUGINS
+            | requests::SWITCH_THEME
+            | requests::BACK_UP => {
+                let facts = self.facts(&allowed).await?;
+                let (answer, id) = self.take_request(tool, arguments, &facts).await?;
+                return Ok((answer, Some(id)));
+            }
+            requests::CHECK => self.check_request(arguments, &self.facts(&allowed).await?),
             tools::LIST_SITES => {
                 let asked: ListSites = read(arguments)?;
                 Ok(asked.answer(&self.facts(&allowed).await?))
@@ -158,7 +214,8 @@ impl Claude {
             }
             tools::READ_SITE_AGAIN => self.read_again(read(arguments)?, &allowed).await,
             _ => Err("This version of WPKeep doesn't have this tool.".into()),
-        }
+        };
+        answer.map(|answer| (answer, None))
     }
 
     async fn allowed(&self) -> Result<ClaudeAccess, Refusal> {

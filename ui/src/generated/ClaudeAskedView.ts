@@ -4,4 +4,12 @@ export type ClaudeAskedView = { at: string, tool: string,
 /**
  * Empty when it was about all shared sites.
  */
-site_names: Array<string>, was_answered: boolean, };
+site_names: Array<string>, was_answered: boolean, 
+/**
+ * What Claude wanted to change.
+ */
+change: string | null, 
+/**
+ * `allowed`, `denied`, `done` or `failed`. Empty without an answer.
+ */
+outcome: string | null, };

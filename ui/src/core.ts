@@ -337,6 +337,9 @@ export const claudeStatus = () => invoke<ClaudeView>("claude_status");
 /** Takes effect at once. */
 export const claudeSave = (isOn: boolean, sites: string[]) =>
   invoke<void>("claude_save", { isOn, sites });
+/** The user's own answer to a change that Claude asked for. */
+export const claudeDecide = (request: string, isAllowed: boolean) =>
+  invoke<void>("claude_decide", { request, isAllowed });
 /** Opens the extension in the Claude app. Shares nothing by itself. */
 export const claudeConnect = () => invoke<void>("claude_connect");
 export const onClaudeAsked = (listener: () => void) => listen("claude-asked", listener);

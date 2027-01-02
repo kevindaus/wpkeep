@@ -20,7 +20,7 @@ const sites = [
 
 /** Keeps what is saved, like the core. */
 function show(start: Partial<ClaudeView> = {}, connect: () => unknown = () => null) {
-  const state: ClaudeView = { is_on: false, sites: [], can_connect: true, asked: [], ...start };
+  const state: ClaudeView = { is_on: false, sites: [], can_connect: true, asked: [], requests: [], ...start };
   const calls: string[] = [];
   mockIPC(
     (command, args) => {
@@ -77,11 +77,13 @@ test("the history says what Claude asked for, and grows by itself", async () => 
   await screen.findByText("Nothing yet.");
   const at = "2027-01-02T04:00:00Z";
   state.asked = [
-    { at, tool: "read_site_again", site_names: ["Bakery"], was_answered: true },
-    { at, tool: "get_site", site_names: [], was_answered: false },
+    { at, tool: "read_site_again", site_names: ["Bakery"], was_answered: true, change: null, outcome: null },
+    { at, tool: "ask_to_back_up", site_names: ["Bakery"], was_answered: true, change: "Make a backup", outcome: "denied" },
+    { at, tool: "get_site", site_names: [], was_answered: false, change: null, outcome: null },
   ];
   await emit("claude-asked");
   await screen.findByText(/Logged in and read Bakery/);
+  screen.getByText(/Asked about Bakery: Make a backup. You didn't allow it/);
   screen.getByText(/Looked at a site that isn't shared \(not answered\)/);
 });
 

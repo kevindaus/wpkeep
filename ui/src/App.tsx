@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { ClaudeRequests } from "./ClaudeRequests";
 import {
   appInfo,
   autoUpdatesOverview,
@@ -107,6 +108,7 @@ export function App() {
     <div className="flex h-dvh flex-col">
       <TabBar sites={opened} active={active} onOpen={tabs.show} onClose={close} />
       {vault && <VaultGate vault={vault} onChange={readVault} />}
+      <ClaudeRequests />
       {error && (
         <div className="px-4 pt-4">
           <ErrorNote>{error}</ErrorNote>

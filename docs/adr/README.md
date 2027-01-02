@@ -42,3 +42,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 38. [Automatic updates on a schedule](0038-automatic-updates.md)
 40. [Let Claude read the sites that the user shares](0040-claude-reads-sites.md)
 41. [Update everything on a site](0041-update-everything.md)
+42. [Claude asks, and the user's click makes the change](0042-claude-asks-for-changes.md)
