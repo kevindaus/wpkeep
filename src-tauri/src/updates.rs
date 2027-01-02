@@ -125,6 +125,9 @@ impl Updates {
 /// A backup can take hours, so the user decides instead of waiting for it.
 fn no_backup_runs(started: &Started) -> Result<()> {
     match &started.backend {
+        Ok(backend) if backend.updates.is_running() => Err(failure(
+            "WPKeep is updating a site. Try again when that is done.",
+        )),
         Ok(backend) if backend.backups.is_running() => Err(failure(
             "A backup or a restore is running. Install the update when it is done.",
         )),

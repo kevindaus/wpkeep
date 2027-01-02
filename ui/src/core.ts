@@ -11,6 +11,7 @@ import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
 import type { Check } from "./generated/Check";
 import type { ChosenFileView } from "./generated/ChosenFileView";
+import type { ClaudeView } from "./generated/ClaudeView";
 import type { CronSettings } from "./generated/CronSettings";
 import type { CronSettingsView } from "./generated/CronSettingsView";
 import type { CronStatusOutput } from "./generated/CronStatusOutput";
@@ -41,12 +42,17 @@ import type { RunView } from "./generated/RunView";
 import type { SiteForm } from "./generated/SiteForm";
 import type { RestoreView } from "./generated/RestoreView";
 import type { SiteBackupView } from "./generated/SiteBackupView";
+import type { SiteUpdatesView } from "./generated/SiteUpdatesView";
 import type { SiteView } from "./generated/SiteView";
 import type { SiteCheckOutput } from "./generated/SiteCheckOutput";
 import type { SoftwareView } from "./generated/SoftwareView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { ThemesListOutput } from "./generated/ThemesListOutput";
 import type { TransferView } from "./generated/TransferView";
+import type { UpdateItem } from "./generated/UpdateItem";
+import type { UpdateRunView } from "./generated/UpdateRunView";
+import type { UpdateSettings } from "./generated/UpdateSettings";
+import type { UpdateSettingsView } from "./generated/UpdateSettingsView";
 import type { UpdateView } from "./generated/UpdateView";
 import type { UptimeView } from "./generated/UptimeView";
 import type { VaultView } from "./generated/VaultView";
@@ -212,6 +218,44 @@ export const onFilesAbove = (listener: (above: boolean) => void) => {
 export const softwareList = () => invoke<SoftwareView[]>("software_list");
 export const operationCancel = (request: string) => invoke<void>("operation_cancel", { request });
 
+/** Installs these updates one after the other, with one backup before. Only call
+ * this once the user has agreed to them. */
+export const siteUpdatesStart = (site: string, items: UpdateItem[]) =>
+  invoke<void>("site_updates_start", { site, items });
+export const siteUpdatesList = () => invoke<UpdateRunView[]>("site_updates_list");
+/** Answers once they have ended. */
+export const siteUpdatesWait = (site: string) =>
+  invoke<UpdateRunView>("site_updates_wait", { site });
+/** An update that has begun still finishes. */
+export const siteUpdatesStop = (site: string) => invoke<void>("site_updates_stop", { site });
+export const onSiteUpdatesChanged = (listener: () => void) =>
+  listen("update-runs-changed", listener);
+
+/** Which sites WPKeep updates by itself, and which of them need a look. */
+export const autoUpdatesOverview = () => invoke<SiteUpdatesView[]>("auto_updates_overview");
+/** Without a site, the settings of all sites that have none of their own. */
+export const autoUpdatesSettings = (site?: string) =>
+  invoke<UpdateSettingsView>("auto_updates_settings", { site });
+/** From then on, exactly these sites are updated. Only call this once the user
+ * has agreed to them. */
+export const autoUpdatesSave = (settings: UpdateSettings, sites: string[]) =>
+  invoke<void>("auto_updates_save", { settings, sites });
+/** Without settings, the site uses those for all sites. */
+export const autoUpdatesSaveSite = (
+  site: string,
+  settings: UpdateSettings | null,
+  covered: boolean,
+) => invoke<void>("auto_updates_save_site", { site, settings, covered });
+/** After the user has looked at a site that an update may have broken. */
+export const autoUpdatesContinue = (site: string) =>
+  invoke<void>("auto_updates_continue", { site });
+/** The newest first, with the ones that the user started. */
+export const autoUpdatesHistory = (site: string) =>
+  invoke<UpdateRunView[]>("auto_updates_history", { site });
+/** A run ended, or a setting changed. */
+export const onAutoUpdatesChanged = (listener: () => void) =>
+  listen("auto-updates-changed", listener);
+
 /** Whether each website is up, as far as WPKeep has checked. */
 export const uptimeList = () => invoke<UptimeView[]>("uptime_list");
 /** Answers once the website was checked. The list then has the result. */
@@ -304,6 +348,17 @@ export const onHealthChanged = async (listener: () => void) => {
   const stops = await Promise.all([listen("health-changed", listener), onSitesChanged(listener)]);
   return () => stops.forEach((stop) => stop());
 };
+
+export const claudeStatus = () => invoke<ClaudeView>("claude_status");
+/** Takes effect at once. */
+export const claudeSave = (isOn: boolean, sites: string[]) =>
+  invoke<void>("claude_save", { isOn, sites });
+/** The user's own answer to a change that Claude asked for. */
+export const claudeDecide = (request: string, isAllowed: boolean) =>
+  invoke<void>("claude_decide", { request, isAllowed });
+/** Opens the extension in the Claude app. Shares nothing by itself. */
+export const claudeConnect = () => invoke<void>("claude_connect");
+export const onClaudeAsked = (listener: () => void) => listen("claude-asked", listener);
 
 export const updateCheck = () => invoke<UpdateView | null>("update_check");
 /** Restarts WPKeep when it works, so it only ever comes back with an error. */

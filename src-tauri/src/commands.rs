@@ -15,26 +15,30 @@ use wpkeep_core::contracts::{
     ProgressListener, SecretBytes, SiteId, WpKeepError,
 };
 use wpkeep_core::health::Check;
-use wpkeep_core::operations::{BackupSettings, CronSettings, FileSaved, FilesUploadInput};
+use wpkeep_core::operations::{
+    BackupSettings, CronSettings, FileSaved, FilesUploadInput, UpdateSettings,
+};
 
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot::error::RecvError;
 use uuid::Uuid;
 
-use wpkeep_infra::StartedBy;
+use wpkeep_infra::{ClaudeAccess, StartedBy};
 
 use crate::{
     backend::Backend,
     chosen_files::ChosenFiles,
+    claude::{Claude, open_extension},
     download::usual_name,
     show::show_in_folder,
     updates::{self, Updates},
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
-        ChosenFileView, CronSettingsView, CronView, ErrorView, FoundFolderView, HealthView,
-        HostKeyView, LogLineView, OldFilesView, OtherSiteView, RecoveryCodeView, RestoreView,
-        RunView, SiteBackupView, SiteForm, SiteView, SoftwareView, TransferView, UpdateView,
-        UptimeView, VaultView,
+        ChosenFileView, ClaudeView, CronSettingsView, CronView, ErrorView, FoundFolderView,
+        HealthView, HostKeyView, LogLineView, OldFilesView, OtherSiteView, RecoveryCodeView,
+        RestoreView, RunView, SiteBackupView, SiteForm, SiteUpdatesView, SiteView, SoftwareView,
+        TransferView, UpdateItem, UpdateRunView, UpdateSettingsView, UpdateView, UptimeView,
+        VaultView,
     },
 };
 
@@ -45,6 +49,7 @@ const TRANSFER_PROGRESS: &str = "transfer-progress";
 pub struct Started {
     /// The backend, or why it could not start.
     pub backend: Result<Arc<Backend>, WpKeepError>,
+    pub claude: Result<Arc<Claude>, WpKeepError>,
     /// Where the app keeps its data.
     pub folder: PathBuf,
 }
@@ -55,6 +60,13 @@ impl Started {
     fn backend(&self) -> Answer<&Backend> {
         match &self.backend {
             Ok(backend) => Ok(backend),
+            Err(error) => Err(error.clone().into()),
+        }
+    }
+
+    fn claude(&self) -> Answer<&Arc<Claude>> {
+        match &self.claude {
+            Ok(claude) => Ok(claude),
             Err(error) => Err(error.clone().into()),
         }
     }
@@ -404,6 +416,85 @@ pub fn operation_cancel(app: State<'_, Started>, request: String) -> Answer {
 #[tauri::command]
 pub async fn software_list(app: State<'_, Started>) -> Answer<Vec<SoftwareView>> {
     Ok(app.backend()?.software().await?)
+}
+
+/// Only for updates that the user has agreed to.
+#[tauri::command]
+pub async fn site_updates_start(
+    app: State<'_, Started>,
+    site: SiteId,
+    items: Vec<UpdateItem>,
+) -> Answer {
+    Ok(app.backend()?.start_updates(site, items)?)
+}
+
+#[tauri::command]
+pub fn site_updates_list(app: State<'_, Started>) -> Answer<Vec<UpdateRunView>> {
+    Ok(app.backend()?.updates.list())
+}
+
+/// Answers once the updates of the site have ended.
+#[tauri::command]
+pub async fn site_updates_wait(app: State<'_, Started>, site: SiteId) -> Answer<UpdateRunView> {
+    Ok(app.backend()?.updates.wait(site).await?)
+}
+
+/// An update that has begun still finishes.
+#[tauri::command]
+pub fn site_updates_stop(app: State<'_, Started>, site: SiteId) -> Answer {
+    app.backend()?.updates.stop(site);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn auto_updates_overview(app: State<'_, Started>) -> Answer<Vec<SiteUpdatesView>> {
+    Ok(app.backend()?.updates.overview().await?)
+}
+
+/// Without a site, the settings of all sites that have none of their own.
+#[tauri::command]
+pub async fn auto_updates_settings(
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+) -> Answer<UpdateSettingsView> {
+    Ok(app.backend()?.updates.settings(site).await?)
+}
+
+/// The user agreed to have exactly these sites updated in this way.
+#[tauri::command]
+pub async fn auto_updates_save(
+    app: State<'_, Started>,
+    settings: UpdateSettings,
+    sites: Vec<SiteId>,
+) -> Answer {
+    Ok(app.backend()?.updates.set_shared(settings, sites).await?)
+}
+
+/// Without settings, the site uses those for all sites.
+#[tauri::command]
+pub async fn auto_updates_save_site(
+    app: State<'_, Started>,
+    site: SiteId,
+    settings: Option<UpdateSettings>,
+    covered: bool,
+) -> Answer {
+    let updates = &app.backend()?.updates;
+    Ok(updates.set_own(site, settings, covered).await?)
+}
+
+/// After the user has looked at a site that an update may have broken.
+#[tauri::command]
+pub async fn auto_updates_continue(app: State<'_, Started>, site: SiteId) -> Answer {
+    Ok(app.backend()?.updates.go_on(site).await?)
+}
+
+/// The newest first, with the ones that the user started.
+#[tauri::command]
+pub async fn auto_updates_history(
+    app: State<'_, Started>,
+    site: SiteId,
+) -> Answer<Vec<UpdateRunView>> {
+    Ok(app.backend()?.updates.history(site).await?)
 }
 
 /// The newest first.
@@ -814,6 +905,35 @@ pub async fn recovery_code_enter(app: State<'_, Started>, code: String) -> Answe
 #[tauri::command]
 pub async fn recovery_code_replace(app: State<'_, Started>) -> Answer {
     Ok(app.backend()?.backups.replace_recovery_code().await?)
+}
+
+/// What Claude may see, and what it asked for.
+#[tauri::command]
+pub async fn claude_status(app: State<'_, Started>) -> Answer<ClaudeView> {
+    Ok(app.claude()?.view().await?)
+}
+
+/// Replaces what Claude may see.
+#[tauri::command]
+pub async fn claude_save(app: State<'_, Started>, is_on: bool, sites: Vec<SiteId>) -> Answer {
+    let sites = sites.into_iter().collect();
+    Ok(app
+        .claude()?
+        .set_access(ClaudeAccess { is_on, sites })
+        .await?)
+}
+
+/// The user's click on a change that Claude asked for.
+#[tauri::command]
+pub async fn claude_decide(app: State<'_, Started>, request: Uuid, is_allowed: bool) -> Answer {
+    Ok(app.claude()?.decide(request, is_allowed).await?)
+}
+
+/// Hands the extension to the Claude app, which asks the user about it.
+/// Shares nothing by itself.
+#[tauri::command]
+pub async fn claude_connect(app: State<'_, Started>) -> Answer {
+    Ok(open_extension(&app.folder).await?)
 }
 
 #[tauri::command]

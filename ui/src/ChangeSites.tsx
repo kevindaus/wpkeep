@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { backsUp, type Change, plan } from "./changes";
+import { backsUp, type Change, isBigRelease, plan, updatesWordpress } from "./changes";
 import { recoveryCode } from "./core";
 import { Icon, type IconName } from "./Icon";
 import { ErrorNote, Warning } from "./Note";
@@ -68,7 +68,15 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
   const onlyBackup = change.verb === "backup";
   const verb = names[change.verb];
   const what =
-    change.target === "all" ? "all plugins" : change.target === "site" ? "" : change.target.label;
+    change.target === "all"
+      ? "all plugins"
+      : change.target === "everything"
+        ? "everything"
+        : change.target === "wordpress"
+          ? "WordPress"
+          : change.target === "site"
+            ? ""
+            : change.target.label;
   /** A backup is about the site, and the rest about something on it. */
   const title = (word: string) => [word, what].filter(Boolean).join(" ");
   const tasks = plans.flatMap(({ site, plan }): Task[] =>
@@ -80,6 +88,7 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
     "skip" in plan ? [{ id: site.id, name: site.name, reason: plan.skip }] : [],
   );
   const live = tasks.filter((task) => task.live).length;
+  const big = tasks.filter((task) => isBigRelease(task.goal)).length;
   const unsafe = change.verb === "update" ? tasks.filter((task) => !task.backsUp).length : 0;
 
   /** Nobody could open the backups without a saved code. */
@@ -135,6 +144,25 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
               WPKeep backs up {unsafe > 0 ? "the other sites" : "each site"} first. If that doesn't
               work, the site isn't updated.
             </p>
+          )}
+          {change.target === "everything" && tasks.length > 0 && (
+            <p>
+              WPKeep checks each site after every update, and goes no further on a site that has a
+              problem. {unsafe < tasks.length &&
+                "If a plugin or theme broke it, WPKeep puts the old version back from the backup."}
+            </p>
+          )}
+          {tasks.some(({ goal }) => updatesWordpress(goal)) && (
+            <p>
+              WPKeep can't go back to the old WordPress. A backup brings back the database and, if
+              you copy the whole site folder, WordPress's own files.
+            </p>
+          )}
+          {big > 0 && (
+            <Warning>
+              {count(big, "site")} will get a big release. Check first that the plugins and themes
+              are ready for it.
+            </Warning>
           )}
           {change.verb === "activate" && change.target.kind === "theme" && tasks.length > 0 && (
             <Warning>
@@ -247,8 +275,16 @@ export function ChangeSites({ change, sites, read, onClose, onRunning }: Props) 
       </div>
       <footer className="sheet-foot">
         {running ? (
-          <button className="btn btn-block" disabled={number("waiting") === 0 && !backingUp} onClick={stop}>
-            {backingUp ? "Stop" : "Stop after the current sites"}
+          <button
+            className="btn btn-block"
+            disabled={number("waiting") === 0 && !backingUp && change.target !== "everything"}
+            onClick={stop}
+          >
+            {backingUp
+              ? "Stop"
+              : change.target === "everything"
+                ? "Stop after the current updates"
+                : "Stop after the current sites"}
           </button>
         ) : (
           <>

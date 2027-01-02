@@ -12,17 +12,21 @@ use wpkeep_core::{
     connections::{LogKind, LogLine, SiteDetails, SiteSnapshot},
     contracts::{
         BackupId, ConnectionStatus, Environment, ErrorCode, FileChange, OldFilesId, Operation,
-        Outcome, ProfileId, ProfileState, SiteId, UserAction, WpKeepError,
+        Outcome, ProfileId, ProfileState, RunId, SiteId, UserAction, WpKeepError,
     },
     health::{Check, Finding, Level},
     operations::{
-        BackupScope, BackupSettings, CronSettings, Plugin, PluginsList, PluginsListOutput,
-        SiteCheck, SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme, ThemesList,
-        ThemesListOutput,
+        BackupSchedule, BackupScope, BackupSettings, CronSettings, Plugin, PluginsList,
+        PluginsListOutput, SiteCheck, SiteCheckOutput, SystemInfo, SystemInfoOutput, Theme,
+        ThemesList, ThemesListOutput, UpdateKind, UpdateSettings,
     },
 };
-use wpkeep_infra::{BackupRecord, BackupState, OldFilesRecord, SavedAnswer, StartedBy};
+use wpkeep_infra::{
+    BackupRecord, BackupState, ClaudeAccess, ClaudeAsked, OldFilesRecord, SavedAnswer, StartedBy,
+};
 use wpkeep_sftp::FoundFolder;
+
+use crate::claude::RequestState;
 
 #[derive(Debug, Serialize, TS)]
 pub struct AppInfo {
@@ -423,6 +427,106 @@ impl BackupView {
     }
 }
 
+/// One update of a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UpdateItem {
+    pub kind: UpdateKind,
+    /// The plugin's file or the theme's folder. Empty for WordPress.
+    pub name: String,
+    /// What the user calls it.
+    pub label: String,
+    pub from: String,
+    pub to: String,
+    pub state: UpdateState,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    Waiting,
+    Working,
+    Done,
+    /// Nothing changed.
+    Failed,
+    Unsure,
+    /// It broke the site, so its old version is there again.
+    PutBack,
+    NotStarted,
+}
+
+/// The updates of one site, or how the last ones ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UpdateRunView {
+    #[ts(type = "string")]
+    pub id: RunId,
+    #[ts(type = "string")]
+    pub site: SiteId,
+    pub by: UpdatedBy,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub started_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[ts(type = "string | null")]
+    pub ended_at: Option<OffsetDateTime>,
+    pub stage: UpdateRunStage,
+    pub items: Vec<UpdateItem>,
+    /// Why it ended early.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatedBy {
+    Hand,
+    Schedule,
+}
+
+/// What WPKeep updates by itself, for one site or for all that have no
+/// settings of their own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct UpdateSettingsView {
+    pub settings: UpdateSettings,
+    pub is_own: bool,
+}
+
+/// What the list of sites shows about automatic updates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct SiteUpdatesView {
+    #[ts(type = "string")]
+    pub site: SiteId,
+    /// The user agreed to have this site updated.
+    pub is_covered: bool,
+    /// It doesn't follow the settings for all sites.
+    pub is_own: bool,
+    /// Never for a site that isn't covered.
+    pub schedule: BackupSchedule,
+    /// Why WPKeep waits for the user to look at the site.
+    pub stopped: Option<String>,
+    /// Whether an update makes a backup that has the plugins and themes.
+    pub can_put_back: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateRunStage {
+    Waiting,
+    Checking,
+    BackingUp,
+    Updating,
+    /// It got to the last update. Single ones can have failed.
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl UpdateRunStage {
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::Done | Self::Failed | Self::Stopped)
+    }
+}
+
 /// A restore of one site, or how the last one ended.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct RestoreView {
@@ -510,6 +614,10 @@ pub enum CronState {
     Asked,
     /// WordPress was still busy when WPKeep stopped waiting.
     Working,
+    /// The address was blocked, so WPKeep ran the tasks over SSH.
+    Ran,
+    /// The same, but WordPress's lock was set.
+    Locked,
     Failed,
 }
 
@@ -565,6 +673,79 @@ pub enum UptimeState {
     Down,
     /// Such as when a firewall stops WPKeep but lets visitors in.
     Unclear,
+}
+
+/// The connection to Claude.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ClaudeView {
+    pub is_on: bool,
+    #[ts(type = "string[]")]
+    pub sites: Vec<SiteId>,
+    /// The Claude app takes extensions on this kind of computer.
+    pub can_connect: bool,
+    /// The newest first.
+    pub asked: Vec<ClaudeAskedView>,
+    /// Changes that Claude asked for since WPKeep started, the oldest first.
+    pub requests: Vec<ClaudeRequestView>,
+}
+
+/// A change that Claude asked for.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ClaudeRequestView {
+    #[ts(type = "string")]
+    pub id: Uuid,
+    pub site_name: String,
+    /// Visitors use this site.
+    pub is_live: bool,
+    pub title: String,
+    pub details: Vec<String>,
+    pub state: RequestState,
+    pub problem: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub expires_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ClaudeAskedView {
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub at: OffsetDateTime,
+    pub tool: String,
+    /// Empty when it was about all shared sites.
+    pub site_names: Vec<String>,
+    pub was_answered: bool,
+    /// What Claude wanted to change.
+    pub change: Option<String>,
+    /// `allowed`, `denied`, `done` or `failed`. Empty without an answer.
+    pub outcome: Option<String>,
+}
+
+impl ClaudeView {
+    #[must_use]
+    pub fn new(
+        access: ClaudeAccess,
+        asked: Vec<ClaudeAsked>,
+        requests: Vec<ClaudeRequestView>,
+    ) -> Self {
+        Self {
+            is_on: access.is_on,
+            sites: access.sites.into_iter().collect(),
+            can_connect: crate::claude::CAN_CONNECT,
+            asked: asked
+                .into_iter()
+                .map(|one| ClaudeAskedView {
+                    at: one.at,
+                    tool: one.tool,
+                    site_names: one.site_names,
+                    was_answered: one.was_answered,
+                    change: one.change,
+                    outcome: one.outcome,
+                })
+                .collect(),
+            requests,
+        }
+    }
 }
 
 /// How one site, or every site without its own settings, is backed up.

@@ -170,6 +170,7 @@ test("the list counts findings, and checks the other sites on request", async ()
     software_list: () => [],
     backup_overview: () => [],
     uptime_list: () => [],
+    auto_updates_overview: () => [],
     health_list: () => health,
     health_check: () => {
       health = [...health, { ...healthy, site: "site-2", findings: [] }];

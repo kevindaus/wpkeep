@@ -27,6 +27,12 @@ function lastRun({ state, asked_at }: CronView): string {
   if (state === "working") {
     return `WordPress was still running tasks when WPKeep stopped waiting, at ${when(asked_at)}.`;
   }
+  if (state === "ran") {
+    return `WPKeep last ran the tasks over SSH, at ${when(asked_at)}, because the site's address refused it.`;
+  }
+  if (state === "locked") {
+    return `WordPress was already running tasks, or a task had just crashed, when WPKeep tried at ${when(asked_at)}.`;
+  }
   return `WPKeep last asked this site to run its tasks at ${when(asked_at)}.`;
 }
 
