@@ -1,0 +1,175 @@
+//! Reads WordPress's scheduled tasks through WP-CLI.
+
+use serde::Deserialize;
+use serde_json::Value;
+use time::OffsetDateTime;
+use wpkeep_core::{
+    contracts::{Result, RunContext},
+    operations::{CronStatusOutput, CronTask, MOST_NAMED_TASKS},
+};
+
+use crate::{
+    SshConnection,
+    run::Output,
+    wordpress::{Site, find_address, find_json, succeed, tidy, unreadable},
+};
+
+/// WordPress itself calls a task late after this long. A task that is due this
+/// minute is about to run.
+const LATE_AFTER: time::Duration = time::Duration::minutes(1);
+
+#[derive(Deserialize)]
+struct TaskRow {
+    hook: String,
+    time: i64,
+}
+
+#[derive(Deserialize)]
+struct Constant {
+    name: String,
+    value: Value,
+}
+
+impl Site {
+    /// Which scheduled tasks are overdue.
+    pub async fn cron(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<CronStatusOutput> {
+        let list = self.wp(&[
+            "cron",
+            "event",
+            "list",
+            "--fields=hook,time",
+            "--format=json",
+        ])?;
+        let disabled = self.wp(&[
+            "config",
+            "list",
+            "DISABLE_WP_CRON",
+            "--strict",
+            "--format=json",
+        ])?;
+        let address = self.wp(&["option", "get", "siteurl", "--format=json"])?;
+        let (list, disabled, address) = tokio::try_join!(
+            succeed(connection, &list, context),
+            connection.run(&disabled, context),
+            connection.run(&address, context),
+        )?;
+        // Something else may have printed an empty list.
+        let rows = find_json::<Vec<TaskRow>>(&list.stdout)
+            .into_iter()
+            .max_by_key(Vec::len)
+            .ok_or_else(unreadable)?;
+        let mut status = judge(rows, OffsetDateTime::now_utc());
+        status.disabled = is_disabled(&disabled);
+        status.address = find_address(&address.stdout);
+        Ok(status)
+    }
+}
+
+fn judge(rows: Vec<TaskRow>, now: OffsetDateTime) -> CronStatusOutput {
+    let mut tasks: Vec<_> = rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(CronTask {
+                hook: Some(tidy(&row.hook)).filter(|hook| !hook.is_empty())?,
+                due_at: OffsetDateTime::from_unix_timestamp(row.time).ok()?,
+            })
+        })
+        .collect();
+    tasks.sort_by_key(|task| task.due_at);
+    let overdue = tasks.partition_point(|task| now - task.due_at > LATE_AFTER);
+    let count = |number| u32::try_from(number).unwrap_or(u32::MAX);
+    CronStatusOutput {
+        disabled: None,
+        address: None,
+        scheduled: count(tasks.len()),
+        overdue: count(overdue),
+        next_at: tasks.get(overdue).map(|task| task.due_at),
+        overdue_tasks: {
+            tasks.truncate(overdue.min(MOST_NAMED_TASKS));
+            tasks
+        },
+    }
+}
+
+/// Nothing if the answer doesn't say.
+fn is_disabled(output: &Output) -> Option<bool> {
+    let value = find_json::<Vec<Constant>>(&output.stdout)
+        .into_iter()
+        .flatten()
+        .find(|constant| constant.name == "DISABLE_WP_CRON")
+        .map(|constant| constant.value);
+    match value {
+        // As PHP sees it.
+        Some(Value::Bool(value)) => Some(value),
+        Some(Value::Number(value)) => Some(value.as_f64() != Some(0.0)),
+        Some(Value::String(value)) => Some(!matches!(value.as_str(), "" | "0")),
+        Some(Value::Null) => Some(false),
+        Some(_) => None,
+        None => String::from_utf8_lossy(&output.stderr)
+            .contains("No matching entries found")
+            .then_some(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overdue_tasks_come_first_and_are_counted() {
+        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+        let row = |hook: &str, ago: i64| TaskRow {
+            hook: hook.to_owned(),
+            time: now.unix_timestamp() - ago,
+        };
+        let status = judge(
+            vec![
+                row("later", -600),
+                row("late\n", 120),
+                row("this_minute", 30),
+                row("latest", 9000),
+                row("", 9000),
+            ],
+            now,
+        );
+        let hooks: Vec<_> = status.overdue_tasks.iter().map(|task| &task.hook).collect();
+        assert_eq!(hooks, ["latest", "late"]);
+        assert_eq!((status.scheduled, status.overdue), (4, 2));
+        assert_eq!(status.next_at, Some(now - time::Duration::seconds(30)));
+
+        let many = (0..200).map(|_| row("stuck", 500)).collect();
+        let status = judge(many, now);
+        assert_eq!(status.overdue, 200);
+        assert_eq!(status.overdue_tasks.len(), MOST_NAMED_TASKS);
+        assert_eq!(status.next_at, None);
+    }
+
+    #[test]
+    fn the_setting_is_read_as_php_does() {
+        let read = |stdout: &str, stderr: &str| {
+            is_disabled(&Output {
+                exit_code: Some(0),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        };
+        let set = |value: &str| format!(r#"noise [{{"name":"DISABLE_WP_CRON","value":{value}}}]"#);
+        for (value, expected) in [
+            ("true", true),
+            ("false", false),
+            ("\"true\"", true),
+            ("\"\"", false),
+            ("1", true),
+            ("0", false),
+        ] {
+            assert_eq!(read(&set(value), ""), Some(expected), "{value}");
+        }
+        let missing = "Error: No matching entries found in 'wp-config.php'.";
+        assert_eq!(read("", missing), Some(false));
+        assert_eq!(read("", "Error: Something else."), None);
+    }
+}

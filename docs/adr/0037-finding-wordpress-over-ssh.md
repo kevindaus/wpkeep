@@ -1,4 +1,4 @@
-# 34. Look for WordPress and WP-CLI with one fixed script
+# 37. Look for WordPress and WP-CLI with one fixed script
 
 Accepted, 2 January 2027, at Kevin's request.
 

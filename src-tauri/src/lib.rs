@@ -6,6 +6,7 @@ pub mod backups;
 mod chosen_files;
 pub mod command_names;
 pub mod commands;
+pub mod cron;
 mod download;
 mod show;
 #[cfg(feature = "smoke-test")]
@@ -135,6 +136,9 @@ pub fn run() -> tauri::Result<()> {
             commands::uptime_list,
             commands::uptime_check,
             commands::uptime_check_change,
+            commands::cron_last,
+            commands::cron_run,
+            commands::cron_server_line,
             commands::backup_list,
             commands::backup_start,
             commands::backup_wait,

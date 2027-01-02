@@ -485,7 +485,12 @@ test("shows versions, plugins and themes as plain text as soon as a site opens",
   expect(figure("Themes")).toBe("Themes1 installedNo updates known");
 
   // Another tab in front, or a second look, doesn't read the site again.
-  const reads = () => calls.filter(([command]) => command === "operation_run").length;
+  const reads = () =>
+    calls.filter(
+      ([command, args]) =>
+        command === "operation_run" &&
+        (args as { operation: string }).operation !== "cron.status",
+    ).length;
   const before = reads();
   fireEvent.click(screen.getByRole("button", { name: "Sites" }));
   fireEvent.click(screen.getAllByRole("button", { name: /^Bakery/ })[0]!);

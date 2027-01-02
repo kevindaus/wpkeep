@@ -28,8 +28,8 @@ use wpkeep_core::{
         ServerAddress, SiteId, VaultStatus, WpKeepError,
     },
     operations::{
-        Dispatcher, FilePath, FileSaved, FilesDownload, FilesUpload, FilesUploadInput, PluginsList,
-        Registry, SiteCheck, SystemInfo, ThemesList,
+        CronStatus, Dispatcher, FilePath, FileSaved, FilesDownload, FilesUpload, FilesUploadInput,
+        PluginsList, Registry, SiteCheck, SystemInfo, ThemesList,
     },
 };
 use wpkeep_infra::{
@@ -41,10 +41,11 @@ use wpkeep_ssh::{Destination, FoundFolder, find_sites as find_sites_over_ssh, un
 
 use crate::{
     backups::Backups,
+    cron::Cron,
     download::Download,
     upload::Upload,
     uptime::{Pace, Uptime},
-    views::{HostKeyView, OtherSiteView, SoftwareView, VaultView},
+    views::{CronView, HostKeyView, OtherSiteView, SoftwareView, VaultView},
 };
 
 const LOOK_AT_SCHEDULE_EVERY: Duration = Duration::from_secs(60);
@@ -61,6 +62,7 @@ pub struct Backend {
     /// Nothing if this computer can't make secure connections to websites.
     agents: Option<SiteAgents>,
     pub uptime: Arc<Uptime>,
+    pub cron: Arc<Cron>,
     host_keys: Arc<HostKeys>,
     credentials: Arc<EncryptedCredentials>,
     dispatcher: Arc<Dispatcher>,
@@ -119,6 +121,20 @@ pub fn adapters(host_keys: &Arc<HostKeys>) -> Vec<Arc<dyn Adapter>> {
                         (PluginsList::ID, plugins),
                         (ThemesList::ID, themes),
                         (SiteCheck::ID, json!({ "problem": null })),
+                        (
+                            CronStatus::ID,
+                            json!({
+                                "disabled": true,
+                                "address": null,
+                                "scheduled": 9,
+                                "overdue": 1,
+                                "overdue_tasks": [{
+                                    "hook": "publish_future_post",
+                                    "due_at": "2026-12-30T09:00:00Z"
+                                }],
+                                "next_at": null
+                            }),
+                        ),
                         (SiteBackup::ID, json!({ "changed_files": 0 })),
                         (SiteRestore::ID, json!({})),
                     ],
@@ -248,6 +264,7 @@ impl Backend {
             old_files: old_files.await,
             backups: Arc::new(backups.await?),
             uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
+            cron: Arc::new(Cron::new(connections.clone(), dispatcher.clone())),
             dispatcher,
             database,
             connections,
@@ -470,6 +487,12 @@ impl Backend {
             .insert(request.clone(), options.cancel.clone());
         let outcome = connection.execute_raw(&operation, input, options).await;
         self.running().remove(&request);
+        if operation == CronStatus::ID
+            && let Ok(answer) = &outcome.result
+            && let Ok(status) = serde_json::from_value(answer.clone())
+        {
+            self.cron.learn(site, &status);
+        }
         if let (true, Ok(answer)) = (is_kept(&operation), &outcome.result) {
             let saved = SavedAnswer {
                 site,
@@ -518,6 +541,16 @@ impl Backend {
     pub async fn restore_backup(&self, backup: BackupId, name: &str) -> Result<()> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
         self.backups.restore(backup, name).await
+    }
+
+    /// Lets a site run its overdue tasks. See [`Cron::run`].
+    pub async fn run_cron(
+        &self,
+        site: SiteId,
+        confirmation: Option<ConfirmationToken>,
+    ) -> Result<CronView> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        self.cron.run(site, confirmation.as_ref()).await
     }
 
     /// Starts scheduled backups for as long as the app runs. One that was

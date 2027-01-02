@@ -304,7 +304,7 @@ impl Site {
     }
 }
 
-async fn succeed(
+pub async fn succeed(
     connection: &SshConnection,
     command: &Command,
     context: &RunContext,
@@ -461,7 +461,7 @@ pub const NO_WORDPRESS: &str = "There is no WordPress site in this folder.";
 pub const NOT_ALLOWED: &str = "This account may not read the site's files.";
 const CANNOT_START: &str = "WordPress couldn't start on this site.";
 
-fn unreadable() -> WpKeepError {
+pub fn unreadable() -> WpKeepError {
     WpKeepError::harmless(
         ErrorCode::InvalidResponse,
         "The site sent an answer WPKeep doesn't understand.",
@@ -611,7 +611,7 @@ fn known_update(state: &Value, version: Option<String>) -> Option<String> {
 }
 
 /// One odd plugin must not hide the whole list.
-fn tidy(text: &str) -> String {
+pub fn tidy(text: &str) -> String {
     let plain: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cron-server-line"
+description = "Enables the cron_server_line command without any pre-configured scope."
+commands.allow = ["cron_server_line"]
+
+[[permission]]
+identifier = "deny-cron-server-line"
+description = "Denies the cron_server_line command without any pre-configured scope."
+commands.deny = ["cron_server_line"]
