@@ -93,6 +93,18 @@ wp_as site option update siteurl https://late.test/wp --path=/home/site/late
 wp_as site config set DISABLE_WP_CRON true --raw --path=/home/site/late
 wp_as site cron event schedule wpkeep_late "now -1 hour" --path=/home/site/late
 
+# Everything that WPKeep finds in a site's settings is wrong here.
+new_site site /home/site/unwell unwell
+wp_as site core install --path=/home/site/unwell --url=http://unwell.test "${install[@]}"
+wp_as site config set WP_DEBUG true --raw --path=/home/site/unwell
+wp_as site config set WP_DEBUG_LOG true --raw --path=/home/site/unwell
+wp_as site option update users_can_register 1 --path=/home/site/unwell
+wp_as site option update default_role administrator --path=/home/site/unwell
+wp_as site option update blog_public 0 --path=/home/site/unwell
+wp_as site cron event schedule wpkeep_late "now -2 hours" --path=/home/site/unwell
+# A site stores some things when it starts for the first time.
+wp_as site option get home --path=/home/site/unwell
+
 # Sites that the tests change.
 plugin() { # name code
   mkdir -p "$plugins/$1"
