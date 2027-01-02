@@ -23,6 +23,12 @@ What Claude gets:
 - Names from a site lose hidden characters, are cut after 100 characters, and come with a note that they are data. A hacked site could still try to talk to Claude. That is why no tool changes anything.
 - While WPKeep is locked, Claude gets nothing.
 
+Setting it up:
+
+- A panel in WPKeep picks the sites, makes the extension and opens it in the Claude app, which asks before it installs it. WPKeep never changes the Claude app's settings itself.
+- WPKeep shares nothing if the Claude app can't be opened. Switching off removes the socket at once and keeps the choice of sites.
+- WPKeep notes the last 200 questions and the sites they were about. If it can't write the note, Claude gets no answer.
+
 Logging in:
 
 - Three tools use only what WPKeep knows already, and say how old it is.

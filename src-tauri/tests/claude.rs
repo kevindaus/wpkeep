@@ -4,6 +4,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    io::Cursor,
     path::Path,
     process::Stdio,
     sync::Arc,
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use wpkeep::{
     backend::Backend,
-    claude::{Claude, EXTENSION, address},
+    claude::{Claude, EXTENSION, address, package},
 };
 use wpkeep_core::{
     connections::SiteDetails,
@@ -532,4 +533,46 @@ async fn the_extension_reaches_wpkeep() {
     assert_eq!(answers[2]["result"]["isError"], true);
     assert!(text(2).contains("no such site"), "{}", text(2));
     keeping.abort();
+}
+
+#[tokio::test]
+async fn the_user_sees_what_claude_asked_for() {
+    let computer = Computer::new().await;
+    computer.share(true, &[computer.shared]).await;
+    let mut questions = computer.claude.questions();
+    computer.ask("list_sites", json!({})).await.unwrap();
+    questions.recv().await.unwrap();
+    for (site, works) in [(computer.shared, true), (computer.hidden, false)] {
+        let answer = computer.ask("get_site", json!({ "site_id": site })).await;
+        assert_eq!(answer.is_ok(), works);
+    }
+    // Only the extension's own tools are worth a line.
+    computer.ask("files.read", json!({})).await.unwrap_err();
+
+    let view = computer.claude.view().await.unwrap();
+    assert_eq!(view.sites, [computer.shared]);
+    let asked: Vec<_> = view
+        .asked
+        .iter()
+        .map(|one| (one.tool.as_str(), one.site_names.len(), one.was_answered))
+        .collect();
+    let expected = [
+        ("get_site", 0, false),
+        ("get_site", 1, true),
+        ("list_sites", 0, true),
+    ];
+    assert_eq!(asked, expected);
+}
+
+/// The Claude app refuses a package that it can't read.
+#[test]
+fn the_package_has_all_files() {
+    let mut package = zip::ZipArchive::new(Cursor::new(package().unwrap())).unwrap();
+    let manifest: Value =
+        serde_json::from_reader(package.by_name("manifest.json").unwrap()).unwrap();
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+    for file in ["entry_point", "icon"] {
+        let name = manifest["server"].get(file).unwrap_or(&manifest[file]);
+        assert!(package.by_name(name.as_str().unwrap()).unwrap().size() > 0);
+    }
 }

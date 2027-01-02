@@ -10,6 +10,7 @@ import type { BackupSettings } from "./generated/BackupSettings";
 import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
 import type { ChosenFileView } from "./generated/ChosenFileView";
+import type { ClaudeView } from "./generated/ClaudeView";
 import type { CronStatusOutput } from "./generated/CronStatusOutput";
 import type { CronView } from "./generated/CronView";
 import type { CredentialKind } from "./generated/CredentialKind";
@@ -279,6 +280,14 @@ export const onBackupsChanged = (listener: () => void) => listen("backups-change
 /** Also when one was deleted or settings changed, but not for progress. */
 export const onBackupEnded = (listener: () => void) => listen("backup-ended", listener);
 export const onUptimeChanged = (listener: () => void) => listen("uptime-changed", listener);
+
+export const claudeStatus = () => invoke<ClaudeView>("claude_status");
+/** Takes effect at once. */
+export const claudeSave = (isOn: boolean, sites: string[]) =>
+  invoke<void>("claude_save", { isOn, sites });
+/** Opens the extension in the Claude app. Shares nothing by itself. */
+export const claudeConnect = () => invoke<void>("claude_connect");
+export const onClaudeAsked = (listener: () => void) => listen("claude-asked", listener);
 
 export const updateCheck = () => invoke<UpdateView | null>("update_check");
 /** Restarts WPKeep when it works, so it only ever comes back with an error. */

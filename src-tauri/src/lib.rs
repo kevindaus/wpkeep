@@ -17,7 +17,7 @@ mod upload;
 pub mod uptime;
 pub mod views;
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -39,6 +39,8 @@ const BACKUPS_CHANGED: &str = "backups-changed";
 const BACKUP_ENDED: &str = "backup-ended";
 /// Tells the interface to read which websites are up again.
 const UPTIME_CHANGED: &str = "uptime-changed";
+/// Claude asked for something, so its history is longer.
+const CLAUDE_ASKED: &str = "claude-asked";
 
 /// The user dropped files on the window.
 const FILES_DROPPED: &str = "files-dropped";
@@ -75,12 +77,21 @@ pub fn run() -> tauri::Result<()> {
                 announce(window, backend.uptime.changes(), UPTIME_CHANGED);
                 tauri::async_runtime::spawn(backend.uptime.clone().keep_checking());
                 tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
-                tauri::async_runtime::spawn(answer_claude(backend.clone(), folder.clone()));
+            }
+            let claude = started.as_ref().map_err(Clone::clone).and_then(|backend| {
+                tauri::async_runtime::block_on(Claude::new(backend.clone())).map(Arc::new)
+            });
+            if let Ok(claude) = &claude {
+                announce(app.handle(), claude.questions(), CLAUDE_ASKED);
+                let (claude, folder) = (claude.clone(), folder.clone());
+                // Does nothing until the user switches the connection on.
+                tauri::async_runtime::spawn(async move { claude.keep_answering(&folder).await });
             }
             app.manage(Updates::default());
             app.manage(ChosenFiles::default());
             app.manage(Started {
                 backend: started,
+                claude,
                 folder,
             });
             Ok(())
@@ -164,18 +175,13 @@ pub fn run() -> tauri::Result<()> {
             commands::recovery_code_saved,
             commands::recovery_code_enter,
             commands::recovery_code_replace,
+            commands::claude_status,
+            commands::claude_save,
+            commands::claude_connect,
             commands::update_check,
             commands::update_install,
         ])
         .run(tauri::generate_context!())
-}
-
-/// Does nothing until the user switches the connection on.
-async fn answer_claude(backend: Arc<Backend>, folder: PathBuf) {
-    match Claude::new(backend).await {
-        Ok(claude) => Arc::new(claude).keep_answering(&folder).await,
-        Err(error) => tracing::error!(code = ?error.code, "Claude can't be connected"),
-    }
 }
 
 fn announce<T: Clone + Send + 'static>(

@@ -76,6 +76,9 @@
     "allow-recovery-code-saved",
     "allow-recovery-code-enter",
     "allow-recovery-code-replace",
+    "allow-claude-status",
+    "allow-claude-save",
+    "allow-claude-connect",
     "allow-update-check",
     "allow-update-install"
   ]

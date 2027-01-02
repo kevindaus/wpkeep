@@ -2,6 +2,7 @@
 //! rules. The extension in the folder `claude` is the other half.
 
 mod door;
+mod extension;
 mod text;
 mod tools;
 
@@ -9,22 +10,24 @@ use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, watch};
+use time::OffsetDateTime;
+use tokio::sync::{Semaphore, broadcast, watch};
 use uuid::Uuid;
 use wpkeep_core::{
     connections::SiteSnapshot,
     contracts::{ErrorCategory, ErrorCode, Operation, SiteId, WpKeepError},
     operations::{PluginsList, SiteCheck, SystemInfo, ThemesList},
 };
-use wpkeep_infra::ClaudeAccess;
+use wpkeep_infra::{ClaudeAccess, ClaudeAsked};
 
 use crate::{
     backend::Backend,
-    views::{SoftwareView, UptimeView, VaultView},
+    views::{ClaudeView, SoftwareView, UptimeView, VaultView},
 };
 use tools::{Asked, FindSoftware, GetSite, ListSites, ReadAgain, SiteFacts};
 
 pub use door::address;
+pub use extension::{CAN_CONNECT, open_extension, package};
 pub use tools::definitions;
 
 /// Goes up when an older extension can't work with this version any more.
@@ -49,6 +52,7 @@ pub struct Claude {
     backend: Arc<Backend>,
     reading: Semaphore,
     is_on: watch::Sender<bool>,
+    asked: broadcast::Sender<()>,
 }
 
 impl Claude {
@@ -58,11 +62,24 @@ impl Claude {
             backend,
             reading: Semaphore::new(READ_AT_ONCE),
             is_on: watch::Sender::new(is_on),
+            asked: broadcast::Sender::new(16),
         })
     }
 
     pub async fn access(&self) -> Result<ClaudeAccess, WpKeepError> {
         self.backend.claude_access().await
+    }
+
+    /// Everything the user sees about the connection.
+    pub async fn view(&self) -> Result<ClaudeView, WpKeepError> {
+        let access = self.access().await?;
+        Ok(ClaudeView::new(access, self.backend.claude_asked().await?))
+    }
+
+    /// Tells when Claude asked for something.
+    #[must_use]
+    pub fn questions(&self) -> broadcast::Receiver<()> {
+        self.asked.subscribe()
     }
 
     /// Takes effect at once, also for a question that is being answered.
@@ -79,8 +96,45 @@ impl Claude {
         door::keep(self, folder).await;
     }
 
-    /// Does what one tool promises.
+    /// Does what one tool promises, and notes it for the user.
     pub async fn answer(&self, tool: &str, arguments: Value) -> Result<Value, Refusal> {
+        let site_names = self.shared_names(&arguments).await;
+        let answer = self.find_answer(tool, arguments).await;
+        if tools::NAMES.contains(&tool) {
+            let asked = ClaudeAsked {
+                at: OffsetDateTime::now_utc(),
+                tool: tool.to_owned(),
+                site_names,
+                was_answered: answer.is_ok(),
+            };
+            // Nothing leaves without a trace.
+            if self.backend.save_claude_asked(asked).await.is_err() {
+                return Err(own_data());
+            }
+            let _ = self.asked.send(());
+        }
+        answer
+    }
+
+    /// The sites that a question names, if the user shares them.
+    async fn shared_names(&self, arguments: &Value) -> Vec<String> {
+        let Ok(allowed) = self.allowed().await else {
+            return Vec::new();
+        };
+        let many = arguments["site_ids"].as_array().into_iter().flatten();
+        let named: Vec<SiteId> = many
+            .chain([&arguments["site_id"]])
+            .filter_map(|id| serde_json::from_value(id.clone()).ok())
+            .collect();
+        let sites = self.backend.connections.sites().into_iter();
+        sites
+            .map(|one| one.site)
+            .filter(|site| named.contains(&site.id) && allowed.allows(site.id))
+            .map(|site| site.name)
+            .collect()
+    }
+
+    async fn find_answer(&self, tool: &str, arguments: Value) -> Result<Value, Refusal> {
         let allowed = self.allowed().await?;
         match self.backend.vault_status().await {
             Ok(VaultView::Ready) => {}

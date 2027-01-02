@@ -33,8 +33,8 @@ use wpkeep_core::{
     },
 };
 use wpkeep_infra::{
-    ClaudeAccess, Database, EncryptedCredentials, OldFilesStore, OsVault, PassphraseVault,
-    SavedAnswer, StartedBy,
+    ClaudeAccess, ClaudeAsked, Database, EncryptedCredentials, OldFilesStore, OsVault,
+    PassphraseVault, SavedAnswer, StartedBy,
 };
 
 use wpkeep_sftp::{FoundFolder, find_sites};
@@ -540,6 +540,14 @@ impl Backend {
 
     pub async fn save_claude_access(&self, access: ClaudeAccess) -> Result<()> {
         self.database.save_claude_access(access).await
+    }
+
+    pub async fn claude_asked(&self) -> Result<Vec<ClaudeAsked>> {
+        self.database.claude_asked().await
+    }
+
+    pub async fn save_claude_asked(&self, asked: ClaudeAsked) -> Result<()> {
+        self.database.save_claude_asked(asked).await
     }
 
     /// Starts a backup and returns at once. See [`Backups::start`].

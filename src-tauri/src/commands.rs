@@ -20,17 +20,18 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot::error::RecvError;
 use uuid::Uuid;
 
-use wpkeep_infra::StartedBy;
+use wpkeep_infra::{ClaudeAccess, StartedBy};
 
 use crate::{
     backend::Backend,
     chosen_files::ChosenFiles,
+    claude::{Claude, open_extension},
     download::usual_name,
     show::show_in_folder,
     updates::{self, Updates},
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
-        ChosenFileView, CronView, ErrorView, FoundFolderView, HostKeyView, LogLineView,
+        ChosenFileView, ClaudeView, CronView, ErrorView, FoundFolderView, HostKeyView, LogLineView,
         OldFilesView, OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView,
         SiteForm, SiteView, SoftwareView, TransferView, UpdateView, UptimeView, VaultView,
     },
@@ -43,6 +44,7 @@ const TRANSFER_PROGRESS: &str = "transfer-progress";
 pub struct Started {
     /// The backend, or why it could not start.
     pub backend: Result<Arc<Backend>, WpKeepError>,
+    pub claude: Result<Arc<Claude>, WpKeepError>,
     /// Where the app keeps its data.
     pub folder: PathBuf,
 }
@@ -53,6 +55,13 @@ impl Started {
     fn backend(&self) -> Answer<&Backend> {
         match &self.backend {
             Ok(backend) => Ok(backend),
+            Err(error) => Err(error.clone().into()),
+        }
+    }
+
+    fn claude(&self) -> Answer<&Claude> {
+        match &self.claude {
+            Ok(claude) => Ok(claude),
             Err(error) => Err(error.clone().into()),
         }
     }
@@ -770,6 +779,29 @@ pub async fn recovery_code_enter(app: State<'_, Started>, code: String) -> Answe
 #[tauri::command]
 pub async fn recovery_code_replace(app: State<'_, Started>) -> Answer {
     Ok(app.backend()?.backups.replace_recovery_code().await?)
+}
+
+/// What Claude may see, and what it asked for.
+#[tauri::command]
+pub async fn claude_status(app: State<'_, Started>) -> Answer<ClaudeView> {
+    Ok(app.claude()?.view().await?)
+}
+
+/// Replaces what Claude may see.
+#[tauri::command]
+pub async fn claude_save(app: State<'_, Started>, is_on: bool, sites: Vec<SiteId>) -> Answer {
+    let sites = sites.into_iter().collect();
+    Ok(app
+        .claude()?
+        .set_access(ClaudeAccess { is_on, sites })
+        .await?)
+}
+
+/// Hands the extension to the Claude app, which asks the user about it.
+/// Shares nothing by itself.
+#[tauri::command]
+pub async fn claude_connect(app: State<'_, Started>) -> Answer {
+    Ok(open_extension(&app.folder).await?)
 }
 
 #[tauri::command]

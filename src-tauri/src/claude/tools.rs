@@ -16,6 +16,8 @@ pub const FIND_SOFTWARE: &str = "find_plugins_and_themes";
 pub const GET_SITE: &str = "get_site";
 pub const READ_SITE_AGAIN: &str = "read_site_again";
 
+pub const NAMES: [&str; 4] = [LIST_SITES, FIND_SOFTWARE, GET_SITE, READ_SITE_AGAIN];
+
 const SITES_AT_ONCE: usize = 100;
 const FOUND_AT_ONCE: usize = 200;
 const BACKUPS: usize = 10;

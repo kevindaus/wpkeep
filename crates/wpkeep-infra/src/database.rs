@@ -18,6 +18,7 @@ const MIGRATIONS: &[M<'_>] = &[
     M::up(include_str!("migrations/008_backup_settings.sql")),
     M::up(include_str!("migrations/009_old_files.sql")),
     M::up(include_str!("migrations/010_claude_access.sql")),
+    M::up(include_str!("migrations/011_claude_asked.sql")),
 ];
 
 /// WPKeep's own data file. Clones share one connection.
