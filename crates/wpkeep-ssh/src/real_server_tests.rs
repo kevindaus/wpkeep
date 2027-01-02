@@ -13,15 +13,16 @@ use wpkeep_core::{
     contracts::{
         Adapter, AdapterKind, AdapterSession, BackupId, BackupPart, BackupSink, BackupSource,
         CapabilityState, ConnectionExt, CredentialKind, Effect, Environment, ErrorCode,
-        ExecuteOptions, IdentityStrength, KeySetup, Operation, Result, RunContext, SecretBytes,
-        WpKeepError,
+        ExecuteOptions, IdentityStrength, KeySetup, Operation, OperationId, Result, RunContext,
+        SecretBytes, WpKeepError,
     },
+    health::{Check, Finding, Known, examine},
     operations::{
-        BackupScope, CronStatus, CronStatusOutput, Dispatcher, NoInput, PhpSource, PluginsActivate,
-        PluginsDeactivate, PluginsList, PluginsListOutput, PluginsUpdate, RESTORE_BEGINS, Registry,
-        SiteBackup, SiteBackupInput, SiteCheck, SiteRestore, SiteRestoreInput, SystemInfo,
-        SystemInfoOutput, ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate,
-        WordpressUpdate,
+        BackupScope, CronStatus, CronStatusOutput, Dispatcher, ErrorLog, NoInput, PhpSource,
+        PluginsActivate, PluginsDeactivate, PluginsList, PluginsListOutput, PluginsUpdate,
+        RESTORE_BEGINS, Registration, Registry, SiteBackup, SiteBackupInput, SiteCheck, SiteHealth,
+        SiteHealthOutput, SiteRestore, SiteRestoreInput, SystemInfo, SystemInfoOutput, ThemeState,
+        ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate, WordpressUpdate,
     },
 };
 use wpkeep_infra::{
@@ -1125,5 +1126,79 @@ async fn real_server_lists_overdue_tasks() {
             .iter()
             .filter(|task| task.hook == "wpkeep_late");
         assert_eq!(late.count(), usize::from(disabled));
+    }
+}
+
+/// Everything that the database of this site holds, except for when WordPress
+/// last looked for overdue tasks. It does that on every start, also for a
+/// visitor.
+async fn stored(database: &'static str) -> String {
+    let dump = Command::tool("mysqldump")
+        .option("--skip-dump-date")
+        .option("--skip-extended-insert")
+        .option(database);
+    let text = as_root(dump).await;
+    assert!(text.contains("users_can_register"));
+    let lines = text.lines();
+    lines
+        .filter(|line| !line.contains("'_transient_doing_cron'"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_reads_health_and_changes_nothing() {
+    const UNWELL: &str = "/home/site/unwell";
+    let before = stored("unwell").await;
+    for user in ["site", "root"] {
+        let session = open(&client(user, UNWELL).await).await.unwrap();
+        let read = async |operation: OperationId| {
+            let answer = session.run(&operation, json!({}), &context(LIMIT)).await;
+            answer.unwrap()
+        };
+        let settings = read(SiteHealth::ID).await;
+        assert!(!settings.to_string().contains(password().as_str()));
+        let settings: SiteHealthOutput = serde_json::from_value(settings).unwrap();
+        assert_eq!(settings.error_log, Some(ErrorLog::Usual));
+        let info: SystemInfoOutput = serde_json::from_value(read(SystemInfo::ID).await).unwrap();
+        let tasks: CronStatusOutput = serde_json::from_value(read(CronStatus::ID).await).unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        let known = Known {
+            environment: Environment::Production,
+            info: Some(&info),
+            settings: Some(&settings),
+            tasks: Some((&tasks, now)),
+        };
+        let report = examine(known, now);
+        assert!(report.unknown.is_empty(), "{:?}", report.unknown);
+        let found: Vec<_> = report.findings.iter().map(Finding::check).collect();
+        let mut expected = vec![Check::ErrorsShown, Check::OpenRegistration, Check::Https];
+        // One of the two test servers has PHP 7.4.
+        if info.php_version.starts_with("7.") {
+            expected.push(Check::PhpSupport);
+        }
+        expected.extend([Check::LateTasks, Check::HiddenFromSearch]);
+        assert_eq!(found, expected);
+    }
+    assert!(before == stored("unwell").await, "reading changed the site");
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_reads_the_health_of_ordinary_and_noisy_sites() {
+    for (user, folder) in [("site", TRICKY), ("other", NETWORK)] {
+        let session = open(&client(user, folder).await).await.unwrap();
+        let settings = session
+            .run(&SiteHealth::ID, json!({}), &context(LIMIT))
+            .await
+            .unwrap();
+        let settings: SiteHealthOutput = serde_json::from_value(settings).unwrap();
+        assert_eq!(settings.errors_shown, Some(false), "{folder}");
+        assert_eq!(settings.error_log, Some(ErrorLog::Off));
+        assert_eq!(settings.registration, Some(Registration::Closed));
+        assert_eq!(settings.hidden_from_search, Some(false));
+        assert!(settings.home.unwrap().starts_with("https://"));
+        assert!(settings.address.unwrap().starts_with("https://"));
     }
 }

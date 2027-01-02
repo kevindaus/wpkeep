@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::{
     CronRun, CronStatus, FilesDelete, FilesDownload, FilesInfo, FilesList, FilesMakeFolder,
     FilesMove, FilesPutBack, FilesRead, FilesReadPrivate, FilesUpload, FilesWrite, SiteBackup,
-    SiteRestore,
+    SiteHealth, SiteRestore,
     catalog::{
         PluginsActivate, PluginsDeactivate, PluginsList, PluginsUpdate, SiteCheck, SystemInfo,
         ThemesActivate, ThemesList, ThemesUpdate, WordpressUpdate,
@@ -50,6 +50,7 @@ impl Registry {
             .with::<CronStatus>()?
             .with::<CronRun>()?
             .with::<WordpressUpdate>()?
+            .with::<SiteHealth>()?
             .with::<FilesList>()?
             .with::<FilesInfo>()?
             .with::<FilesRead>()?

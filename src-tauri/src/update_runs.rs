@@ -1,5 +1,5 @@
 //! Installs several updates on one site, with one backup before and a look at
-//! the site after each. ADR 36 has the rules.
+//! the site after each. ADR 41 has the rules.
 
 use std::{
     collections::HashMap,
