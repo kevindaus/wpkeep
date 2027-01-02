@@ -72,6 +72,27 @@ impl Operation for CronStatus {
     }
 }
 
+/// How often WPKeep has a site run its overdue tasks by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct CronSettings {
+    /// In minutes. Nothing if only the user starts them.
+    pub every: Option<u16>,
+}
+
+impl Validate for CronSettings {
+    fn validate(&self) -> Result<(), String> {
+        // Less often than this is no help, and more often is a burden.
+        match self.every {
+            Some(minutes) if !(5..=24 * 60).contains(&minutes) => {
+                Err("choose between 5 minutes and a day".to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Lets WordPress run the tasks that are overdue. WPKeep asks for it at the
 /// site's public address, so no adapter handles it. It is defined here so that
 /// it needs the same agreement and leaves the same record as other changes.

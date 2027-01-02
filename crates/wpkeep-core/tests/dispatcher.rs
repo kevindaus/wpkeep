@@ -638,6 +638,24 @@ async fn work_beside_the_connections_follows_the_same_rules() {
     assert_eq!(refused, Err(ErrorCode::PolicyBlocked));
     assert_eq!(run(Some(&token)).await, Ok(()));
 
+    // What the user agreed to once keeps away too, and leaves no record.
+    let unattended = async || {
+        world
+            .dispatcher
+            .run_unattended(world.site, &CronRun::ID, async { Ok(()) })
+            .await
+    };
+    let change = site.execute::<Update>(update("a"), world.agree("a"));
+    let meanwhile = async {
+        sleep(Duration::from_secs(1)).await;
+        unattended().await.map_err(|error| error.code)
+    };
+    let (_, refused) = tokio::join!(change, meanwhile);
+    assert_eq!(refused, Err(ErrorCode::PolicyBlocked));
+    let before = world.store.recent_runs(100).await.unwrap().len();
+    unattended().await.unwrap();
+    assert_eq!(world.store.recent_runs(100).await.unwrap().len(), before);
+
     // Nobody has to wait for a read.
     let token = agree();
     let read = site.execute::<SystemInfo>(NoInput {}, ExecuteOptions::default());
