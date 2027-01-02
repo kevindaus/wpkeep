@@ -77,6 +77,22 @@ fn is_backing_up() -> WpKeepError {
     )
 }
 
+/// How the user agreed to a change.
+#[derive(Clone, Copy)]
+pub enum Agreement<'a> {
+    /// To this one, if the site needs that.
+    Now(Option<&'a ConfirmationToken>),
+    /// Once for all times, by a setting.
+    Standing,
+}
+
+/// What became of work that needs none of the site's connections.
+pub enum Beside<T> {
+    Done(T),
+    /// Nothing happened, for this reason. A connection may be able to do it.
+    NoWayIn(WpKeepError),
+}
+
 /// How far a run got.
 #[derive(Default)]
 struct Trail {
@@ -248,43 +264,85 @@ impl Dispatcher {
     /// same rules as [`Self::execute`]. Reads and backups can go on meanwhile,
     /// as they do when a visitor makes WordPress do the same. If WPKeep is
     /// changing the site, it is refused and doesn't wait.
-    pub async fn run_beside<T>(
+    ///
+    /// If `work` finds no way in, the site's connections do it instead.
+    pub async fn run_beside<O: Operation>(
         &self,
         site: SiteId,
-        operation: &OperationId,
-        confirmation: Option<&ConfirmationToken>,
-        work: impl Future<Output = Result<T>>,
-    ) -> Result<T> {
+        agreement: Agreement<'_>,
+        work: impl Future<Output = Result<Beside<O::Output>>>,
+    ) -> Result<O::Output> {
         let input = Value::Object(serde_json::Map::new());
-        let definition = self.definition(operation, &input)?;
+        let definition = self.definition(&O::ID, &input)?;
         let snapshot = self.connections.site(site)?;
         allow(&snapshot.site, definition.risk)?;
         let _turn = self.turn_beside(site)?;
-        self.check_agreed(&snapshot.site, definition, &input, confirmation)?;
+        let Agreement::Now(token) = agreement else {
+            // It happens too often to record each run.
+            let mut trail = Trail::default();
+            return self
+                .beside::<O>(
+                    &snapshot,
+                    definition,
+                    &input,
+                    work,
+                    RunId::random(),
+                    &mut trail,
+                )
+                .await;
+        };
+        self.check_agreed(&snapshot.site, definition, &input, token)?;
 
-        let mut run = new_record(RunId::random(), &snapshot.site, operation);
+        let mut run = new_record(RunId::random(), &snapshot.site, &O::ID);
         // Without a record, nothing runs.
         self.runs.save_run(&run).await?;
-        let result = work.await;
+        let mut trail = Trail::default();
+        let result = self
+            .beside::<O>(&snapshot, definition, &input, work, run.id, &mut trail)
+            .await;
+        run.adapter = trail.adapter;
         close_record(&mut run, &result);
-        tracing::info!(run = %run.id, %site, %operation, code = ?run.error, "operation finished");
+        tracing::info!(
+            run = %run.id, %site, operation = %O::ID, adapter = ?run.adapter, code = ?run.error,
+            "operation finished"
+        );
         let _ = self.runs.save_run(&run).await;
         result
     }
 
-    /// Like [`Self::run_beside`], for what the user has agreed to once for all
-    /// times. It happens too often to record each run.
-    pub async fn run_unattended<T>(
+    async fn beside<O: Operation>(
         &self,
-        site: SiteId,
-        operation: &OperationId,
-        work: impl Future<Output = Result<T>>,
-    ) -> Result<T> {
-        let input = Value::Object(serde_json::Map::new());
-        let definition = self.definition(operation, &input)?;
-        allow(&self.connections.site(site)?.site, definition.risk)?;
-        let _turn = self.turn_beside(site)?;
-        work.await
+        snapshot: &SiteSnapshot,
+        definition: &OperationDefinition,
+        input: &Value,
+        work: impl Future<Output = Result<Beside<O::Output>>>,
+        run: RunId,
+        trail: &mut Trail,
+    ) -> Result<O::Output> {
+        let refused = match work.await? {
+            Beside::Done(output) => return Ok(output),
+            Beside::NoWayIn(refused) => refused,
+        };
+        let context = RunContext::new(run, Instant::now() + definition.timeout);
+        let result = self
+            .try_adapters(snapshot, definition, input, &context, trail)
+            .await;
+        match result {
+            Ok(value) => serde_json::from_value(value).map_err(|_| {
+                WpKeepError::new(
+                    ErrorCode::InvalidResponse,
+                    interrupted_effect(definition.risk),
+                    "The site sent an answer WPKeep doesn't understand.",
+                )
+            }),
+            Err(error) if error.code == ErrorCode::NoAdapter => Err(refused),
+            // Nothing happened, so both reasons matter.
+            Err(mut error) if error.effect == Effect::None => {
+                error.message = format!("{} {}", refused.message, error.message);
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Keeps changes away from the site until the answer is dropped.

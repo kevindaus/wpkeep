@@ -35,6 +35,8 @@ pub struct Site {
     pub(crate) folder: String,
     pub(crate) wp_cli: String,
     pub(crate) owner: Option<Owner>,
+    /// The first two numbers.
+    pub wp_cli_version: (u32, u32),
 }
 
 #[derive(Deserialize)]
@@ -101,7 +103,8 @@ impl Site {
             "Looking for WordPress in {}.",
             settings.site_folder
         ));
-        let site = Self {
+        let mut site = Self {
+            wp_cli_version: (0, 0),
             folder: settings.site_folder.clone(),
             wp_cli: settings.wp_cli.clone(),
             owner: connection
@@ -129,6 +132,7 @@ impl Site {
                 format!("WP-CLI on this server is too old. WPKeep needs {major}.{minor} or newer."),
             ));
         }
+        site.wp_cli_version = numbers(&info.wp_cli_version).unwrap_or_default();
         Ok(site)
     }
 

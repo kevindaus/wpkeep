@@ -94,18 +94,33 @@ impl Validate for CronSettings {
 }
 
 /// Lets WordPress run the tasks that are overdue. WPKeep asks for it at the
-/// site's public address, so no adapter handles it. It is defined here so that
-/// it needs the same agreement and leaves the same record as other changes.
+/// site's public address first, and uses a connection only if that is refused.
 pub struct CronRun;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CronRunOutput {
+    /// The address answered. WordPress doesn't say whether it ran anything.
+    Asked,
+    /// The address was still busy when WPKeep stopped waiting.
+    Working,
+    /// A connection ran all that was overdue.
+    Ran,
+    /// WordPress's lock was set, by another run or by one that crashed.
+    Locked,
+}
+
+impl Validate for CronRunOutput {}
 
 impl Operation for CronRun {
     type Input = NoInput;
-    type Output = NoInput;
+    type Output = CronRunOutput;
 
     const ID: OperationId = OperationId::from_static("cron.run");
     const VERSION: u32 = 1;
     const RISK: Risk = Risk::Change;
-    const TIMEOUT: Duration = Duration::from_secs(60);
+    /// Over a connection, a task is cut off when the time is up.
+    const TIMEOUT: Duration = Duration::from_secs(10 * 60);
     const RETRY: RetryPolicy = RetryPolicy {
         max_attempts: 1,
         safe_to_repeat: false,

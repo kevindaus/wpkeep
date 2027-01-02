@@ -16,7 +16,7 @@ use wpkeep_core::{
         KeySetup, Operation, OperationId, Result, RunContext, SecretBytes, WpKeepError,
     },
     operations::{
-        CronStatus, PluginsActivate, PluginsActivateInput, PluginsDeactivate,
+        CronRun, CronStatus, PluginsActivate, PluginsActivateInput, PluginsDeactivate,
         PluginsDeactivateInput, PluginsList, PluginsUpdate, SiteBackup, SiteCheck, SiteRestore,
         SystemInfo, ThemesActivate, ThemesList, ThemesUpdate,
     },
@@ -50,6 +50,7 @@ impl SshAdapter {
                 ThemesList::ID,
                 SiteCheck::ID,
                 CronStatus::ID,
+                CronRun::ID,
                 SiteBackup::ID,
                 SiteRestore::ID,
                 PluginsActivate::ID,
@@ -212,6 +213,8 @@ impl AdapterSession for SshSession {
             answer(site.check(&self.connection, context).await?)
         } else if *operation == CronStatus::ID {
             answer(site.cron(&self.connection, context).await?)
+        } else if *operation == CronRun::ID {
+            answer(site.run_cron(&self.connection, context).await?)
         } else if *operation == SiteBackup::ID {
             let sink = context.backup.as_deref().ok_or_else(|| {
                 WpKeepError::harmless(

@@ -93,6 +93,18 @@ wp_as site option update siteurl https://late.test/wp --path=/home/site/late
 wp_as site config set DISABLE_WP_CRON true --raw --path=/home/site/late
 wp_as site cron event schedule wpkeep_late "now -1 hour" --path=/home/site/late
 
+# One of its tasks crashes, and only a plugin knows them.
+new_site site /home/site/cron cron
+wp_as site core install --path=/home/site/cron --url=https://cron.test "${install[@]}"
+mkdir -p /home/site/cron/wp-content/plugins/tasks
+echo '<?php /* Plugin Name: Tasks */ add_action("wpkeep_crash", function () { missing_in_task(); });' \
+  >/home/site/cron/wp-content/plugins/tasks/tasks.php
+chown -R site: /home/site/cron
+wp_as site plugin activate tasks --path=/home/site/cron
+wp_as site cron event schedule wpkeep_first "now -3 hours" --path=/home/site/cron
+wp_as site cron event schedule wpkeep_crash "now -2 hours" --path=/home/site/cron
+wp_as site cron event schedule wpkeep_last "now -1 hour" --path=/home/site/cron
+
 # Sites that the tests change.
 plugin() { # name code
   mkdir -p "$plugins/$1"

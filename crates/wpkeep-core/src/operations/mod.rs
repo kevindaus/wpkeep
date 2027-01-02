@@ -16,7 +16,7 @@ pub use backup::*;
 pub use backup_settings::*;
 pub use catalog::*;
 pub use cron::*;
-pub use dispatcher::{Dispatcher, SiteConnection};
+pub use dispatcher::{Agreement, Beside, Dispatcher, SiteConnection};
 pub use file_changes::*;
 pub use files::*;
 pub use registry::{Registry, RegistryError};

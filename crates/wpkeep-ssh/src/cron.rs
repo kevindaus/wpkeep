@@ -4,19 +4,24 @@ use serde::Deserialize;
 use serde_json::Value;
 use time::OffsetDateTime;
 use wpkeep_core::{
-    contracts::{Result, RunContext},
-    operations::{CronStatusOutput, CronTask, MOST_NAMED_TASKS},
+    contracts::{Effect, ErrorCode, Result, Risk, RunContext, WpKeepError, interrupted_effect},
+    operations::{CronRunOutput, CronStatusOutput, CronTask, MOST_NAMED_TASKS},
 };
 
 use crate::{
     SshConnection,
     run::Output,
-    wordpress::{Site, find_address, find_json, succeed, tidy, unreadable},
+    wordpress::{
+        Site, failure, find_address, find_json, succeed, tidy, unreadable, why_php_stopped,
+    },
 };
 
 /// WordPress itself calls a task late after this long. A task that is due this
 /// minute is about to run.
 const LATE_AFTER: time::Duration = time::Duration::minutes(1);
+
+/// Older versions ignore WordPress's lock, so a task could run twice.
+const OLDEST_TO_RUN_TASKS: (u32, u32) = (3, 0);
 
 #[derive(Deserialize)]
 struct TaskRow {
@@ -66,6 +71,54 @@ impl Site {
         status.disabled = is_disabled(&disabled);
         status.address = find_address(&address.stdout);
         Ok(status)
+    }
+
+    /// Runs what is overdue, with the site's plugins, as the website does.
+    pub async fn run_cron(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<CronRunOutput> {
+        if self.wp_cli_version < OLDEST_TO_RUN_TASKS {
+            return Err(WpKeepError::harmless(
+                ErrorCode::Unsupported,
+                "To run tasks over SSH, the server needs WP-CLI 3.0 or newer.",
+            ));
+        }
+        let command = self.wp_with_plugins(&["cron", "event", "run", "--due-now"])?;
+        ran(&connection.run(&command, context).await?)
+    }
+}
+
+fn ran(output: &Output) -> Result<CronRunOutput> {
+    let says = |part: &str| {
+        [&output.stdout, &output.stderr]
+            .iter()
+            .any(|text| String::from_utf8_lossy(text).contains(part))
+    };
+    if output.exit_code != Some(0) {
+        let Some(reason) = why_php_stopped(output) else {
+            return Err(failure(output));
+        };
+        return Err(WpKeepError::new(
+            ErrorCode::WordpressError,
+            Effect::Partial,
+            format!(
+                "WordPress stopped with an error when WPKeep ran its tasks over SSH, so some may not have run. {reason}"
+            ),
+        ));
+    }
+    if says("Success: Executed a total of") {
+        Ok(CronRunOutput::Ran)
+    } else if says("already in progress") {
+        Ok(CronRunOutput::Locked)
+    } else {
+        // A task can end PHP early without an error.
+        Err(WpKeepError::new(
+            ErrorCode::InvalidResponse,
+            interrupted_effect(Risk::Change),
+            "WPKeep can't tell whether the tasks ran.",
+        ))
     }
 }
 
@@ -146,6 +199,27 @@ mod tests {
         assert_eq!(status.overdue, 200);
         assert_eq!(status.overdue_tasks.len(), MOST_NAMED_TASKS);
         assert_eq!(status.next_at, None);
+    }
+
+    #[test]
+    fn what_wp_cli_says_about_a_run() {
+        let read = |exit_code, stdout: &str, stderr: &str| {
+            ran(&Output {
+                exit_code: Some(exit_code),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        };
+        let done =
+            "Executed the cron event 'a' in 0.001s.\nSuccess: Executed a total of 1 cron event.";
+        assert_eq!(read(0, done, "Notice"), Ok(CronRunOutput::Ran));
+        let locked = "Warning: A cron event run is already in progress; skipping.";
+        assert_eq!(read(0, "", locked), Ok(CronRunOutput::Locked));
+        assert_eq!(read(0, "", "").unwrap_err().effect, Effect::Unknown);
+        let crash = "PHP Fatal error:  Uncaught Error: Call to undefined function nope() in /a/wp-content/t.php:5";
+        let error = read(255, "", crash).unwrap_err();
+        assert_eq!(error.effect, Effect::Partial);
+        assert!(error.message.contains("nope()"), "{}", error.message);
     }
 
     #[test]

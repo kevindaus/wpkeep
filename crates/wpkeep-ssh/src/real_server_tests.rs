@@ -17,10 +17,11 @@ use wpkeep_core::{
         WpKeepError,
     },
     operations::{
-        BackupScope, CronStatus, CronStatusOutput, Dispatcher, NoInput, PhpSource, PluginsActivate,
-        PluginsDeactivate, PluginsList, PluginsListOutput, PluginsUpdate, RESTORE_BEGINS, Registry,
-        SiteBackup, SiteBackupInput, SiteCheck, SiteRestore, SiteRestoreInput, SystemInfo,
-        SystemInfoOutput, ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate,
+        BackupScope, CronRun, CronRunOutput, CronStatus, CronStatusOutput, Dispatcher, NoInput,
+        PhpSource, PluginsActivate, PluginsDeactivate, PluginsList, PluginsListOutput,
+        PluginsUpdate, RESTORE_BEGINS, Registry, SiteBackup, SiteBackupInput, SiteCheck,
+        SiteRestore, SiteRestoreInput, SystemInfo, SystemInfoOutput, ThemeState, ThemesActivate,
+        ThemesList, ThemesListOutput, ThemesUpdate,
     },
 };
 use wpkeep_infra::{
@@ -1097,4 +1098,47 @@ async fn real_server_lists_overdue_tasks() {
             .filter(|task| task.hook == "wpkeep_late");
         assert_eq!(late.count(), usize::from(disabled));
     }
+}
+
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_runs_overdue_tasks() {
+    let session = open(&client("site", "/home/site/cron").await)
+        .await
+        .unwrap();
+    let run = async || {
+        session
+            .run(&CronRun::ID, json!({}), &context(LIMIT))
+            .await
+            .map(|answer| serde_json::from_value::<CronRunOutput>(answer).unwrap())
+    };
+    let late = async || {
+        let status = session
+            .run(&CronStatus::ID, json!({}), &context(LIMIT))
+            .await
+            .unwrap();
+        let status: CronStatusOutput = serde_json::from_value(status).unwrap();
+        let tasks = status.overdue_tasks.iter().map(|task| task.hook.clone());
+        tasks
+            .filter(|hook| hook.starts_with("wpkeep_"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        late().await,
+        ["wpkeep_first", "wpkeep_crash", "wpkeep_last"]
+    );
+    let first = run().await.unwrap_err();
+    if first.code == ErrorCode::Unsupported {
+        // The server with the older WP-CLI. Nothing ran.
+        assert_eq!(late().await.len(), 3);
+        return;
+    }
+    assert_eq!(first.effect, Effect::Partial, "{first:?}");
+    assert!(first.message.contains("missing_in_task()"), "{first:?}");
+    assert_eq!(late().await, ["wpkeep_last"]);
+    // The crashed run left WordPress's lock behind.
+    assert_eq!(run().await, Ok(CronRunOutput::Locked));
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert_eq!(run().await, Ok(CronRunOutput::Ran));
+    assert_eq!(late().await, Vec::<String>::new());
 }
