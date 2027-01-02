@@ -43,9 +43,10 @@ use crate::{
     backups::Backups,
     cron::Cron,
     download::Download,
+    update_runs::UpdateRuns,
     upload::Upload,
     uptime::{Pace, Uptime},
-    views::{CronView, HostKeyView, OtherSiteView, SoftwareView, VaultView},
+    views::{CronView, HostKeyView, OtherSiteView, SoftwareView, UpdateItem, VaultView},
 };
 
 const LOOK_AT_SCHEDULE_EVERY: Duration = Duration::from_secs(60);
@@ -63,6 +64,7 @@ pub struct Backend {
     /// Nothing if this computer can't make secure connections to websites.
     agents: Option<SiteAgents>,
     pub uptime: Arc<Uptime>,
+    pub updates: Arc<UpdateRuns>,
     pub cron: Arc<Cron>,
     host_keys: Arc<HostKeys>,
     credentials: Arc<EncryptedCredentials>,
@@ -268,11 +270,21 @@ impl Backend {
                 cron.learn(saved.site, &status);
             }
         }
+        let backups = Arc::new(backups.await?);
+        let uptime = Arc::new(Uptime::new(connections.clone(), Pace::default()));
+        let updates = UpdateRuns::open(
+            dispatcher.clone(),
+            connections.clone(),
+            backups.clone(),
+            uptime.clone(),
+            database.clone(),
+        );
         Ok(Self {
             credentials,
             old_files: old_files.await,
-            backups: Arc::new(backups.await?),
-            uptime: Arc::new(Uptime::new(connections.clone(), Pace::default())),
+            updates: Arc::new(updates.await?),
+            backups,
+            uptime,
             cron: Arc::new(cron),
             dispatcher,
             database,
@@ -550,6 +562,12 @@ impl Backend {
         self.backups.start(site, by).await
     }
 
+    /// Starts updates and returns at once. See [`UpdateRuns::start`].
+    pub fn start_updates(&self, site: SiteId, items: Vec<UpdateItem>) -> Result<()> {
+        let _active = self.activity.try_read().map_err(|_| is_updating())?;
+        self.updates.start(site, items)
+    }
+
     /// Starts a restore and returns at once. See [`Backups::restore`].
     pub async fn restore_backup(&self, backup: BackupId, name: &str) -> Result<()> {
         let _active = self.activity.try_read().map_err(|_| is_updating())?;
@@ -579,17 +597,23 @@ impl Backend {
         }
     }
 
-    /// Starts scheduled backups for as long as the app runs. One that was
-    /// missed, because it didn't run, starts now.
+    /// Starts scheduled backups and updates for as long as the app runs. One
+    /// that was missed, because it didn't run, starts now.
     pub async fn keep_to_the_schedule(self: Arc<Self>) {
-        let mut ended = self.backups.outcomes();
+        let mut backup_ended = self.backups.outcomes();
+        let mut updates_ended = self.updates.outcomes();
         let mut tidied = Instant::now();
         loop {
             // An app update waits for nothing new to start.
-            if let Ok(_active) = self.activity.try_read()
-                && let Err(error) = self.backups.start_due(&ZonedDateTime::now()).await
-            {
-                tracing::warn!(code = ?error.code, "scheduled backups could not start");
+            if let Ok(_active) = self.activity.try_read() {
+                let now = ZonedDateTime::now();
+                // A site that needs both is backed up first.
+                if let Err(error) = self.backups.start_due(&now).await {
+                    tracing::warn!(code = ?error.code, "scheduled backups could not start");
+                }
+                if let Err(error) = self.updates.start_due(&now).await {
+                    tracing::warn!(code = ?error.code, "scheduled updates could not start");
+                }
             }
             if tidied.elapsed() >= TIDY_OLD_FILES_EVERY {
                 self.old_files.remove_old().await;
@@ -597,7 +621,8 @@ impl Backend {
             }
             tokio::select! {
                 () = tokio::time::sleep(LOOK_AT_SCHEDULE_EVERY) => {}
-                _ = ended.recv() => {}
+                _ = backup_ended.recv() => {}
+                _ = updates_ended.recv() => {}
             }
         }
     }

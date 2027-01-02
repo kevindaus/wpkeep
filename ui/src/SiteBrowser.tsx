@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useRef, useState } from "react";
 
+import { AutoUpdateSettings } from "./AutoUpdateSettings";
 import { BackupSettings } from "./BackupSettings";
 import { ChangeSites } from "./ChangeSites";
 import { type Change, plan, type SoftwareChip } from "./changes";
@@ -67,6 +68,7 @@ type Panel =
   | { group: string }
   | { label: Search }
   | { backups: true }
+  | { updates: true }
   | { tasks: true }
   | { act: Change; sites: ListedSite[] };
 
@@ -281,6 +283,13 @@ export function SiteBrowser({
         content: <BackupSettings onClose={close} />,
       };
     }
+    if (panel && "updates" in panel) {
+      return {
+        name: "Automatic updates",
+        key: "updates",
+        content: <AutoUpdateSettings sites={sites} onClose={close} />,
+      };
+    }
     if (panel && "tasks" in panel) {
       return {
         name: "Scheduled tasks",
@@ -406,6 +415,17 @@ export function SiteBrowser({
             disabled={changing}
             onClick={() => {
               setDrawer(false);
+              setPanel({ updates: true });
+            }}
+          >
+            <Icon name="refresh" />
+            <span className="truncate">Automatic updates</span>
+          </button>
+          <button
+            className="nav-item"
+            disabled={changing}
+            onClick={() => {
+              setDrawer(false);
               setPanel({ tasks: true });
             }}
           >
@@ -456,6 +476,8 @@ export function SiteBrowser({
                     action({ verb, target: chip }, software.length > 1 ? chip.label : ""),
                   ),
                 )}
+                {action({ verb: "update", target: "everything" }, "everything")}
+                {action({ verb: "update", target: "wordpress" }, "WordPress")}
                 {action({ verb: "deactivate", target: "all" }, "all plugins")}
                 {action({ verb: "backup", target: "site" }, "")}
                 <button

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   appInfo,
+  autoUpdatesOverview,
   backupOverview,
   errorMessage,
+  onAutoUpdatesChanged,
   onBackupEnded,
   onSitesChanged,
   onUptimeChanged,
@@ -38,6 +40,7 @@ export function App() {
   const tabs = useTabs();
   const software = useSoftware();
   const backups = useBySite(backupOverview, onBackupEnded);
+  const updates = useBySite(autoUpdatesOverview, onAutoUpdatesChanged);
   const uptime = useBySite(uptimeList, onUptimeChanged);
   const { error, run } = useAction();
   const [failure, setFailure] = useState<string>();
@@ -67,9 +70,10 @@ export function App() {
         ...site,
         software: software.sites.get(site.id),
         backup: backups.get(site.id),
+        updates: updates.get(site.id),
         uptime: uptime.get(site.id),
       })),
-    [sites, software.sites, backups, uptime],
+    [sites, software.sites, backups, updates, uptime],
   );
 
   if (failure) {

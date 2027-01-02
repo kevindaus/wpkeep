@@ -557,6 +557,42 @@ async fn a_folder_that_may_not_be_opened_does_not_block_the_others() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn work_that_holds_a_site_keeps_every_other_change_out() {
+    let world = World::new(Environment::Production).await;
+    let connection = world.dispatcher.connection(world.site).unwrap();
+    let change = async |hold| {
+        let input = UpdateInput {
+            plugin: "a".to_owned(),
+        };
+        let value = serde_json::to_value(&input).unwrap();
+        let options = ExecuteOptions {
+            confirmation: Some(
+                world
+                    .dispatcher
+                    .confirm(world.site, &Update::ID, value)
+                    .unwrap(),
+            ),
+            hold,
+            ..ExecuteOptions::default()
+        };
+        let outcome = connection.execute::<Update>(input, options).await;
+        outcome.result.map_err(|error| error.code)
+    };
+    let hold = world.dispatcher.hold(world.site).unwrap();
+    assert!(world.dispatcher.hold(world.site).is_err());
+    assert_eq!(change(None).await.unwrap_err(), ErrorCode::PolicyBlocked);
+    assert!(change(Some(hold.id())).await.is_ok());
+    let read = connection.execute::<SystemInfo>(NoInput {}, ExecuteOptions::default());
+    assert!(read.await.result.is_ok());
+
+    let old = hold.id();
+    drop(hold);
+    assert!(change(None).await.is_ok());
+    let _next = world.dispatcher.hold(world.site).unwrap();
+    assert!(change(Some(old)).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
 async fn work_beside_the_connections_follows_the_same_rules() {
     let world = World::new(Environment::Production).await;
     let run = async |token: Option<&ConfirmationToken>| {
@@ -630,6 +666,13 @@ async fn work_beside_the_connections_follows_the_same_rules() {
     let read = site.execute::<SystemInfo>(NoInput {}, ExecuteOptions::default());
     let (read, ran) = tokio::join!(read, run(Some(&token)));
     assert!(read.result.is_ok() && ran.is_ok());
+
+    // Work that holds the site keeps it away too.
+    let hold = world.dispatcher.hold(world.site).unwrap();
+    let token = agree();
+    assert_eq!(run(Some(&token)).await, Err(ErrorCode::PolicyBlocked));
+    drop(hold);
+    assert_eq!(run(Some(&token)).await, Ok(()));
 
     world.manager.set_paused(world.site, true).await.unwrap();
     assert_eq!(run(None).await, Err(ErrorCode::PolicyBlocked));
