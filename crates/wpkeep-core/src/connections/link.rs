@@ -434,6 +434,9 @@ impl Inner {
                 "" => "Connected.".to_owned(),
                 address => format!("Connected to {address}."),
             });
+        if let Some(session) = &session {
+            record.settings.extend(session.found_settings());
+        }
         record.state = ProfileState::Ok;
         record.last_error = None;
         record.last_checked_at = Some(OffsetDateTime::now_utc());

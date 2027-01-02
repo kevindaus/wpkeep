@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { profileAdd, profileUpdate, sftpFindSites, sftpLikeSsh } from "./core";
+import { profileAdd, profileUpdate, profileFindSites, sftpLikeSsh } from "./core";
 import type { FoundFolderView } from "./generated/FoundFolderView";
 import type { ProfileView } from "./generated/ProfileView";
 import type { SiteView } from "./generated/SiteView";
@@ -57,6 +57,13 @@ export function SftpSetup({ site, onClose }: { site: SiteView; onClose: () => vo
 export function FolderChoice({ profile }: { profile: ProfileView }) {
   const [found, setFound] = useState<FoundFolderView[]>();
   const { busy, error, run } = useAction();
+  const look = () => run(async () => setFound(await profileFindSites(profile.id)));
+  // Connecting over SSH already looked, and there was more than one answer.
+  const looksAtOnce = profile.kind === "ssh" && !profile.settings.path;
+  useEffect(() => {
+    if (looksAtOnce) void look();
+    // Once is enough. The button looks again.
+  }, []);
 
   return (
     <section className="notice" aria-label="Site folder">
@@ -100,7 +107,7 @@ export function FolderChoice({ profile }: { profile: ProfileView }) {
       <button
         className={found ? "btn" : "btn btn-primary"}
         disabled={busy}
-        onClick={() => run(async () => setFound(await sftpFindSites(profile.id)))}
+        onClick={look}
       >
         {busy ? "Working…" : found ? "Look again" : "Look for WordPress"}
       </button>

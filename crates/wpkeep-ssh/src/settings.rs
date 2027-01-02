@@ -5,7 +5,6 @@ use wpkeep_core::contracts::{ErrorCode, Result, ServerAddress, WpKeepError};
 const USUAL_PORT: u16 = 22;
 const LONGEST_USER: usize = 128;
 const LONGEST_PATH: usize = 1024;
-const USUAL_WP_CLI: &str = "wp";
 
 /// Where to log in, and as whom. Every profile that uses SSH has this.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,9 +17,10 @@ pub struct Destination {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshSettings {
     pub to: Destination,
-    pub site_folder: String,
-    /// A program name or its full location.
-    pub wp_cli: String,
+    /// Nothing if WPKeep should look for it.
+    pub site_folder: Option<String>,
+    /// The full location. Nothing if WPKeep should look for it.
+    pub wp_cli: Option<String>,
 }
 
 impl Destination {
@@ -56,10 +56,10 @@ impl SshSettings {
                 text("path"),
                 "Enter the site's folder on the server, starting with /.",
             )?,
-            wp_cli: match text("wp_cli") {
-                "" => USUAL_WP_CLI.to_owned(),
-                path => location(path, "Enter the full location of WP-CLI, starting with /.")?,
-            },
+            wp_cli: location(
+                text("wp_cli"),
+                "Enter the full location of WP-CLI, starting with /.",
+            )?,
         })
     }
 }
@@ -68,7 +68,10 @@ fn text<'a>(settings: &'a BTreeMap<String, String>, name: &str) -> &'a str {
     settings.get(name).map_or("", |value| value.trim())
 }
 
-fn location(path: &str, message: &str) -> Result<String> {
+fn location(path: &str, message: &str) -> Result<Option<String>> {
+    if path.is_empty() {
+        return Ok(None);
+    }
     let trimmed = path.trim_end_matches('/');
     if !path.starts_with('/')
         || trimmed.is_empty()
@@ -77,7 +80,7 @@ fn location(path: &str, message: &str) -> Result<String> {
     {
         return Err(invalid(message));
     }
-    Ok(trimmed.to_owned())
+    Ok(Some(trimmed.to_owned()))
 }
 
 fn invalid(message: &str) -> WpKeepError {
@@ -107,7 +110,7 @@ mod tests {
     }
 
     #[test]
-    fn locations_must_be_complete() {
+    fn locations_are_complete_or_left_to_wpkeep() {
         let read = |path: &str, wp_cli: &str| {
             SshSettings::read(
                 &[
@@ -121,11 +124,12 @@ mod tests {
             )
         };
         let settings = read("/srv/my site/", "").unwrap();
-        assert_eq!(settings.site_folder, "/srv/my site");
-        assert_eq!(settings.wp_cli, "wp");
-        assert_eq!(read("/srv", "/opt/wp").unwrap().wp_cli, "/opt/wp");
+        assert_eq!(settings.site_folder.unwrap(), "/srv/my site");
+        assert_eq!(settings.wp_cli, None);
+        let settings = read("", "/opt/wp").unwrap();
+        assert_eq!(settings.site_folder, None);
+        assert_eq!(settings.wp_cli.unwrap(), "/opt/wp");
         for (path, wp_cli) in [
-            ("", ""),
             ("/", ""),
             ("www", ""),
             ("~/www", ""),

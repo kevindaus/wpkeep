@@ -255,9 +255,9 @@ pub async fn credential_import_key(
     Ok(true)
 }
 
-/// Folders with WordPress that an SFTP login can see.
+/// Folders with WordPress that an SSH or SFTP login can see.
 #[tauri::command]
-pub async fn sftp_find_sites(
+pub async fn profile_find_sites(
     app: State<'_, Started>,
     profile: ProfileId,
 ) -> Answer<Vec<FoundFolderView>> {

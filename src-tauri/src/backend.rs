@@ -37,8 +37,8 @@ use wpkeep_infra::{
     PassphraseVault, SavedAnswer, StartedBy,
 };
 
-use wpkeep_sftp::{FoundFolder, find_sites};
-use wpkeep_ssh::{Destination, unlock_key};
+use wpkeep_sftp::find_sites as find_sites_over_sftp;
+use wpkeep_ssh::{Destination, FoundFolder, find_sites as find_sites_over_ssh, unlock_key};
 
 use crate::{
     backups::Backups,
@@ -467,18 +467,17 @@ impl Backend {
         Ok(Destination::read(&profile.settings)?.server)
     }
 
-    /// Looks for WordPress where an SFTP login starts, so that the user can
-    /// choose the site's folder.
+    /// Looks for WordPress on the server of an SSH or SFTP connection, so that
+    /// the user can choose the site's folder.
     pub async fn find_sites(&self, profile: ProfileId) -> Result<Vec<FoundFolder>> {
         let profile = self.connections.profile(profile)?;
         let context = RunContext::new(RunId::random(), Instant::now() + LOOK_FOR_SITES);
-        find_sites(
-            &profile,
-            self.credentials.as_ref(),
-            &self.host_keys,
-            &context,
-        )
-        .await
+        let login = self.credentials.as_ref();
+        if profile.kind == AdapterKind::SSH {
+            find_sites_over_ssh(&profile, login, &self.host_keys, &context).await
+        } else {
+            find_sites_over_sftp(&profile, login, &self.host_keys, &context).await
+        }
     }
 
     /// Adds SFTP to a site with the server, folder and login of its SSH
