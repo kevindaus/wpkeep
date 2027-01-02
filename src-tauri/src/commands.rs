@@ -30,9 +30,10 @@ use crate::{
     updates::{self, Updates},
     views::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
-        ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView, OldFilesView,
-        OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
-        SoftwareView, TransferView, UpdateItem, UpdateRunView, UpdateView, UptimeView, VaultView,
+        ChosenFileView, CronView, ErrorView, FoundFolderView, HostKeyView, LogLineView,
+        OldFilesView, OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView,
+        SiteForm, SiteView, SoftwareView, TransferView, UpdateItem, UpdateRunView, UpdateView,
+        UptimeView, VaultView,
     },
 };
 
@@ -476,6 +477,27 @@ pub async fn uptime_check_change(
     site: SiteId,
 ) -> Answer<Option<UptimeView>> {
     Ok(app.backend()?.uptime.check_change(site).await?)
+}
+
+/// How WPKeep last asked the site to run its tasks. Nothing if it didn't.
+#[tauri::command]
+pub fn cron_last(app: State<'_, Started>, site: SiteId) -> Answer<Option<CronView>> {
+    Ok(app.backend()?.cron.last(site))
+}
+
+#[tauri::command]
+pub async fn cron_run(
+    app: State<'_, Started>,
+    site: SiteId,
+    confirmation: Option<ConfirmationToken>,
+) -> Answer<CronView> {
+    Ok(app.backend()?.run_cron(site, confirmation).await?)
+}
+
+/// What the user can add to the server's own cron.
+#[tauri::command]
+pub fn cron_server_line(app: State<'_, Started>, site: SiteId) -> Answer<String> {
+    Ok(app.backend()?.cron.server_line(site)?)
 }
 
 #[tauri::command]

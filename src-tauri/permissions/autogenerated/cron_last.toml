@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cron-last"
+description = "Enables the cron_last command without any pre-configured scope."
+commands.allow = ["cron_last"]
+
+[[permission]]
+identifier = "deny-cron-last"
+description = "Denies the cron_last command without any pre-configured scope."
+commands.deny = ["cron_last"]
