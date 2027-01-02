@@ -20,6 +20,10 @@ use crate::{
     run::Output,
 };
 
+/// Each start of WordPress looks for overdue tasks, as a visit does. It would
+/// run them or leave its lock set, when WPKeep only wants to read.
+pub const NO_CRON: &str = r#"--exec=WP_CLI::add_wp_hook("muplugins_loaded", function () { remove_action("init", "wp_cron"); });"#;
+
 /// Older versions were not tested.
 const OLDEST_WP_CLI: (u32, u32) = (2, 10);
 const LONGEST_NAME: usize = 255;
@@ -52,6 +56,8 @@ pub struct Site {
     pub(crate) folder: String,
     pub(crate) wp_cli: String,
     pub(crate) owner: Option<Owner>,
+    /// The first two numbers.
+    pub wp_cli_version: (u32, u32),
 }
 
 #[derive(Deserialize)]
@@ -118,7 +124,8 @@ impl Site {
             "Looking for WordPress in {}.",
             settings.site_folder
         ));
-        let site = Self {
+        let mut site = Self {
+            wp_cli_version: (0, 0),
             folder: settings.site_folder.clone(),
             wp_cli: settings.wp_cli.clone(),
             owner: connection
@@ -146,6 +153,7 @@ impl Site {
                 format!("WP-CLI on this server is too old. WPKeep needs {major}.{minor} or newer."),
             ));
         }
+        site.wp_cli_version = numbers(&info.wp_cli_version).unwrap_or_default();
         Ok(site)
     }
 
@@ -364,7 +372,8 @@ impl Site {
     pub fn wp_with_plugins(&self, words: &[&'static str]) -> Result<Command> {
         let mut command = Command::site_code(&self.wp_cli, &self.folder)?
             .value("--path=", &self.folder)?
-            .option("--skip-packages");
+            .option("--skip-packages")
+            .option(NO_CRON);
         for word in words {
             command = command.option(word);
         }

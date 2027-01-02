@@ -609,6 +609,10 @@ pub enum CronState {
     Asked,
     /// WordPress was still busy when WPKeep stopped waiting.
     Working,
+    /// The address was blocked, so WPKeep ran the tasks over SSH.
+    Ran,
+    /// The same, but WordPress's lock was set.
+    Locked,
     Failed,
 }
 

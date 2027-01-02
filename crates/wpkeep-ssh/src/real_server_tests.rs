@@ -18,12 +18,12 @@ use wpkeep_core::{
     },
     health::{Check, Finding, Known, examine},
     operations::{
-        BackupScope, CronStatus, CronStatusOutput, Dispatcher, ErrorLog, NoInput, PhpSource,
-        PluginsActivate, PluginsDeactivate, PluginsList, PluginsListOutput, PluginsPutBack,
-        PluginsUpdate, RESTORE_BEGINS, Registration, Registry, SiteBackup, SiteBackupInput,
-        SiteCheck, SiteHealth, SiteHealthOutput, SiteRestore, SiteRestoreInput, SystemInfo,
-        SystemInfoOutput, ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesPutBack,
-        ThemesUpdate, WordpressUpdate,
+        BackupScope, CronRun, CronRunOutput, CronStatus, CronStatusOutput, Dispatcher, ErrorLog,
+        NoInput, PhpSource, PluginsActivate, PluginsDeactivate, PluginsList, PluginsListOutput,
+        PluginsPutBack, PluginsUpdate, RESTORE_BEGINS, Registration, Registry, SiteBackup,
+        SiteBackupInput, SiteCheck, SiteHealth, SiteHealthOutput, SiteRestore, SiteRestoreInput,
+        SystemInfo, SystemInfoOutput, ThemeState, ThemesActivate, ThemesList, ThemesListOutput,
+        ThemesPutBack, ThemesUpdate, WordpressUpdate,
     },
 };
 use wpkeep_infra::{
@@ -1177,9 +1177,51 @@ async fn real_server_lists_overdue_tasks() {
     }
 }
 
-/// Everything that the database of this site holds, except for when WordPress
-/// last looked for overdue tasks. It does that on every start, also for a
-/// visitor.
+#[tokio::test]
+#[ignore = "needs the test server"]
+async fn real_server_runs_overdue_tasks() {
+    let session = open(&client("site", "/home/site/cron").await)
+        .await
+        .unwrap();
+    let run = async || {
+        session
+            .run(&CronRun::ID, json!({}), &context(LIMIT))
+            .await
+            .map(|answer| serde_json::from_value::<CronRunOutput>(answer).unwrap())
+    };
+    let late = async || {
+        let status = session
+            .run(&CronStatus::ID, json!({}), &context(LIMIT))
+            .await
+            .unwrap();
+        let status: CronStatusOutput = serde_json::from_value(status).unwrap();
+        let tasks = status.overdue_tasks.iter().map(|task| task.hook.clone());
+        tasks
+            .filter(|hook| hook.starts_with("wpkeep_"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        late().await,
+        ["wpkeep_first", "wpkeep_crash", "wpkeep_last"]
+    );
+    // Reading didn't start the tasks or set WordPress's lock.
+    let first = run().await.unwrap_err();
+    if first.code == ErrorCode::Unsupported {
+        // The server with the older WP-CLI. Nothing ran.
+        assert_eq!(late().await.len(), 3);
+        return;
+    }
+    assert_eq!(first.effect, Effect::Partial, "{first:?}");
+    assert!(first.message.contains("missing_in_task()"), "{first:?}");
+    assert_eq!(late().await, ["wpkeep_last"]);
+    // The crashed run left WordPress's lock behind.
+    assert_eq!(run().await, Ok(CronRunOutput::Locked));
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    assert_eq!(run().await, Ok(CronRunOutput::Ran));
+    assert_eq!(late().await, Vec::<String>::new());
+}
+
+/// Everything that the database of this site holds.
 async fn stored(database: &'static str) -> String {
     let dump = Command::tool("mysqldump")
         .option("--skip-dump-date")
@@ -1187,11 +1229,7 @@ async fn stored(database: &'static str) -> String {
         .option(database);
     let text = as_root(dump).await;
     assert!(text.contains("users_can_register"));
-    let lines = text.lines();
-    lines
-        .filter(|line| !line.contains("'_transient_doing_cron'"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    text
 }
 
 #[tokio::test]

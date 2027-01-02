@@ -583,7 +583,7 @@ mod tests {
 
         const WP: &str = r#"#!/bin/sh
 site=${1#--path=}
-shift 4
+shift 5
 case "$1 $2" in
   "db export") { cat "$site/../db"; echo "-- Dump completed"; } >"$3" ;;
   "db import")

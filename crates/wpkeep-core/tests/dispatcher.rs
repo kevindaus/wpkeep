@@ -15,8 +15,9 @@ use wpkeep_core::{
         SecretBytes, SiteId, Validate, WpKeepError,
     },
     operations::{
-        CronRun, Dispatcher, FilePath, FilesList, FilesUpload, FilesUploadInput, NoInput,
-        PluginsList, Registry, RegistryError, SiteConnection, SystemInfo,
+        Agreement, Beside, CronRun, CronRunOutput, Dispatcher, FilePath, FilesList, FilesUpload,
+        FilesUploadInput, NoInput, PluginsList, Registry, RegistryError, SiteConnection,
+        SystemInfo,
     },
 };
 use wpkeep_testkit::{FakeAdapter, FakeAuthentication, FakeStore};
@@ -74,6 +75,7 @@ impl World {
                     (SystemInfo::ID, info(php)),
                     (PluginsList::ID, json!({ "plugins": [] })),
                     (Update::ID, json!({})),
+                    (CronRun::ID, json!("ran")),
                     (
                         FilesUpload::ID,
                         json!({ "hash": "0".repeat(64), "old": null }),
@@ -596,12 +598,13 @@ async fn work_beside_the_connections_follows_the_same_rules() {
     let run = async |token: Option<&ConfirmationToken>| {
         let work = async {
             sleep(Duration::from_secs(5)).await;
-            Ok(())
+            Ok(Beside::Done(CronRunOutput::Asked))
         };
         world
             .dispatcher
-            .run_beside(world.site, &CronRun::ID, token, work)
+            .run_beside::<CronRun>(world.site, Agreement::Now(token), work)
             .await
+            .map(|_| ())
             .map_err(|error| error.code)
     };
     let agree = || {
@@ -642,7 +645,9 @@ async fn work_beside_the_connections_follows_the_same_rules() {
     let unattended = async || {
         world
             .dispatcher
-            .run_unattended(world.site, &CronRun::ID, async { Ok(()) })
+            .run_beside::<CronRun>(world.site, Agreement::Standing, async {
+                Ok(Beside::Done(CronRunOutput::Asked))
+            })
             .await
     };
     let change = site.execute::<Update>(update("a"), world.agree("a"));
@@ -671,4 +676,28 @@ async fn work_beside_the_connections_follows_the_same_rules() {
 
     world.manager.set_paused(world.site, true).await.unwrap();
     assert_eq!(run(None).await, Err(ErrorCode::PolicyBlocked));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_helps_when_work_beside_it_finds_no_way_in() {
+    let world = World::new(Environment::Production).await;
+    let run = async || {
+        let work = async {
+            let refused = WpKeepError::harmless(ErrorCode::RequestRejected, "Refused.");
+            Ok(Beside::NoWayIn(refused))
+        };
+        world
+            .dispatcher
+            .run_beside::<CronRun>(world.site, Agreement::Standing, work)
+            .await
+    };
+    assert_eq!(run().await, Ok(CronRunOutput::Ran));
+    let old = WpKeepError::harmless(ErrorCode::WpCliFailed, "Too old.");
+    world.ssh.fail_next_run(old.clone());
+    world.agent.fail_next_run(old);
+    assert_eq!(run().await.unwrap_err().message, "Refused. Too old.");
+    // The agent would do it too, but a crash isn't repeated elsewhere.
+    let crash = WpKeepError::new(ErrorCode::WordpressError, Effect::Partial, "It crashed.");
+    world.ssh.fail_next_run(crash);
+    assert_eq!(run().await.unwrap_err().message, "It crashed.");
 }
