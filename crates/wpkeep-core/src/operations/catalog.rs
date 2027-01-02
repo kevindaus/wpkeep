@@ -436,7 +436,7 @@ fn argument(what: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn short_text(what: &str, text: &str, longest: usize) -> Result<(), String> {
+pub(super) fn short_text(what: &str, text: &str, longest: usize) -> Result<(), String> {
     if text.is_empty() || text.chars().count() > longest || text.chars().any(char::is_control) {
         Err(format!("{what} is not usable"))
     } else {

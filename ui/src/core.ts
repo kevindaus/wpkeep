@@ -10,6 +10,8 @@ import type { BackupSettings } from "./generated/BackupSettings";
 import type { BackupSettingsView } from "./generated/BackupSettingsView";
 import type { BackupView } from "./generated/BackupView";
 import type { ChosenFileView } from "./generated/ChosenFileView";
+import type { CronStatusOutput } from "./generated/CronStatusOutput";
+import type { CronView } from "./generated/CronView";
 import type { CredentialKind } from "./generated/CredentialKind";
 import type { ErrorView } from "./generated/ErrorView";
 import type { FileSaved } from "./generated/FileSaved";
@@ -213,6 +215,20 @@ export const uptimeCheck = (site: string) => invoke<void>("uptime_check", { site
 /** Checks a site a few seconds after its code changed. Nothing if it is paused. */
 export const uptimeCheckChange = (site: string) =>
   invoke<UptimeView | null>("uptime_check_change", { site });
+
+/** Which of WordPress's own tasks are overdue. Runs none of them. */
+export const cronStatus = (site: string) =>
+  read<CronStatusOutput>("cron.status", site, crypto.randomUUID());
+/** How WPKeep last asked the site to run its tasks. */
+export const cronLast = (site: string) => invoke<CronView | null>("cron_last", { site });
+/** Runs what is overdue. Only call this once the user has agreed to it. */
+export async function cronRun(site: string): Promise<CronView> {
+  const operation = "cron.run";
+  const confirmation = await invoke<string>("operation_confirm", { site, operation, input: {} });
+  return invoke<CronView>("cron_run", { site, confirmation });
+}
+/** What makes the server itself run the tasks. */
+export const cronServerLine = (site: string) => invoke<string>("cron_server_line", { site });
 
 /** The newest first. */
 export const backupList = (site: string) => invoke<BackupView[]>("backup_list", { site });
