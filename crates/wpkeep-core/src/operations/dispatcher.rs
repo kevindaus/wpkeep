@@ -1,6 +1,9 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -23,7 +26,7 @@ use crate::{
     contracts::{
         AdapterKind, CapabilityId, CapabilityReport, CapabilityService, CapabilitySet,
         CapabilityState, ConfirmationToken, Connection, ConnectionProfile, ConnectionStatus,
-        Effect, ErrorCategory, ErrorCode, ExecuteOptions, Operation, OperationDefinition,
+        Effect, ErrorCategory, ErrorCode, ExecuteOptions, HoldId, Operation, OperationDefinition,
         OperationId, OperationRun, Outcome, Result, Risk, RunContext, RunId, RunMeta, RunState,
         RunStore, Site, SiteId, UserAction, WpKeepError, interrupted_effect,
     },
@@ -44,6 +47,38 @@ pub struct Dispatcher {
     /// Sites with a backup that waits or runs. It can take hours, so a change
     /// is refused instead of waiting for its turn.
     backing_up: Mutex<HashSet<SiteId>>,
+    /// Sites that a longer piece of work has to itself.
+    held: Mutex<HashMap<SiteId, HoldId>>,
+    next_hold: AtomicU64,
+}
+
+/// Keeps a site for one piece of work with several changes, until it is
+/// dropped.
+pub struct Hold {
+    dispatcher: Arc<Dispatcher>,
+    site: SiteId,
+    id: HoldId,
+}
+
+impl Hold {
+    /// For [`ExecuteOptions::hold`].
+    #[must_use]
+    pub fn id(&self) -> HoldId {
+        self.id
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.dispatcher.held().remove(&self.site);
+    }
+}
+
+fn is_held() -> WpKeepError {
+    WpKeepError::harmless(
+        ErrorCode::PolicyBlocked,
+        "WPKeep is updating this site. Try again when that is done.",
+    )
 }
 
 /// Marks a site for as long as its backup takes.
@@ -77,6 +112,22 @@ fn is_backing_up() -> WpKeepError {
     )
 }
 
+/// How the user agreed to a change.
+#[derive(Clone, Copy)]
+pub enum Agreement<'a> {
+    /// To this one, if the site needs that.
+    Now(Option<&'a ConfirmationToken>),
+    /// Once for all times, by a setting.
+    Standing,
+}
+
+/// What became of work that needs none of the site's connections.
+pub enum Beside<T> {
+    Done(T),
+    /// Nothing happened, for this reason. A connection may be able to do it.
+    NoWayIn(WpKeepError),
+}
+
 /// How far a run got.
 #[derive(Default)]
 struct Trail {
@@ -105,7 +156,36 @@ impl Dispatcher {
             confirmations: Confirmations::default(),
             turns: Mutex::default(),
             backing_up: Mutex::default(),
+            held: Mutex::default(),
+            next_hold: AtomicU64::default(),
         }
+    }
+
+    /// Refuses all changes of the site that don't name this hold. Reading goes
+    /// on. Fails if something else has the site.
+    pub fn hold(self: &Arc<Self>, site: SiteId) -> Result<Hold> {
+        self.connections.site(site)?;
+        let id = HoldId(self.next_hold.fetch_add(1, Ordering::Relaxed));
+        let mut held = self.held();
+        if held.contains_key(&site) {
+            return Err(is_held());
+        }
+        held.insert(site, id);
+        drop(held);
+        Ok(Hold {
+            dispatcher: self.clone(),
+            site,
+            id,
+        })
+    }
+
+    #[must_use]
+    pub fn is_held(&self, site: SiteId) -> bool {
+        self.held().contains_key(&site)
+    }
+
+    fn held(&self) -> MutexGuard<'_, HashMap<SiteId, HoldId>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The only thing a feature needs in order to work with a site.
@@ -194,6 +274,11 @@ impl Dispatcher {
             None
         };
         if definition.risk.changes_site() {
+            if let Some(id) = self.held().get(&site)
+                && options.hold != Some(*id)
+            {
+                return Err(is_held());
+            }
             let busy = self
                 .backing_up
                 .lock()
@@ -248,47 +333,92 @@ impl Dispatcher {
     /// same rules as [`Self::execute`]. Reads and backups can go on meanwhile,
     /// as they do when a visitor makes WordPress do the same. If WPKeep is
     /// changing the site, it is refused and doesn't wait.
-    pub async fn run_beside<T>(
+    ///
+    /// If `work` finds no way in, the site's connections do it instead.
+    pub async fn run_beside<O: Operation>(
         &self,
         site: SiteId,
-        operation: &OperationId,
-        confirmation: Option<&ConfirmationToken>,
-        work: impl Future<Output = Result<T>>,
-    ) -> Result<T> {
+        agreement: Agreement<'_>,
+        work: impl Future<Output = Result<Beside<O::Output>>>,
+    ) -> Result<O::Output> {
         let input = Value::Object(serde_json::Map::new());
-        let definition = self.definition(operation, &input)?;
+        let definition = self.definition(&O::ID, &input)?;
         let snapshot = self.connections.site(site)?;
         allow(&snapshot.site, definition.risk)?;
         let _turn = self.turn_beside(site)?;
-        self.check_agreed(&snapshot.site, definition, &input, confirmation)?;
+        let Agreement::Now(token) = agreement else {
+            // It happens too often to record each run.
+            let mut trail = Trail::default();
+            return self
+                .beside::<O>(
+                    &snapshot,
+                    definition,
+                    &input,
+                    work,
+                    RunId::random(),
+                    &mut trail,
+                )
+                .await;
+        };
+        self.check_agreed(&snapshot.site, definition, &input, token)?;
 
-        let mut run = new_record(RunId::random(), &snapshot.site, operation);
+        let mut run = new_record(RunId::random(), &snapshot.site, &O::ID);
         // Without a record, nothing runs.
         self.runs.save_run(&run).await?;
-        let result = work.await;
+        let mut trail = Trail::default();
+        let result = self
+            .beside::<O>(&snapshot, definition, &input, work, run.id, &mut trail)
+            .await;
+        run.adapter = trail.adapter;
         close_record(&mut run, &result);
-        tracing::info!(run = %run.id, %site, %operation, code = ?run.error, "operation finished");
+        tracing::info!(
+            run = %run.id, %site, operation = %O::ID, adapter = ?run.adapter, code = ?run.error,
+            "operation finished"
+        );
         let _ = self.runs.save_run(&run).await;
         result
     }
 
-    /// Like [`Self::run_beside`], for what the user has agreed to once for all
-    /// times. It happens too often to record each run.
-    pub async fn run_unattended<T>(
+    async fn beside<O: Operation>(
         &self,
-        site: SiteId,
-        operation: &OperationId,
-        work: impl Future<Output = Result<T>>,
-    ) -> Result<T> {
-        let input = Value::Object(serde_json::Map::new());
-        let definition = self.definition(operation, &input)?;
-        allow(&self.connections.site(site)?.site, definition.risk)?;
-        let _turn = self.turn_beside(site)?;
-        work.await
+        snapshot: &SiteSnapshot,
+        definition: &OperationDefinition,
+        input: &Value,
+        work: impl Future<Output = Result<Beside<O::Output>>>,
+        run: RunId,
+        trail: &mut Trail,
+    ) -> Result<O::Output> {
+        let refused = match work.await? {
+            Beside::Done(output) => return Ok(output),
+            Beside::NoWayIn(refused) => refused,
+        };
+        let context = RunContext::new(run, Instant::now() + definition.timeout);
+        let result = self
+            .try_adapters(snapshot, definition, input, &context, trail)
+            .await;
+        match result {
+            Ok(value) => serde_json::from_value(value).map_err(|_| {
+                WpKeepError::new(
+                    ErrorCode::InvalidResponse,
+                    interrupted_effect(definition.risk),
+                    "The site sent an answer WPKeep doesn't understand.",
+                )
+            }),
+            Err(error) if error.code == ErrorCode::NoAdapter => Err(refused),
+            // Nothing happened, so both reasons matter.
+            Err(mut error) if error.effect == Effect::None => {
+                error.message = format!("{} {}", refused.message, error.message);
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Keeps changes away from the site until the answer is dropped.
     fn turn_beside(&self, site: SiteId) -> Result<OwnedRwLockReadGuard<()>> {
+        if self.is_held(site) {
+            return Err(is_held());
+        }
         let is_backing_up_now = self
             .backing_up
             .lock()

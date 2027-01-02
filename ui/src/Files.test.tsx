@@ -85,6 +85,8 @@ async function open(
     uptime_list: () => [],
     backup_list: () => [],
     backup_overview: () => [],
+    auto_updates_overview: () => [],
+    auto_updates_history: () => [],
     operation_confirm: () => "token",
     operation_run: (args) => {
       const { operation, input } = args as unknown as Run;

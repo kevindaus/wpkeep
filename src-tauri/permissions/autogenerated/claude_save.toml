@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-claude-save"
+description = "Enables the claude_save command without any pre-configured scope."
+commands.allow = ["claude_save"]
+
+[[permission]]
+identifier = "deny-claude-save"
+description = "Denies the claude_save command without any pre-configured scope."
+commands.deny = ["claude_save"]

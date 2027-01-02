@@ -4,6 +4,7 @@ pub mod backend;
 mod backup_schedule;
 pub mod backups;
 mod chosen_files;
+pub mod claude;
 pub mod command_names;
 pub mod commands;
 pub mod cron;
@@ -12,6 +13,7 @@ pub mod outside;
 mod show;
 #[cfg(feature = "smoke-test")]
 mod smoke_test;
+pub mod update_runs;
 pub mod updates;
 mod upload;
 pub mod uptime;
@@ -19,11 +21,12 @@ pub mod views;
 
 use std::sync::Arc;
 
-use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, UserAttentionType, WindowEvent};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use backend::Backend;
 use chosen_files::ChosenFiles;
+use claude::Claude;
 use commands::Started;
 use updates::Updates;
 
@@ -38,8 +41,16 @@ const BACKUPS_CHANGED: &str = "backups-changed";
 const BACKUP_ENDED: &str = "backup-ended";
 /// Tells the interface to read which websites are up again.
 const UPTIME_CHANGED: &str = "uptime-changed";
+/// Claude asked for something, so its history is longer.
+const CLAUDE_ASKED: &str = "claude-asked";
 /// Tells the interface to read when sites last ran their tasks again.
 const CRON_CHANGED: &str = "cron-changed";
+
+/// Tells the interface to read how updates of sites go again.
+const UPDATE_RUNS_CHANGED: &str = "update-runs-changed";
+
+/// The same, but not for the progress of one that runs.
+const AUTO_UPDATES_CHANGED: &str = "auto-updates-changed";
 
 /// The user dropped files on the window.
 const FILES_DROPPED: &str = "files-dropped";
@@ -75,14 +86,27 @@ pub fn run() -> tauri::Result<()> {
                 announce(window, backend.backups.outcomes(), BACKUP_ENDED);
                 announce(window, backend.uptime.changes(), UPTIME_CHANGED);
                 announce(window, backend.cron.changes(), CRON_CHANGED);
+                announce(window, backend.updates.changes(), UPDATE_RUNS_CHANGED);
+                announce(window, backend.updates.outcomes(), AUTO_UPDATES_CHANGED);
                 tauri::async_runtime::spawn(backend.uptime.clone().keep_checking());
                 tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
                 tauri::async_runtime::spawn(backend.clone().keep_running_tasks());
+            }
+            let claude = started.as_ref().map_err(Clone::clone).and_then(|backend| {
+                tauri::async_runtime::block_on(Claude::new(backend.clone())).map(Arc::new)
+            });
+            if let Ok(claude) = &claude {
+                announce(app.handle(), claude.questions(), CLAUDE_ASKED);
+                tauri::async_runtime::spawn(call_the_user(app.handle().clone(), claude.waiting()));
+                let (claude, folder) = (claude.clone(), folder.clone());
+                // Does nothing until the user switches the connection on.
+                tauri::async_runtime::spawn(async move { claude.keep_answering(&folder).await });
             }
             app.manage(Updates::default());
             app.manage(ChosenFiles::default());
             app.manage(Started {
                 backend: started,
+                claude,
                 folder,
             });
             Ok(())
@@ -138,6 +162,16 @@ pub fn run() -> tauri::Result<()> {
             commands::file_upload,
             commands::old_files_list,
             commands::software_list,
+            commands::site_updates_start,
+            commands::site_updates_list,
+            commands::site_updates_wait,
+            commands::site_updates_stop,
+            commands::auto_updates_overview,
+            commands::auto_updates_settings,
+            commands::auto_updates_save,
+            commands::auto_updates_save_site,
+            commands::auto_updates_continue,
+            commands::auto_updates_history,
             commands::uptime_list,
             commands::uptime_check,
             commands::uptime_check_change,
@@ -168,10 +202,23 @@ pub fn run() -> tauri::Result<()> {
             commands::recovery_code_saved,
             commands::recovery_code_enter,
             commands::recovery_code_replace,
+            commands::claude_status,
+            commands::claude_save,
+            commands::claude_decide,
+            commands::claude_connect,
             commands::update_check,
             commands::update_install,
         ])
         .run(tauri::generate_context!())
+}
+
+/// The user is in the Claude app when Claude asks for a change.
+async fn call_the_user(app: tauri::AppHandle, mut waiting: Receiver<()>) {
+    while !matches!(waiting.recv().await, Err(RecvError::Closed)) {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.request_user_attention(Some(UserAttentionType::Critical));
+        }
+    }
 }
 
 fn announce<T: Clone + Send + 'static>(

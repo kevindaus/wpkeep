@@ -6,9 +6,15 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use jiff::{ToSpan, ZonedDateTime};
 use serde_json::json;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
 use wpkeep::{
     backend::Backend,
-    views::{BackupView, RestoreStage, RestoreView},
+    views::{
+        BackupView, RestoreStage, RestoreView, UpdateItem, UpdateRunStage, UpdateState, UpdatedBy,
+    },
 };
 use wpkeep_core::{
     connections::SiteDetails,
@@ -17,8 +23,9 @@ use wpkeep_core::{
         FileChange, OldFiles, Operation, ProfileId, SecretBytes, SiteId, VaultStatus,
     },
     operations::{
-        BackupSchedule, BackupScope, BackupSettings, PluginsDeactivate, PluginsList, SiteBackup,
-        SiteCheck, SiteRestore, SystemInfo, ThemesList,
+        BackupSchedule, BackupScope, BackupSettings, LeftOut, PluginsDeactivate, PluginsList,
+        PluginsPutBack, PluginsUpdate, SiteBackup, SiteCheck, SiteRestore, SystemInfo, ThemesList,
+        UpdateKind, UpdateSettings,
     },
 };
 use wpkeep_infra::{BackupState, StartedBy};
@@ -52,6 +59,8 @@ impl Computer {
                 (ThemesList::ID, themes),
                 (SiteCheck::ID, json!({ "problem": "It broke." })),
                 (PluginsDeactivate::ID, json!({ "before": ["a/a.php"] })),
+                (PluginsUpdate::ID, json!({})),
+                (PluginsPutBack::ID, json!({})),
                 (SiteBackup::ID, json!({ "changed_files": 2 })),
                 (SiteRestore::ID, json!({})),
             ];
@@ -65,8 +74,7 @@ impl Computer {
                         BackupPart::Database,
                         format!("{SECRET_MARKER}-row").into_bytes(),
                     ),
-                    // An archive with nothing in it.
-                    (files, vec![0; 1024]),
+                    (files, files_with_a_plugin()),
                 ])
         };
         Self {
@@ -428,7 +436,7 @@ async fn a_backup_is_encrypted_checked_and_can_be_exported_and_deleted() {
     let id = app.start_backup(site, StartedBy::Hand).await.unwrap();
     let done = ended(&app, site).await;
     assert_eq!((done.id, done.state), (id, BackupState::Complete));
-    assert_eq!((done.files, done.changed_files), (0, 2));
+    assert_eq!((done.files, done.changed_files), (1, 2));
     assert_eq!(done.wordpress_version.as_deref(), Some("7.0"));
     assert_eq!(done.plugins, Some(1));
     assert!(done.size > 0 && done.ended_at.is_some() && !done.is_missing);
@@ -534,7 +542,8 @@ async fn a_backup_that_was_cut_off_is_tidied_up_at_the_next_start() {
     app.backups.recovery_code_was_saved().await.unwrap();
     computer.ssh.set_delay(Duration::from_millis(300));
     app.start_backup(site, StartedBy::Hand).await.unwrap();
-    for _ in 0..200 {
+    // Several slow steps come first, and the computer may be busy.
+    for _ in 0..2000 {
         if backup_files(&computer) == 1 {
             break;
         }
@@ -818,4 +827,316 @@ async fn nothing_is_restored_without_a_fresh_backup_or_after_a_cancel() {
     assert!(failed.problem.unwrap().contains("damaged"));
     assert_eq!(app.backups.list(site).await.unwrap().len(), before);
     assert_eq!(restores(), 0);
+}
+
+/// A home page that works.
+async fn home_page() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await;
+            let page = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nHello";
+            let _ = stream.write_all(page).await;
+        }
+    });
+    address
+}
+
+/// An archive of `wp-content` with one plugin.
+fn files_with_a_plugin() -> Vec<u8> {
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(3);
+    header.set_mode(0o644);
+    archive
+        .append_data(&mut header, "./plugins/a/a.php", &b"old"[..])
+        .unwrap();
+    archive.into_inner().unwrap()
+}
+
+fn updates(names: &[&str]) -> Vec<UpdateItem> {
+    let item = |name: &&str| UpdateItem {
+        kind: UpdateKind::Plugin,
+        name: format!("{name}/{name}.php"),
+        label: (*name).to_owned(),
+        from: "1".to_owned(),
+        to: "2".to_owned(),
+        state: UpdateState::Waiting,
+        message: None,
+    };
+    names.iter().map(item).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_updates_share_one_backup_and_end_at_a_broken_site() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let (site, _) = add(&app, "a", &computer.ssh).await;
+    let details = SiteDetails {
+        name: "a".to_owned(),
+        url: home_page().await,
+        environment: Environment::Production,
+        linked_site: None,
+        category: None,
+        tags: Vec::new(),
+    };
+    app.connections.update_site(site, details).await.unwrap();
+    ready_for_backups(&app).await;
+    let updated = || {
+        let runs = computer.ssh.runs();
+        runs.iter()
+            .filter(|(id, _)| *id == PluginsUpdate::ID)
+            .count()
+    };
+
+    // It was broken before.
+    app.start_updates(site, updates(&["a", "b"])).unwrap();
+    let run = app.updates.wait(site).await.unwrap();
+    assert_eq!(run.stage, UpdateRunStage::Failed);
+    assert!(run.problem.unwrap().contains("It broke."));
+    assert_eq!(run.items[0].state, UpdateState::NotStarted);
+    assert!(app.backups.list(site).await.unwrap().is_empty());
+
+    computer
+        .ssh
+        .set_answer(SiteCheck::ID, json!({ "problem": null }));
+    app.start_updates(site, updates(&["a", "b"])).unwrap();
+    // The site belongs to the run until it has ended.
+    assert!(app.start_updates(site, updates(&["a"])).is_err());
+    assert!(app.start_backup(site, StartedBy::Hand).await.is_err());
+    let run = app.updates.wait(site).await.unwrap();
+    assert_eq!((run.stage, run.problem), (UpdateRunStage::Done, None));
+    assert!(run.items.iter().all(|item| item.state == UpdateState::Done));
+    assert_eq!(updated(), 2);
+    let backups = app.backups.list(site).await.unwrap();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0].started_by, StartedBy::Update);
+    // The lists know what is there now.
+    assert!(app.software().await.unwrap()[0].plugins.is_some());
+
+    // An update breaks the site, so the next one never starts. Only the first
+    // is in the backup.
+    let check = |problem: serde_json::Value| (SiteCheck::ID, json!({ "problem": problem }));
+    for (name, state, says) in [
+        ("a", UpdateState::PutBack, "the site works again"),
+        ("b", UpdateState::Unsure, "The backup doesn't have it."),
+    ] {
+        let (operation, broken) = check(json!("It broke."));
+        computer
+            .ssh
+            .set_answer_after(PluginsUpdate::ID, operation, broken);
+        let (operation, works) = check(json!(null));
+        computer
+            .ssh
+            .set_answer_after(PluginsPutBack::ID, operation, works);
+        app.start_updates(site, updates(&[name, "c"])).unwrap();
+        let run = app.updates.wait(site).await.unwrap();
+        assert_eq!(run.stage, UpdateRunStage::Failed);
+        let problem = run.problem.unwrap();
+        assert!(problem.contains("since the update of"), "{problem}");
+        assert!(problem.contains(says), "{problem}");
+        let states: Vec<_> = run.items.iter().map(|item| item.state).collect();
+        assert_eq!(states, [state, UpdateState::NotStarted]);
+        let (operation, works) = check(json!(null));
+        computer.ssh.set_answer(operation, works);
+    }
+    assert_eq!(updated(), 4);
+
+    // Stopped before it began.
+    app.start_updates(site, updates(&["a"])).unwrap();
+    app.updates.stop(site);
+    let run = app.updates.wait(site).await.unwrap();
+    assert_eq!(run.stage, UpdateRunStage::Stopped);
+    assert_eq!(run.items[0].state, UpdateState::NotStarted);
+
+    // Without a good backup, nothing is updated.
+    computer.ssh.set_answer(SiteBackup::ID, json!("nonsense"));
+    app.start_updates(site, updates(&["a"])).unwrap();
+    let run = app.updates.wait(site).await.unwrap();
+    assert_eq!(run.stage, UpdateRunStage::Failed);
+    assert!(run.problem.unwrap().contains("couldn't be backed up"));
+    assert_eq!(updated(), 4);
+
+    // WordPress goes last, and only usable names go to a server.
+    let mut wrong = updates(&["a", "b"]);
+    wrong[0].kind = UpdateKind::Wordpress;
+    assert!(app.start_updates(site, wrong).is_err());
+    assert!(app.start_updates(site, updates(&["--all"])).is_err());
+    assert!(app.start_updates(site, Vec::new()).is_err());
+}
+
+fn daily() -> UpdateSettings {
+    UpdateSettings {
+        schedule: BackupSchedule::Day { at: 0 },
+        ..UpdateSettings::default()
+    }
+}
+
+/// A site that works and has an update of plugin `a`.
+async fn site_with_an_update(app: &Backend, computer: &Computer, name: &str) -> SiteId {
+    let (site, _) = add(app, name, &computer.ssh).await;
+    let details = SiteDetails {
+        name: name.to_owned(),
+        url: home_page().await,
+        environment: Environment::Production,
+        linked_site: None,
+        category: None,
+        tags: Vec::new(),
+    };
+    app.connections.update_site(site, details).await.unwrap();
+    computer
+        .ssh
+        .set_answer(SiteCheck::ID, json!({ "problem": null }));
+    has_update(computer, json!("2"));
+    site
+}
+
+fn has_update(computer: &Computer, update: serde_json::Value) {
+    let plugin = json!({
+        "file": "a/a.php", "name": "A", "version": "1", "active": true, "update": update
+    });
+    let plugins = json!({ "plugins": [plugin] });
+    computer.ssh.set_answer(PluginsList::ID, plugins);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sites_are_updated_by_themselves_only_as_the_user_agreed() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let mut sites = Vec::new();
+    for name in ["a", "b", "c"] {
+        sites.push(site_with_an_update(&app, &computer, name).await);
+    }
+    let [covered, paused, other] = sites[..] else {
+        unreachable!()
+    };
+    app.connections.set_paused(paused, true).await.unwrap();
+    let runs = async |site| app.updates.history(site).await.unwrap();
+    let today = ZonedDateTime::now();
+    let day = |days: i64| &today + (24 * days).hours();
+
+    // Off at first, and a list alone doesn't switch it on.
+    let all = UpdateSettings::default();
+    app.updates.set_shared(all, sites.clone()).await.unwrap();
+    app.updates.start_due(&day(1)).await.unwrap();
+    assert!(runs(covered).await.is_empty());
+
+    app.updates
+        .set_shared(daily(), vec![covered, paused])
+        .await
+        .unwrap();
+    let wrong = UpdateSettings {
+        schedule: BackupSchedule::Day { at: 1440 },
+        ..daily()
+    };
+    assert!(app.updates.set_shared(wrong, sites.clone()).await.is_err());
+    // Nothing was missed, because the schedule is new.
+    app.updates.start_due(&today).await.unwrap();
+    // Nobody saved the code yet, so no backup could be opened.
+    app.updates.start_due(&day(1)).await.unwrap();
+    assert!(runs(covered).await.is_empty());
+
+    ready_for_backups(&app).await;
+    app.connections.disconnect(covered);
+    app.updates.start_due(&day(1)).await.unwrap();
+    let run = app.updates.wait(covered).await.unwrap();
+    assert_eq!((run.stage, run.problem), (UpdateRunStage::Done, None));
+    assert_eq!(run.by, UpdatedBy::Schedule);
+    assert_eq!(run.items.len(), 1);
+    assert_eq!(run.items[0].state, UpdateState::Done);
+    assert_eq!(runs(covered).await[0].id, run.id);
+    assert_eq!(app.backups.list(covered).await.unwrap().len(), 1);
+    for site in [paused, other] {
+        assert!(runs(site).await.is_empty());
+    }
+
+    // Once for each planned time.
+    let view = async |site| {
+        let all = app.updates.overview().await.unwrap();
+        all.into_iter().find(|one| one.site == site).unwrap()
+    };
+    assert!(view(covered).await.can_put_back);
+    assert!(!view(other).await.is_covered);
+    assert_eq!(view(other).await.schedule, BackupSchedule::Never);
+
+    // A site can have its own settings, and be taken out.
+    let own = UpdateSettings {
+        never: vec![LeftOut {
+            kind: UpdateKind::Plugin,
+            name: "a/a.php".to_owned(),
+            label: "A".to_owned(),
+        }],
+        ..daily()
+    };
+    app.updates.set_own(other, Some(own), true).await.unwrap();
+    assert!(app.updates.settings(Some(other)).await.unwrap().is_own);
+    app.updates.start_due(&day(2)).await.unwrap();
+    // Nothing is left to update, so there is no backup either.
+    let run = app.updates.wait(other).await.unwrap();
+    assert_eq!(run.stage, UpdateRunStage::Done);
+    assert!(run.items.is_empty());
+    assert!(app.backups.list(other).await.unwrap().is_empty());
+    app.updates.set_own(other, None, false).await.unwrap();
+    assert!(!app.updates.settings(Some(other)).await.unwrap().is_own);
+    assert!(!view(other).await.is_covered);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_an_update_breaks_a_site_it_waits_for_the_user() {
+    let computer = Computer::new();
+    let app = computer.start().await;
+    let site = site_with_an_update(&app, &computer, "a").await;
+    ready_for_backups(&app).await;
+    app.updates.set_shared(daily(), vec![site]).await.unwrap();
+    let day = |days: i64| ZonedDateTime::now() + (24 * days).hours();
+    let check = |problem: serde_json::Value| json!({ "problem": problem });
+    computer
+        .ssh
+        .set_answer_after(PluginsUpdate::ID, SiteCheck::ID, check(json!("It broke.")));
+    computer
+        .ssh
+        .set_answer_after(PluginsPutBack::ID, SiteCheck::ID, check(json!(null)));
+    app.updates.start_due(&day(1)).await.unwrap();
+    let run = app.updates.wait(site).await.unwrap();
+    assert_eq!(run.items[0].state, UpdateState::PutBack);
+
+    let stopped = async || app.updates.overview().await.unwrap()[0].stopped.clone();
+    assert!(stopped().await.unwrap().contains("the site works again"));
+    let count = async || app.updates.history(site).await.unwrap().len();
+    app.updates.start_due(&day(2)).await.unwrap();
+    assert_eq!(count().await, 1);
+
+    // The user looked. The version that broke the site still isn't tried.
+    app.updates.go_on(site).await.unwrap();
+    assert_eq!(stopped().await, None);
+    app.updates.start_due(&day(3)).await.unwrap();
+    let run = app.updates.wait(site).await.unwrap();
+    assert_eq!((run.stage, run.items), (UpdateRunStage::Done, Vec::new()));
+
+    // WPKeep is closed during the next one.
+    computer.ssh.set_delay(Duration::from_millis(600));
+    app.start_updates(site, updates(&["a", "b"])).unwrap();
+    for _ in 0..1000 {
+        let runs = app.updates.list();
+        if runs[0].items[0].state == UpdateState::Working {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Until the run has written that down.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    app.make_way();
+    let app = computer.start().await;
+    let cut = app.updates.history(site).await.unwrap().swap_remove(0);
+    assert_eq!(cut.stage, UpdateRunStage::Failed);
+    let states: Vec<_> = cut.items.iter().map(|item| item.state).collect();
+    assert_eq!(states, [UpdateState::Unsure, UpdateState::NotStarted]);
+    let stopped = app.updates.overview().await.unwrap()[0].stopped.clone();
+    assert!(
+        stopped
+            .unwrap()
+            .contains("was closed during the update of a")
+    );
 }

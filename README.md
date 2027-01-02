@@ -2,7 +2,7 @@
 
 A desktop application for managing many WordPress installations across different hosting environments.
 
-WPKeep is in early development. It connects to WordPress sites over SSH and shows their versions, plugins and themes, and which of them have updates. It can update plugins and themes, switch plugins on and off, and change the theme, on several sites at once. It shows which of WordPress's scheduled tasks are overdue, and can have the site run them, also by itself while it is open. Nothing else on a site can be changed yet.
+WPKeep is in early development. It connects to WordPress sites over SSH and shows their versions, plugins and themes, and which of them have updates. It can update WordPress, plugins and themes, switch plugins on and off, and change the theme, on several sites at once. It can also install all updates of a site in one go, with one backup before and a check after each, and do that by itself on a daily or weekly schedule for the sites that you choose. It shows which of WordPress's scheduled tasks are overdue, and can have the site run them, also by itself while it is open. Nothing else on a site can be changed yet.
 
 For that, a server needs WP-CLI 2.10 or newer and an account that can run commands. Where that isn't possible, the WPKeep Agent can read a site over HTTPS. WPKeep can put it there over SSH or SFTP. Over SFTP, WPKeep also shows a site's files, and can upload, download, edit, rename and delete them. It keeps what it replaces or deletes for 30 days, so you can put it back.
 
@@ -51,7 +51,7 @@ crates/wpkeep-agent/tests/server/run.sh
 
 Run `npm run build` before the Rust commands, because the app embeds the built interface.
 
-After changing a Rust type that the interface uses, update its TypeScript version:
+After changing a Rust type that the interface uses, or a tool that Claude can use, update its copy for TypeScript:
 
 ```sh
 WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
@@ -69,6 +69,7 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 | `crates/wpkeep-agent` | Reads sites through the agent, with signed requests over HTTPS |
 | `crates/wpkeep-testkit` | Fakes and shared test suites |
 | `src-tauri` | App startup and the commands the interface may call |
+| `claude` | The extension that connects the Claude app to WPKeep |
 | `ui` | The interface. Colours and sizes are in `ui/src/tokens.css` |
 | `docs/adr` | Architecture decisions and the reasons for them |
 

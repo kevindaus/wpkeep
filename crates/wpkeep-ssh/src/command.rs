@@ -42,6 +42,8 @@ exit "$code""#;
 
 /// Four minutes, which is sooner than WPKeep stops waiting for a change.
 const USUAL_LIMIT: &str = "48";
+/// A quarter of an hour, which is as long as WordPress locks out other updates.
+const WORDPRESS_LIMIT: &str = "180";
 /// Six hours, for putting back a big database.
 const LONG_LIMIT: &str = "4320";
 
@@ -138,6 +140,12 @@ impl Command {
     /// arrives as error text.
     pub fn finishes(mut self) -> Self {
         self.ending = Ending::Finishes(USUAL_LIMIT);
+        self
+    }
+
+    /// Like [`Self::finishes`], for an update of WordPress itself.
+    pub fn finishes_wordpress(mut self) -> Self {
+        self.ending = Ending::Finishes(WORDPRESS_LIMIT);
         self
     }
 
