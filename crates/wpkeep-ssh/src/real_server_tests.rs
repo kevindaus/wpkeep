@@ -20,7 +20,7 @@ use wpkeep_core::{
         BackupScope, Dispatcher, NoInput, PhpSource, PluginsActivate, PluginsDeactivate,
         PluginsList, PluginsListOutput, PluginsUpdate, RESTORE_BEGINS, Registry, SiteBackup,
         SiteBackupInput, SiteCheck, SiteRestore, SiteRestoreInput, SystemInfo, SystemInfoOutput,
-        ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate,
+        ThemeState, ThemesActivate, ThemesList, ThemesListOutput, ThemesUpdate, WordpressUpdate,
     },
 };
 use wpkeep_infra::{
@@ -729,6 +729,34 @@ async fn real_server_updates_plugins_and_themes() {
         let problem = site.problem().await.unwrap();
         assert!(problem.contains("missing_in_new_version()"), "{problem}");
         site.off(&["breaks/breaks.php"], false).await.unwrap();
+        assert_eq!(site.problem().await, None);
+
+        // WordPress itself.
+        let version = async |site: &Changing| {
+            let context = context(LIMIT);
+            let info = site.0.run(&SystemInfo::ID, json!({}), &context).await;
+            info.unwrap()["wordpress_version"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let wordpress =
+            |from: &str, to: &str| site.run::<WordpressUpdate>(json!({ "from": from, "to": to }));
+        for (from, to) in [("6.9", "7.0.9"), ("7.0", "7.0.5")] {
+            let error = wordpress(from, to).await.unwrap_err();
+            assert_eq!(
+                (error.code, error.effect),
+                (ErrorCode::InvalidInput, Effect::None)
+            );
+        }
+        let error = wordpress("7.0", "7.9").await.unwrap_err();
+        assert_eq!(error.effect, Effect::None, "{}", error.message);
+        assert!(error.message.contains("newer PHP"), "{}", error.message);
+        assert_eq!(version(&site).await, "7.0");
+
+        // The database comes along too, or this would fail.
+        wordpress("7.0", "7.0.9").await.unwrap();
+        assert_eq!(version(&site).await, "7.0.9");
         assert_eq!(site.problem().await, None);
     };
     tokio::join!(test("site"), test("root"));

@@ -178,14 +178,12 @@ impl Site {
         connection: &SshConnection,
         context: &RunContext,
     ) -> Result<SystemInfoOutput> {
-        let version = self.wp(&["core", "version"])?;
         let (version, updates, info, multisite) = tokio::try_join!(
-            succeed(connection, &version, context),
+            self.wordpress_version(connection, context),
             self.core_updates(connection, context),
             self.cli_info(connection, context),
             self.is_multisite(connection, context),
         )?;
-        let version = find_version(&version.stdout).ok_or_else(unreadable)?;
         Ok(SystemInfoOutput {
             wordpress_update: core_update(&updates, &version),
             wordpress_version: version,
@@ -234,6 +232,28 @@ impl Site {
             .into_iter()
             .max_by_key(Vec::len)
             .ok_or_else(unreadable)
+    }
+
+    /// Reads it from a file, so it works even if WordPress doesn't start.
+    pub async fn wordpress_version(
+        &self,
+        connection: &SshConnection,
+        context: &RunContext,
+    ) -> Result<String> {
+        let output = succeed(connection, &self.wp(&["core", "version"])?, context).await?;
+        find_version(&output.stdout).ok_or_else(unreadable)
+    }
+
+    /// Runs a script as the site's owner, from the same folder as WP-CLI. It
+    /// gets the program and the site's folder first.
+    pub fn script(&self, script: &'static str) -> Result<Command> {
+        Ok(Command::site_code("sh", &self.folder)?
+            .option("-c")
+            .option(script)
+            .option("sh")
+            .value("", &self.wp_cli)?
+            .value("--path=", &self.folder)?
+            .owned_by(self.owner.clone()))
     }
 
     /// Reads WordPress's own note. Asking for updates would change the site.

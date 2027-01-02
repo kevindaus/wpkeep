@@ -12,6 +12,8 @@ pub(super) const READ_RETRY: RetryPolicy = RetryPolicy {
 /// Longer than an adapter lets a change run on the server. So once this has
 /// passed, the change is over and a read shows how it ended.
 const CHANGE_LIMIT: Duration = Duration::from_secs(300);
+/// The same for an update of WordPress, which copies some thousand files.
+const WORDPRESS_LIMIT: Duration = Duration::from_secs(17 * 60);
 const ONCE: RetryPolicy = RetryPolicy {
     max_attempts: 1,
     safe_to_repeat: false,
@@ -413,6 +415,52 @@ impl Operation for ThemesUpdate {
     }
 }
 
+/// Updates WordPress itself, and then its database.
+pub struct WordpressUpdate;
+
+/// Refuses, and changes nothing, unless the site has the one version and
+/// offers the other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct WordpressUpdateInput {
+    pub from: String,
+    pub to: String,
+}
+
+impl Validate for WordpressUpdateInput {
+    fn validate(&self) -> Result<(), String> {
+        for version in [&self.from, &self.to] {
+            short_text("version", version, 32)?;
+            // Words such as "nightly" mean something else to WP-CLI.
+            let is_version = version.starts_with(|first: char| first.is_ascii_digit())
+                && version
+                    .chars()
+                    .all(|one| one.is_ascii_alphanumeric() || ".-".contains(one));
+            if !is_version {
+                return Err("version is not usable".to_owned());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Operation for WordpressUpdate {
+    type Input = WordpressUpdateInput;
+    type Output = NoInput;
+
+    const ID: OperationId = OperationId::from_static("wordpress.update");
+    const VERSION: u32 = 1;
+    const RISK: Risk = Risk::Change;
+    const TIMEOUT: Duration = WORDPRESS_LIMIT;
+    const RETRY: RetryPolicy = ONCE;
+    const RECONCILE: Option<OperationId> = Some(SystemInfo::ID);
+
+    fn requires() -> Vec<CapabilityId> {
+        vec![CapabilityId::from_static("wordpress.update")]
+    }
+}
+
 fn plugin_files(files: &[String]) -> Result<(), String> {
     if files.is_empty() || files.len() > MOST_PLUGINS {
         return Err("name at least one plugin, and not too many".to_owned());
@@ -478,5 +526,15 @@ mod tests {
         assert!(update("a/a.php", "", "2.0").is_ok());
         assert!(update("a/a.php", "1.0", "").is_err());
         assert!(update("--all", "1.0", "2.0").is_err());
+
+        let wordpress = |from: &str, to: &str| {
+            let [from, to] = [from, to].map(str::to_owned);
+            WordpressUpdateInput { from, to }.validate().is_ok()
+        };
+        assert!(wordpress("7.0", "7.0.1"));
+        assert!(wordpress("7.1-RC2", "7.1"));
+        for to in ["", "nightly", "trunk", "7.1 --force", "7.1/../x"] {
+            assert!(!wordpress("7.0", to), "{to}");
+        }
     }
 }

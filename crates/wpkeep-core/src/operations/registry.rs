@@ -5,7 +5,7 @@ use super::{
     FilesRead, FilesReadPrivate, FilesUpload, FilesWrite, SiteBackup, SiteRestore,
     catalog::{
         PluginsActivate, PluginsDeactivate, PluginsList, PluginsUpdate, SiteCheck, SystemInfo,
-        ThemesActivate, ThemesList, ThemesUpdate,
+        ThemesActivate, ThemesList, ThemesUpdate, WordpressUpdate,
     },
 };
 use crate::contracts::{Operation, OperationDefinition, OperationId, Risk};
@@ -46,6 +46,7 @@ impl Registry {
             .with::<ThemesActivate>()?
             .with::<PluginsUpdate>()?
             .with::<ThemesUpdate>()?
+            .with::<WordpressUpdate>()?
             .with::<FilesList>()?
             .with::<FilesInfo>()?
             .with::<FilesRead>()?
