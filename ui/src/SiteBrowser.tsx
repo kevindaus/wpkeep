@@ -436,6 +436,7 @@ export function SiteBrowser({
                     action({ verb, target: chip }, software.length > 1 ? chip.label : ""),
                   ),
                 )}
+                {action({ verb: "update", target: "everything" }, "everything")}
                 {action({ verb: "update", target: "wordpress" }, "WordPress")}
                 {action({ verb: "deactivate", target: "all" }, "all plugins")}
                 {action({ verb: "backup", target: "site" }, "")}

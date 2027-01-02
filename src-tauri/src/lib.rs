@@ -10,6 +10,7 @@ mod download;
 mod show;
 #[cfg(feature = "smoke-test")]
 mod smoke_test;
+pub mod update_runs;
 pub mod updates;
 mod upload;
 pub mod uptime;
@@ -36,6 +37,9 @@ const BACKUPS_CHANGED: &str = "backups-changed";
 const BACKUP_ENDED: &str = "backup-ended";
 /// Tells the interface to read which websites are up again.
 const UPTIME_CHANGED: &str = "uptime-changed";
+
+/// Tells the interface to read how updates of sites go again.
+const UPDATE_RUNS_CHANGED: &str = "update-runs-changed";
 
 /// The user dropped files on the window.
 const FILES_DROPPED: &str = "files-dropped";
@@ -70,6 +74,7 @@ pub fn run() -> tauri::Result<()> {
                 announce(window, backend.backups.changes(), BACKUPS_CHANGED);
                 announce(window, backend.backups.outcomes(), BACKUP_ENDED);
                 announce(window, backend.uptime.changes(), UPTIME_CHANGED);
+                announce(window, backend.updates.changes(), UPDATE_RUNS_CHANGED);
                 tauri::async_runtime::spawn(backend.uptime.clone().keep_checking());
                 tauri::async_runtime::spawn(backend.clone().keep_to_the_schedule());
             }
@@ -132,6 +137,10 @@ pub fn run() -> tauri::Result<()> {
             commands::file_upload,
             commands::old_files_list,
             commands::software_list,
+            commands::site_updates_start,
+            commands::site_updates_list,
+            commands::site_updates_wait,
+            commands::site_updates_stop,
             commands::uptime_list,
             commands::uptime_check,
             commands::uptime_check_change,

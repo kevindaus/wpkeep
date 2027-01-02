@@ -7,8 +7,15 @@ import {
   backupWait,
   errorCode,
   errorMessage,
+  onSiteUpdatesChanged,
   siteChange,
+  siteUpdatesList,
+  siteUpdatesStart,
+  siteUpdatesStop,
+  siteUpdatesWait,
 } from "./core";
+import type { UpdateItem } from "./generated/UpdateItem";
+import type { UpdateRunView } from "./generated/UpdateRunView";
 import type { SoftwareReader } from "./useSoftware";
 
 const AT_ONCE = 3;
@@ -89,12 +96,67 @@ async function backUp({ site, goal }: Task, onStart: (id: string) => void): Prom
   }
 }
 
+/** How the updates of one site ended. */
+function ended({ stage, items, problem }: UpdateRunView): Result {
+  const done = items.filter(({ state }) => state === "done").length;
+  const bad = items.filter(({ state }) => state === "failed" || state === "unsure");
+  if (stage === "done" && bad.length === 0) return { state: "done" };
+  const message = [
+    stage === "stopped" && "Stopped.",
+    done > 0 && `${done} of ${items.length} updated.`,
+    ...bad.map(({ label, message }) => `${label}: ${message}`),
+    problem,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const changed = done > 0 || bad.some(({ state }) => state === "unsure");
+  if (changed) return { state: "unsure", message };
+  return { state: stage === "stopped" ? "not_started" : "failed", message };
+}
+
+/** What happens on the site right now. */
+function progress({ stage, items }: UpdateRunView): string | undefined {
+  if (stage === "checking") return "Checking the site";
+  if (stage === "backing_up") return "Backing up";
+  const at = items.findIndex(({ state }) => state === "working");
+  return items[at] && `${items[at].label}, ${at + 1} of ${items.length}`;
+}
+
+async function updateAll(
+  site: string,
+  items: UpdateItem[],
+  onProgress: (message: string | undefined) => void,
+): Promise<Result> {
+  const listening = onSiteUpdatesChanged(() => {
+    siteUpdatesList().then(
+      (runs) => {
+        const run = runs.find((run) => run.site === site);
+        if (run) onProgress(progress(run));
+      },
+      // It goes on without the details.
+      () => {},
+    );
+  });
+  let started = false;
+  try {
+    await siteUpdatesStart(site, items);
+    started = true;
+    return ended(await siteUpdatesWait(site));
+  } catch (problem) {
+    return { state: started ? "unsure" : "failed", message: errorMessage(problem) };
+  } finally {
+    void listening.then((stop) => stop());
+  }
+}
+
 /** One change on several sites, a few at a time. */
 export function useChanges(read: SoftwareReader["read"]) {
   const [rows, setRows] = useState<Row[]>([]);
   const waiting = useRef<Task[]>([]);
   /** The backups that run now. */
   const backups = useRef(new Set<string>());
+  /** The sites whose updates the core runs now. */
+  const updating = useRef(new Set<string>());
   const stopped = useRef(false);
   const running = rows.some(({ state }) => ["waiting", "backing_up", "working"].includes(state));
 
@@ -108,6 +170,17 @@ export function useChanges(read: SoftwareReader["read"]) {
     setRows(tasks.map((task) => ({ ...task, state: "waiting" })));
     async function work() {
       for (let task = waiting.current.shift(); task; task = waiting.current.shift()) {
+        const { site, goal } = task;
+        if ("everything" in goal) {
+          set(site, { state: "working" });
+          updating.current.add(site);
+          const result = await updateAll(site, goal.everything, (message) => {
+            if (updating.current.has(site)) set(site, { message });
+          });
+          updating.current.delete(site);
+          set(site, { message: undefined, ...result });
+          continue;
+        }
         if (task.backsUp) {
           set(task.site, { state: "backing_up" });
           let current = "";
@@ -139,6 +212,7 @@ export function useChanges(read: SoftwareReader["read"]) {
     stopped.current = true;
     waiting.current = [];
     for (const id of backups.current) void backupCancel(id);
+    for (const site of updating.current) void siteUpdatesStop(site);
     setRows((rows) =>
       rows.map((row) => (row.state === "waiting" ? { ...row, state: "not_started" } : row)),
     );

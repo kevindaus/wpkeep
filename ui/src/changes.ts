@@ -3,6 +3,7 @@ import type { PluginsActivateInput } from "./generated/PluginsActivateInput";
 import type { PluginsDeactivateInput } from "./generated/PluginsDeactivateInput";
 import type { ThemesActivateInput } from "./generated/ThemesActivateInput";
 import type { UpdateInput } from "./generated/UpdateInput";
+import type { UpdateItem } from "./generated/UpdateItem";
 import type { WordpressUpdateInput } from "./generated/WordpressUpdateInput";
 import type { Chip, ListedSite, Software } from "./search";
 import { canReadSoftware, hasSsh } from "./words";
@@ -12,6 +13,8 @@ export type SoftwareChip = Extract<Chip, { kind: "plugin" | "theme" }>;
 export type Change =
   | { verb: "update" | "activate" | "deactivate"; target: SoftwareChip }
   | { verb: "update"; target: "wordpress" }
+  /** All updates that the site has, except a big release of WordPress. */
+  | { verb: "update"; target: "everything" }
   /** Every plugin that is active. */
   | { verb: "deactivate"; target: "all" }
   | { verb: "backup"; target: "site" };
@@ -23,7 +26,8 @@ export type Goal =
   /** A new backup, and nothing else. */
   | { backup: true }
   | { update: SoftwareChip["kind"]; input: UpdateInput }
-  | { wordpress: WordpressUpdateInput };
+  | { wordpress: WordpressUpdateInput }
+  | { everything: UpdateItem[] };
 
 /** One operation of the core, with its input. */
 export type Step =
@@ -75,6 +79,14 @@ export function plan(site: ListedSite, { verb, target }: Change): Plan {
     const names = software.plugins.filter((plugin) => plugin.active).map((plugin) => plugin.name);
     return { goal: { on: [], off, all: true }, note: names.join(", ") };
   }
+  if (target === "everything") {
+    const { items, big } = allUpdates(software);
+    const left = big && `WordPress ${big} is a big release and is left out`;
+    if (software.info?.multisite) return { skip: "A network of several sites" };
+    if (items.length === 0) return { skip: left || "No update known" };
+    const names = items.map(({ label, from, to }) => `${label} ${from} to ${to}`);
+    return { goal: { everything: items }, note: [...names, left].filter(Boolean).join(", ") };
+  }
   if (target === "wordpress") {
     const { info } = software;
     if (!info) return { skip: "Not read yet" };
@@ -115,6 +127,29 @@ export function plan(site: ListedSite, { verb, target }: Change): Plan {
   };
 }
 
+/** In the order in which they run. `big` is a release that the user has to
+ * choose on its own. */
+function allUpdates({ info, plugins, themes }: Software) {
+  const item = (kind: UpdateItem["kind"], name: string, label: string, from: string, to: string) =>
+    ({ kind, name, label, from, to, state: "waiting", message: null }) satisfies UpdateItem;
+  const items: UpdateItem[] = [
+    ...plugins.flatMap(({ file, name, version, update }) =>
+      update ? [item("plugin", file, name, version, update)] : [],
+    ),
+    ...themes.flatMap(({ folder, name, version, update }) =>
+      update ? [item("theme", folder, name, version, update)] : [],
+    ),
+  ];
+  const { wordpress_version: from, wordpress_update: to } = info ?? {};
+  if (!from || !to) return { items };
+  if (isBigRelease({ wordpress: { from, to } })) return { items, big: to };
+  return { items: [...items, item("wordpress", "", "WordPress", from, to)] };
+}
+
+export const updatesWordpress = (goal: Goal) =>
+  "wordpress" in goal ||
+  ("everything" in goal && goal.everything.some(({ kind }) => kind === "wordpress"));
+
 /** Whether it goes to another release, such as from 7.0 to 7.1. Plugins may not
  * be ready for that. */
 export const isBigRelease = (goal: Goal) => {
@@ -128,7 +163,8 @@ export const backsUp = ({ backup }: ListedSite, { verb }: Change) =>
   verb === "backup" || (verb === "update" && backup?.before_update !== false);
 
 export function steps(goal: Goal): Step[] {
-  if ("backup" in goal) return [];
+  // The core does all of an `everything` by itself.
+  if ("backup" in goal || "everything" in goal) return [];
   if ("theme" in goal) {
     return [["themes.activate", { folder: goal.theme, instead_of: goal.insteadOf }]];
   }
@@ -142,7 +178,7 @@ export function steps(goal: Goal): Step[] {
 }
 
 export function isReached(goal: Goal, software: Software): boolean {
-  if ("backup" in goal) return true;
+  if ("backup" in goal || "everything" in goal) return true;
   if ("theme" in goal) return activeTheme(software) === goal.theme;
   if ("wordpress" in goal) return software.info?.wordpress_version === goal.wordpress.to;
   if ("update" in goal) {
@@ -163,7 +199,7 @@ export function isReached(goal: Goal, software: Software): boolean {
  */
 export function wayBack(goal: Goal, software: Software, before?: string[]): Goal | undefined {
   // That needs a backup.
-  if ("update" in goal || "backup" in goal || "wordpress" in goal) return undefined;
+  if ("update" in goal || "backup" in goal || "wordpress" in goal || "everything" in goal) return undefined;
   if ("theme" in goal) {
     if (activeTheme(software) !== goal.theme) return undefined;
     return { theme: goal.insteadOf, insteadOf: goal.theme };

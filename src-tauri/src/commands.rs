@@ -32,7 +32,7 @@ use crate::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
         ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView, OldFilesView,
         OtherSiteView, RecoveryCodeView, RestoreView, RunView, SiteBackupView, SiteForm, SiteView,
-        SoftwareView, TransferView, UpdateView, UptimeView, VaultView,
+        SoftwareView, TransferView, UpdateItem, UpdateRunView, UpdateView, UptimeView, VaultView,
     },
 };
 
@@ -402,6 +402,34 @@ pub fn operation_cancel(app: State<'_, Started>, request: String) -> Answer {
 #[tauri::command]
 pub async fn software_list(app: State<'_, Started>) -> Answer<Vec<SoftwareView>> {
     Ok(app.backend()?.software().await?)
+}
+
+/// Only for updates that the user has agreed to.
+#[tauri::command]
+pub async fn site_updates_start(
+    app: State<'_, Started>,
+    site: SiteId,
+    items: Vec<UpdateItem>,
+) -> Answer {
+    Ok(app.backend()?.start_updates(site, items)?)
+}
+
+#[tauri::command]
+pub fn site_updates_list(app: State<'_, Started>) -> Answer<Vec<UpdateRunView>> {
+    Ok(app.backend()?.updates.list())
+}
+
+/// Answers once the updates of the site have ended.
+#[tauri::command]
+pub async fn site_updates_wait(app: State<'_, Started>, site: SiteId) -> Answer<UpdateRunView> {
+    Ok(app.backend()?.updates.wait(site).await?)
+}
+
+/// An update that has begun still finishes.
+#[tauri::command]
+pub fn site_updates_stop(app: State<'_, Started>, site: SiteId) -> Answer {
+    app.backend()?.updates.stop(site);
+    Ok(())
 }
 
 /// The newest first.

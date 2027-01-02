@@ -41,6 +41,8 @@ import type { SoftwareView } from "./generated/SoftwareView";
 import type { SystemInfoOutput } from "./generated/SystemInfoOutput";
 import type { ThemesListOutput } from "./generated/ThemesListOutput";
 import type { TransferView } from "./generated/TransferView";
+import type { UpdateItem } from "./generated/UpdateItem";
+import type { UpdateRunView } from "./generated/UpdateRunView";
 import type { UpdateView } from "./generated/UpdateView";
 import type { UptimeView } from "./generated/UptimeView";
 import type { VaultView } from "./generated/VaultView";
@@ -205,6 +207,19 @@ export const onFilesAbove = (listener: (above: boolean) => void) => {
 /** What every site last answered. Asks no server. */
 export const softwareList = () => invoke<SoftwareView[]>("software_list");
 export const operationCancel = (request: string) => invoke<void>("operation_cancel", { request });
+
+/** Installs these updates one after the other, with one backup before. Only call
+ * this once the user has agreed to them. */
+export const siteUpdatesStart = (site: string, items: UpdateItem[]) =>
+  invoke<void>("site_updates_start", { site, items });
+export const siteUpdatesList = () => invoke<UpdateRunView[]>("site_updates_list");
+/** Answers once they have ended. */
+export const siteUpdatesWait = (site: string) =>
+  invoke<UpdateRunView>("site_updates_wait", { site });
+/** An update that has begun still finishes. */
+export const siteUpdatesStop = (site: string) => invoke<void>("site_updates_stop", { site });
+export const onSiteUpdatesChanged = (listener: () => void) =>
+  listen("update-runs-changed", listener);
 
 /** Whether each website is up, as far as WPKeep has checked. */
 export const uptimeList = () => invoke<UptimeView[]>("uptime_list");

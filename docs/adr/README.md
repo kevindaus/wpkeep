@@ -36,3 +36,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 32. [The file manager](0032-file-manager.md)
 33. [Edit files and put old versions back](0033-editing-and-undo.md)
 35. [Update WordPress itself](0035-update-wordpress.md)
+36. [Update everything on a site](0036-update-everything.md)
