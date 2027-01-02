@@ -38,7 +38,7 @@ export function ProfileRow({ profile, site, onNewAgent, onAgentRemoved }: Props)
   const name = kindName(profile.kind);
   const problem = profile.enabled ? profile.last_error : null;
   const asksAboutServer = problem === "HOST_KEY_UNKNOWN" || problem === "HOST_KEY_CHANGED";
-  const asksForFolder = problem === "INVALID_INPUT" && profile.kind === "sftp" && !open;
+  const asksForFolder = problem === "INVALID_INPUT" && isServer && !open;
   const asksAboutSite = problem === "IDENTITY_MISMATCH";
   const toggle = (part: typeof open) => setOpen(open === part ? undefined : part);
 
