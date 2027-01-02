@@ -36,4 +36,4 @@ Each record is dated the day Kevin Florenz Daus approved it.
 32. [The file manager](0032-file-manager.md)
 33. [Edit files and put old versions back](0033-editing-and-undo.md)
 34. [Run WordPress's scheduled tasks by asking the website](0034-scheduled-tasks.md)
-38. [Let Claude read the sites that the user shares](0038-claude-reads-sites.md)
+40. [Let Claude read the sites that the user shares](0040-claude-reads-sites.md)
