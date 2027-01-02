@@ -50,6 +50,8 @@ A site can use several of these together. Without logging in, WPKeep also checks
 
 Whatever WPKeep does by itself happens only while it is open. Automatic updates, scheduled backups and running tasks automatically are off until you switch them on.
 
+You can also connect the Claude app on macOS or Windows. Claude then sees versions, plugins, themes, backups and whether the website is up, only for the sites you share. It can ask for updates, backups, or switching plugins and themes, and nothing happens until you click **Allow** in WPKeep. Claude never gets logins or files. What it reads goes to Anthropic.
+
 Database tools aren't available yet.
 
 - **SSH** needs WP-CLI 2.10 or newer on the server, and an account that can run commands. WPKeep looks for WP-CLI and the site's folder by itself.
@@ -101,7 +103,7 @@ crates/wpkeep-agent/tests/server/run.sh
 
 Run `npm run build` before the Rust commands, because the app embeds the built interface.
 
-After changing a Rust type that the interface uses, update its TypeScript version:
+After changing a Rust type that the interface uses, or a tool that Claude can use, update its copy for TypeScript:
 
 ```sh
 WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
@@ -119,6 +121,7 @@ WPKEEP_UPDATE_TYPES=1 cargo test -p wpkeep
 | `crates/wpkeep-agent` | Reads sites through the agent, with signed requests over HTTPS |
 | `crates/wpkeep-testkit` | Fakes and shared test suites |
 | `src-tauri` | App startup and the commands the interface may call |
+| `claude` | The extension that connects the Claude app to WPKeep |
 | `ui` | The interface. Colours and sizes are in `ui/src/tokens.css` |
 | `docs/adr` | Architecture decisions and the reasons for them |
 
