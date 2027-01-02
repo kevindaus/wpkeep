@@ -1,5 +1,5 @@
 //! Installs several updates on one site, with one backup before and a look at
-//! the site after each. ADR 36, 37 and 38 have the rules.
+//! the site after each. ADR 37, 38 and 41 have the rules.
 
 mod choose;
 mod schedule;

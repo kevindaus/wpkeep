@@ -1,6 +1,6 @@
 # 38. Automatic updates on a schedule
 
-Accepted, 2 January 2027, as the last part of the automatic updates plan. The runs themselves follow ADR 36 and 37.
+Accepted, 2 January 2027, as the last part of the automatic updates plan. The runs themselves follow ADR 37 and 41.
 
 ## Context
 

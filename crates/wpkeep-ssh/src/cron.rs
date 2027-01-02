@@ -25,9 +25,9 @@ struct TaskRow {
 }
 
 #[derive(Deserialize)]
-struct Constant {
-    name: String,
-    value: Value,
+pub struct Constant {
+    pub name: String,
+    pub value: Value,
 }
 
 impl Site {
@@ -97,21 +97,32 @@ fn judge(rows: Vec<TaskRow>, now: OffsetDateTime) -> CronStatusOutput {
 
 /// Nothing if the answer doesn't say.
 fn is_disabled(output: &Output) -> Option<bool> {
-    let value = find_json::<Vec<Constant>>(&output.stdout)
+    constants(output)?
+        .iter()
+        .find(|constant| constant.name == "DISABLE_WP_CRON")
+        .map_or(Some(false), |constant| is_true(&constant.value))
+}
+
+/// The answer to `wp config list`, which leaves out what isn't set. Nothing if
+/// the settings can't be read.
+pub fn constants(output: &Output) -> Option<Vec<Constant>> {
+    let found: Vec<_> = find_json::<Vec<Constant>>(&output.stdout)
         .into_iter()
         .flatten()
-        .find(|constant| constant.name == "DISABLE_WP_CRON")
-        .map(|constant| constant.value);
+        .collect();
+    let none_is_set =
+        || String::from_utf8_lossy(&output.stderr).contains("No matching entries found");
+    (!found.is_empty() || none_is_set()).then_some(found)
+}
+
+/// As PHP sees it.
+pub fn is_true(value: &Value) -> Option<bool> {
     match value {
-        // As PHP sees it.
-        Some(Value::Bool(value)) => Some(value),
-        Some(Value::Number(value)) => Some(value.as_f64() != Some(0.0)),
-        Some(Value::String(value)) => Some(!matches!(value.as_str(), "" | "0")),
-        Some(Value::Null) => Some(false),
-        Some(_) => None,
-        None => String::from_utf8_lossy(&output.stderr)
-            .contains("No matching entries found")
-            .then_some(false),
+        Value::Bool(value) => Some(*value),
+        Value::Number(value) => Some(value.as_f64() != Some(0.0)),
+        Value::String(value) => Some(!matches!(value.as_str(), "" | "0")),
+        Value::Null => Some(false),
+        Value::Array(_) | Value::Object(_) => None,
     }
 }
 
