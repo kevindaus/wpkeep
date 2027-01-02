@@ -140,10 +140,11 @@ function allUpdates({ info, plugins, themes }: Software) {
       update ? [item("theme", folder, name, version, update)] : [],
     ),
   ];
-  const { wordpress_version: from, wordpress_update: to } = info ?? {};
-  if (!from || !to) return { items };
-  if (isBigRelease({ wordpress: { from, to } })) return { items, big: to };
-  return { items: [...items, item("wordpress", "", "WordPress", from, to)] };
+  const { wordpress_version: from, wordpress_update: newest, wordpress_small_update } = info ?? {};
+  if (!from || !newest) return { items };
+  const big = isBigRelease({ wordpress: { from, to: newest } }) ? newest : undefined;
+  const to = big ? wordpress_small_update : newest;
+  return { items: to ? [...items, item("wordpress", "", "WordPress", from, to)] : items, big };
 }
 
 export const updatesWordpress = (goal: Goal) =>

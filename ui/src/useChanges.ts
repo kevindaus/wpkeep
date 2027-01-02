@@ -115,7 +115,7 @@ function ended({ stage, items, problem }: UpdateRunView): Result {
 }
 
 /** What happens on the site right now. */
-function progress({ stage, items }: UpdateRunView): string | undefined {
+export function progress({ stage, items }: UpdateRunView): string | undefined {
   if (stage === "checking") return "Checking the site";
   if (stage === "backing_up") return "Backing up";
   const at = items.findIndex(({ state }) => state === "working");

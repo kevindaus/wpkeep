@@ -14,7 +14,9 @@ use wpkeep_core::contracts::{
     AdapterKind, BackupId, ConfirmationToken, CredentialKind, ErrorCode, OperationId, ProfileId,
     ProgressListener, SecretBytes, SiteId, WpKeepError,
 };
-use wpkeep_core::operations::{BackupSettings, CronSettings, FileSaved, FilesUploadInput};
+use wpkeep_core::operations::{
+    BackupSettings, CronSettings, FileSaved, FilesUploadInput, UpdateSettings,
+};
 
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot::error::RecvError;
@@ -32,8 +34,8 @@ use crate::{
         AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupSettingsView, BackupView,
         ChosenFileView, CronSettingsView, CronView, ErrorView, FoundFolderView, HostKeyView,
         LogLineView, OldFilesView, OtherSiteView, RecoveryCodeView, RestoreView, RunView,
-        SiteBackupView, SiteForm, SiteView, SoftwareView, TransferView, UpdateItem, UpdateRunView,
-        UpdateView, UptimeView, VaultView,
+        SiteBackupView, SiteForm, SiteUpdatesView, SiteView, SoftwareView, TransferView,
+        UpdateItem, UpdateRunView, UpdateSettingsView, UpdateView, UptimeView, VaultView,
     },
 };
 
@@ -431,6 +433,57 @@ pub async fn site_updates_wait(app: State<'_, Started>, site: SiteId) -> Answer<
 pub fn site_updates_stop(app: State<'_, Started>, site: SiteId) -> Answer {
     app.backend()?.updates.stop(site);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn auto_updates_overview(app: State<'_, Started>) -> Answer<Vec<SiteUpdatesView>> {
+    Ok(app.backend()?.updates.overview().await?)
+}
+
+/// Without a site, the settings of all sites that have none of their own.
+#[tauri::command]
+pub async fn auto_updates_settings(
+    app: State<'_, Started>,
+    site: Option<SiteId>,
+) -> Answer<UpdateSettingsView> {
+    Ok(app.backend()?.updates.settings(site).await?)
+}
+
+/// The user agreed to have exactly these sites updated in this way.
+#[tauri::command]
+pub async fn auto_updates_save(
+    app: State<'_, Started>,
+    settings: UpdateSettings,
+    sites: Vec<SiteId>,
+) -> Answer {
+    Ok(app.backend()?.updates.set_shared(settings, sites).await?)
+}
+
+/// Without settings, the site uses those for all sites.
+#[tauri::command]
+pub async fn auto_updates_save_site(
+    app: State<'_, Started>,
+    site: SiteId,
+    settings: Option<UpdateSettings>,
+    covered: bool,
+) -> Answer {
+    let updates = &app.backend()?.updates;
+    Ok(updates.set_own(site, settings, covered).await?)
+}
+
+/// After the user has looked at a site that an update may have broken.
+#[tauri::command]
+pub async fn auto_updates_continue(app: State<'_, Started>, site: SiteId) -> Answer {
+    Ok(app.backend()?.updates.go_on(site).await?)
+}
+
+/// The newest first, with the ones that the user started.
+#[tauri::command]
+pub async fn auto_updates_history(
+    app: State<'_, Started>,
+    site: SiteId,
+) -> Answer<Vec<UpdateRunView>> {
+    Ok(app.backend()?.updates.history(site).await?)
 }
 
 /// The newest first.

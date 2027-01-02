@@ -13,6 +13,7 @@ mod health;
 mod put_back;
 mod registry;
 mod restore;
+mod update_settings;
 
 pub use backup::*;
 pub use backup_settings::*;
@@ -25,3 +26,4 @@ pub use health::*;
 pub use put_back::*;
 pub use registry::{Registry, RegistryError};
 pub use restore::*;
+pub use update_settings::*;

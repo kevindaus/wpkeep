@@ -33,7 +33,7 @@ An update that goes wrong can't be undone without a backup. A backup holds every
 - One set of settings is for all sites, and a site can have its own. They say what to copy, what to leave out, when, how many stay, and in which folder.
 - The user always chooses the folder in the system's own window, so the interface never passes a path. A chosen folder that is gone, such as one on a disk that isn't connected, fails the backup. WPKeep doesn't create it again.
 - The schedule uses this computer's time and runs while WPKeep is open. A missed backup starts at the next start. After a failure, WPKeep tries again after 30 minutes, three times in all. A new schedule begins with its next time.
-- At most three scheduled backups run at once, on different servers. This is the one exception to ADR 17: they log in without the user opening the site. Connections that they opened are closed again.
+- At most three scheduled backups run at once, on different servers. This is an exception to ADR 17, as are automatic updates (ADR 38): they log in without the user opening the site. Connections that they opened are closed again.
 - Old backups are deleted only after a new one is complete and checked. Those that the user keeps forever, those whose disk is away and the newest of each kind always stay.
 
 **Before updates**
