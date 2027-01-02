@@ -11,7 +11,12 @@ LC_ALL=C.UTF-8 unzip -q "/opt/$name.zip" -d "$files"
 
 [[ $(mysql -N -e "SELECT count(*) FROM information_schema.tables WHERE table_schema = '$database'") == 0 ]]
 mysql "$database" <"$files/database.sql"
-dump() { mysqldump --skip-comments --hex-blob --order-by-primary "$1"; }
+# WordPress notes there when it last started its scheduled tasks. It can do so
+# again between the backup and this check.
+dump() {
+  mysqldump --skip-comments --hex-blob --order-by-primary --skip-extended-insert "$1" |
+    grep -v "'_transient_doing_cron'"
+}
 diff <(dump copied) <(dump "$database")
 
 if [[ $name == everything ]]; then
