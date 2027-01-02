@@ -8,10 +8,11 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 use wpkeep::views::{
     AgentRemovedView, AgentSiteView, AgentView, AppInfo, BackupProgress, BackupSettingsView,
-    BackupStage, BackupView, ChosenFileView, ErrorView, FoundFolderView, HostKeyView, LogLineView,
-    OldFilesView, OtherSiteView, ProfileView, RecoveryCodeView, RestoreStage, RestoreView, RunView,
-    SiteBackupView, SiteForm, SiteView, SoftwareView, TransferView, UpdateItem, UpdateKind,
-    UpdateRunStage, UpdateRunView, UpdateState, UpdateView, UptimeState, UptimeView, VaultView,
+    BackupStage, BackupView, ChosenFileView, CronState, CronView, ErrorView, FoundFolderView,
+    HostKeyView, LogLineView, OldFilesView, OtherSiteView, ProfileView, RecoveryCodeView,
+    RestoreStage, RestoreView, RunView, SiteBackupView, SiteForm, SiteView, SoftwareView,
+    TransferView, UpdateItem, UpdateKind, UpdateRunStage, UpdateRunView, UpdateState, UpdateView,
+    UptimeState, UptimeView, VaultView,
 };
 use wpkeep_core::{
     contracts::{
@@ -19,12 +20,13 @@ use wpkeep_core::{
         UserAction,
     },
     operations::{
-        BackupSchedule, BackupScope, BackupSettings, FileEntry, FileKind, FileLink, FileSaved,
-        FileText, FilesDeleteInput, FilesDeleteOutput, FilesInfoOutput, FilesListOutput,
-        FilesMoveInput, FilesPutBackInput, FilesPutBackOutput, FilesUploadInput, FilesWriteInput,
-        LinkLeads, PhpSource, Plugin, PluginsActivateInput, PluginsDeactivateInput,
-        PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput, SystemInfoOutput, Theme,
-        ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput, WordpressUpdateInput,
+        BackupSchedule, BackupScope, BackupSettings, CronStatusOutput, CronTask, FileEntry,
+        FileKind, FileLink, FileSaved, FileText, FilesDeleteInput, FilesDeleteOutput,
+        FilesInfoOutput, FilesListOutput, FilesMoveInput, FilesPutBackInput, FilesPutBackOutput,
+        FilesUploadInput, FilesWriteInput, LinkLeads, PhpSource, Plugin, PluginsActivateInput,
+        PluginsDeactivateInput, PluginsListOutput, PluginsSwitchOutput, SiteCheckOutput,
+        SystemInfoOutput, Theme, ThemeState, ThemesActivateInput, ThemesListOutput, UpdateInput,
+        WordpressUpdateInput,
     },
 };
 
@@ -104,6 +106,10 @@ fn generated_types_are_current() {
     check::<UpdateRunStage>();
     check::<UpdateRunView>();
     check::<UptimeState>();
+    check::<CronState>();
+    check::<CronView>();
+    check::<CronStatusOutput>();
+    check::<CronTask>();
     check::<UptimeView>();
     check::<VaultView>();
     check::<ConnectionStatus>();

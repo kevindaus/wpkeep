@@ -549,6 +549,27 @@ pub struct SiteBackupView {
     pub before_update: bool,
 }
 
+/// How WPKeep last asked a site to run its overdue tasks.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct CronView {
+    pub state: CronState,
+    /// Why no task ran, or why some may not have.
+    pub problem: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    pub asked_at: OffsetDateTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CronState {
+    /// WordPress answered. It doesn't say what it ran.
+    Asked,
+    /// WordPress was still busy when WPKeep stopped waiting.
+    Working,
+    Failed,
+}
+
 /// Whether visitors can use a website, as seen from this computer.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct UptimeView {

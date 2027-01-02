@@ -1,7 +1,7 @@
 //! Checks from time to time whether visitors can open each website. ADR 22
 //! has the rules.
 
-mod page;
+pub(crate) mod page;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -75,7 +75,7 @@ impl Uptime {
     pub fn new(connections: Arc<ConnectionManager>, pace: Pace) -> Self {
         Self {
             connections,
-            client: page::client(pace.longest_answer),
+            client: page::client("checks whether this site is up", pace.longest_answer),
             pace,
             turns: Semaphore::new(AT_ONCE),
             found: Mutex::default(),

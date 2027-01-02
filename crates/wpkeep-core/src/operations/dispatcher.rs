@@ -10,7 +10,10 @@ use std::{
 use async_trait::async_trait;
 use serde_json::Value;
 use time::OffsetDateTime;
-use tokio::{sync::RwLock, time::Instant};
+use tokio::{
+    sync::{OwnedRwLockReadGuard, RwLock},
+    time::Instant,
+};
 
 use super::{
     backup::SiteBackup,
@@ -227,18 +230,12 @@ impl Dispatcher {
         let definition = self.definition(operation, &input)?;
         let snapshot = self.connections.site(site)?;
         allow(&snapshot.site, definition.risk)?;
-        if snapshot.site.policy.needs_confirmation(definition.risk) {
-            let confirmed = options
-                .confirmation
-                .as_ref()
-                .is_some_and(|token| self.confirmations.redeem(token, site, operation, &input));
-            if !confirmed {
-                return Err(WpKeepError::harmless(
-                    ErrorCode::ConfirmationRequired,
-                    "Confirm this action first.",
-                ));
-            }
-        }
+        self.check_agreed(
+            &snapshot.site,
+            definition,
+            &input,
+            options.confirmation.as_ref(),
+        )?;
 
         let limit = options
             .timeout
@@ -297,17 +294,7 @@ impl Dispatcher {
         let snapshot = self.connections.site(site)?;
         allow(&snapshot.site, definition.risk)?;
 
-        let mut run = OperationRun {
-            id: run_id,
-            site_id: site,
-            site_name: snapshot.site.name.clone(),
-            operation: operation.clone(),
-            adapter: None,
-            state: RunState::Running,
-            error: None,
-            started_at: OffsetDateTime::now_utc(),
-            ended_at: None,
-        };
+        let mut run = new_record(run_id, &snapshot.site, operation);
         // Without a record, nothing runs.
         self.runs.save_run(&run).await?;
         let result = self
@@ -315,14 +302,7 @@ impl Dispatcher {
             .await;
 
         run.adapter = trail.adapter.clone();
-        run.ended_at = Some(OffsetDateTime::now_utc());
-        run.error = result.as_ref().err().map(|error| error.code);
-        run.state = match run.error {
-            None => RunState::Succeeded,
-            Some(ErrorCode::OutcomeUnknown) => RunState::OutcomeUnknown,
-            Some(ErrorCode::Cancelled) => RunState::Cancelled,
-            Some(_) => RunState::Failed,
-        };
+        close_record(&mut run, &result);
         tracing::info!(
             run = %run_id, %site, %operation, adapter = ?run.adapter, code = ?run.error,
             attempts = trail.attempts, "operation finished"
@@ -331,6 +311,77 @@ impl Dispatcher {
         // as unknown at the next start, which is safe.
         let _ = self.runs.save_run(&run).await;
         result
+    }
+
+    /// Runs `work`, a change that needs none of the site's connections, by the
+    /// same rules as [`Self::execute`]. Reads and backups can go on meanwhile,
+    /// as they do when a visitor makes WordPress do the same. If WPKeep is
+    /// changing the site, it is refused and doesn't wait.
+    pub async fn run_beside<T>(
+        &self,
+        site: SiteId,
+        operation: &OperationId,
+        confirmation: Option<&ConfirmationToken>,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let input = Value::Object(serde_json::Map::new());
+        let definition = self.definition(operation, &input)?;
+        let snapshot = self.connections.site(site)?;
+        allow(&snapshot.site, definition.risk)?;
+        let _turn = self.turn_beside(site)?;
+        self.check_agreed(&snapshot.site, definition, &input, confirmation)?;
+
+        let mut run = new_record(RunId::random(), &snapshot.site, operation);
+        // Without a record, nothing runs.
+        self.runs.save_run(&run).await?;
+        let result = work.await;
+        close_record(&mut run, &result);
+        tracing::info!(run = %run.id, %site, %operation, code = ?run.error, "operation finished");
+        let _ = self.runs.save_run(&run).await;
+        result
+    }
+
+    /// Keeps changes away from the site until the answer is dropped.
+    fn turn_beside(&self, site: SiteId) -> Result<OwnedRwLockReadGuard<()>> {
+        if self.is_held(site) {
+            return Err(is_held());
+        }
+        let is_backing_up_now = self
+            .backing_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&site);
+        if is_backing_up_now {
+            return Err(is_backing_up());
+        }
+        self.turn(site).try_read_owned().map_err(|_| {
+            WpKeepError::harmless(
+                ErrorCode::PolicyBlocked,
+                "WPKeep is changing this site. Try again when that is done.",
+            )
+        })
+    }
+
+    fn check_agreed(
+        &self,
+        site: &Site,
+        definition: &OperationDefinition,
+        input: &Value,
+        token: Option<&ConfirmationToken>,
+    ) -> Result<()> {
+        let agreed = !site.policy.needs_confirmation(definition.risk)
+            || token.is_some_and(|token| {
+                self.confirmations
+                    .redeem(token, site.id, &definition.id, input)
+            });
+        if agreed {
+            Ok(())
+        } else {
+            Err(WpKeepError::harmless(
+                ErrorCode::ConfirmationRequired,
+                "Confirm this action first.",
+            ))
+        }
     }
 
     /// Uses the site's connections in the preferred order.
@@ -529,6 +580,31 @@ impl Dispatcher {
             .or_default()
             .clone()
     }
+}
+
+fn new_record(id: RunId, site: &Site, operation: &OperationId) -> OperationRun {
+    OperationRun {
+        id,
+        site_id: site.id,
+        site_name: site.name.clone(),
+        operation: operation.clone(),
+        adapter: None,
+        state: RunState::Running,
+        error: None,
+        started_at: OffsetDateTime::now_utc(),
+        ended_at: None,
+    }
+}
+
+fn close_record<T>(run: &mut OperationRun, result: &Result<T>) {
+    run.ended_at = Some(OffsetDateTime::now_utc());
+    run.error = result.as_ref().err().map(|error| error.code);
+    run.state = match run.error {
+        None => RunState::Succeeded,
+        Some(ErrorCode::OutcomeUnknown) => RunState::OutcomeUnknown,
+        Some(ErrorCode::Cancelled) => RunState::Cancelled,
+        Some(_) => RunState::Failed,
+    };
 }
 
 fn allow(site: &Site, risk: Risk) -> Result<()> {

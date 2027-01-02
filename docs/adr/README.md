@@ -35,6 +35,7 @@ Each record is dated the day Kevin Florenz Daus approved it.
 31. [Put the agent on a site over SFTP](0031-the-agent-over-sftp.md)
 32. [The file manager](0032-file-manager.md)
 33. [Edit files and put old versions back](0033-editing-and-undo.md)
+34. [Run WordPress's scheduled tasks by asking the website](0034-scheduled-tasks.md)
 35. [Update WordPress itself](0035-update-wordpress.md)
 36. [Update everything on a site](0036-update-everything.md)
 37. [Put an old plugin or theme back by itself](0037-put-an-old-version-back.md)

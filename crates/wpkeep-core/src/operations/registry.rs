@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    FilesDelete, FilesDownload, FilesInfo, FilesList, FilesMakeFolder, FilesMove, FilesPutBack,
-    FilesRead, FilesReadPrivate, FilesUpload, FilesWrite, PluginsPutBack, SiteBackup, SiteRestore,
-    ThemesPutBack,
+    CronRun, CronStatus, FilesDelete, FilesDownload, FilesInfo, FilesList, FilesMakeFolder,
+    FilesMove, FilesPutBack, FilesRead, FilesReadPrivate, FilesUpload, FilesWrite, PluginsPutBack,
+    SiteBackup, SiteRestore, ThemesPutBack,
     catalog::{
         PluginsActivate, PluginsDeactivate, PluginsList, PluginsUpdate, SiteCheck, SystemInfo,
         ThemesActivate, ThemesList, ThemesUpdate, WordpressUpdate,
@@ -47,6 +47,8 @@ impl Registry {
             .with::<ThemesActivate>()?
             .with::<PluginsUpdate>()?
             .with::<ThemesUpdate>()?
+            .with::<CronStatus>()?
+            .with::<CronRun>()?
             .with::<WordpressUpdate>()?
             .with::<PluginsPutBack>()?
             .with::<ThemesPutBack>()?

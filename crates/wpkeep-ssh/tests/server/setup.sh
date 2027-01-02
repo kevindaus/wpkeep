@@ -86,6 +86,13 @@ cp -r /home/site/slow /srv/roots
 chown -R root: /srv/roots
 mkdir /home/site/empty
 
+# Nothing runs the tasks of this site, and it has its home page elsewhere.
+new_site site /home/site/late late
+wp_as site core install --path=/home/site/late --url=https://late.test "${install[@]}"
+wp_as site option update siteurl https://late.test/wp --path=/home/site/late
+wp_as site config set DISABLE_WP_CRON true --raw --path=/home/site/late
+wp_as site cron event schedule wpkeep_late "now -1 hour" --path=/home/site/late
+
 # Sites that the tests change.
 plugin() { # name code
   mkdir -p "$plugins/$1"
