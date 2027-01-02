@@ -26,6 +26,8 @@ Only the owner of the repository can do this, because it creates the key that in
 
 5. Delete `wpkeep-update.key` from the computer once both copies are safe.
 
+Once the first release has its packages, remove the note in `README.md` that says that the releases page is still empty.
+
 ## Make a release
 
 If the agent changed since the last release, [sign it](agent-releases.md) first. The release stops with an error if its code isn't the signed one.
